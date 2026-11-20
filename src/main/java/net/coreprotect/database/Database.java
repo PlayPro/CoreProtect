@@ -372,8 +372,10 @@ public class Database extends Queue {
     }
 
     public static void containerBreakCheck(String user, Material type, Object container, ItemStack[] contents, Location location) {
-        if (BlockGroup.CONTAINERS.contains(type)) {
-            if (Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS) {
+        if (type != null && BlockGroup.CONTAINERS.contains(type) && location != null) {
+            Config config = Config.getConfig(location.getWorld());
+            boolean itemTransaction = type == Material.ARMOR_STAND || ItemUtils.isItemFrame(type);
+            if (config != null && (itemTransaction ? config.ITEM_TRANSACTIONS : config.CONTAINER_TRANSACTIONS)) {
                 try {
                     if (contents == null) {
                         contents = ItemUtils.getContainerContents(type, container, location);

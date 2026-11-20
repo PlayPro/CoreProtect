@@ -84,7 +84,7 @@ public final class EntityChangeBlockListener implements Listener {
             return;
         }
         BlockState before = block.getState();
-        if (entity instanceof Projectile && BukkitAdapter.ADAPTER.isDecoratedPot(type) && type != newType && config.ITEM_TRANSACTIONS) {
+        if (entity instanceof Projectile && BukkitAdapter.ADAPTER.isDecoratedPot(type) && type != newType && config.CONTAINER_TRANSACTIONS) {
             Database.containerBreakCheck(user, type, block, null, before.getLocation());
         }
         if (BlockUtils.isAir(newType)) {

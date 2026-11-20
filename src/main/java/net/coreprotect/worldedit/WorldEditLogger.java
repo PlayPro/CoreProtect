@@ -39,7 +39,7 @@ public class WorldEditLogger extends Queue {
 
     protected static boolean needsBaseBlock(Material type, Config config) {
         return type == Material.SPAWNER || BlockUtils.isSkull(type) || WorldEditTileData.isBanner(type) || WorldEditTileData.isCommandBlock(type)
-                || BlockGroup.SHULKER_BOXES.contains(type) || (config.ITEM_TRANSACTIONS && BlockGroup.CONTAINERS.contains(type))
+                || BlockGroup.SHULKER_BOXES.contains(type) || (config.CONTAINER_TRANSACTIONS && BlockGroup.CONTAINERS.contains(type))
                 || (config.SIGN_TEXT && BukkitAdapter.ADAPTER.isSign(type));
     }
 
@@ -109,9 +109,9 @@ public class WorldEditLogger extends Queue {
 
         String user = actor.getName();
         if (logBreak) {
-            ItemStack[] items = capturedInventory(oldType, oldTile, config.ITEM_TRANSACTIONS);
+            ItemStack[] items = capturedInventory(oldType, oldTile, config.CONTAINER_TRANSACTIONS);
             WorldEditTileData.captureBlockMetadata(oldBlock, oldTile, items);
-            if (config.ITEM_TRANSACTIONS && items != null && BlockGroup.CONTAINERS.contains(oldType)) {
+            if (config.CONTAINER_TRANSACTIONS && items != null && BlockGroup.CONTAINERS.contains(oldType)) {
                 Queue.queueContainerBreak(user, location, oldType, items);
             }
             logSign(user, location, oldType, oldTile, config, SignActions.BREAK, 5);
@@ -134,8 +134,8 @@ public class WorldEditLogger extends Queue {
         }
     }
 
-    private static ItemStack[] capturedInventory(Material type, CompoundTag tag, boolean itemTransactions) {
-        return BlockGroup.SHULKER_BOXES.contains(type) || (itemTransactions && BlockGroup.CONTAINERS.contains(type)) ? WorldEditTileData.readInventory(tag) : null;
+    private static ItemStack[] capturedInventory(Material type, CompoundTag tag, boolean containerTransactions) {
+        return BlockGroup.SHULKER_BOXES.contains(type) || (containerTransactions && BlockGroup.CONTAINERS.contains(type)) ? WorldEditTileData.readInventory(tag) : null;
     }
 
     private static void logSign(String user, Location location, Material type, CompoundTag tile, Config config, int action, int offset) {

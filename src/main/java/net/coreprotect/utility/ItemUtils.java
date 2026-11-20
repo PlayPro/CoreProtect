@@ -299,17 +299,30 @@ public class ItemUtils {
         return contents;
     }
 
+    public static boolean isItemFrame(Material type) {
+        if (type == null) {
+            return false;
+        }
+        return BukkitAdapter.ADAPTER != null
+                ? BukkitAdapter.ADAPTER.isItemFrame(type)
+                : (type == Material.ITEM_FRAME || "GLOW_ITEM_FRAME".equals(type.name()));
+    }
+
     public static ItemStack[] getContainerContents(Material type, Object container, Location location) {
-        if (!Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS) {
+        if (type == null || location == null) {
             return null;
         }
 
-        boolean itemFrame = BukkitAdapter.ADAPTER.isItemFrame(type);
+        boolean itemFrame = isItemFrame(type);
         if (!itemFrame && !BlockGroup.CONTAINERS.contains(type)) {
             return null;
         }
 
         boolean armorStand = type == Material.ARMOR_STAND;
+        Config config = Config.getConfig(location.getWorld());
+        if (config == null || !((armorStand || itemFrame) ? config.ITEM_TRANSACTIONS : config.CONTAINER_TRANSACTIONS)) {
+            return null;
+        }
         ItemStack[] contents = null;
         try {
             if (armorStand) {

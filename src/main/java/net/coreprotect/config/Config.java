@@ -48,7 +48,9 @@ public class Config {
             "use-mysql",
             "duckdb-consumer-delay",
             "sqlite-database",
-            "auto-purge-time");
+            "auto-purge-time",
+            "container-transactions",
+            "player-usernames");
     private static final Map<String, Config> CONFIG_BY_WORLD_NAME = new ConcurrentHashMap<>();
     private static final String DEFAULT_FILE_HEADER = "# CoreProtect Config";
     public static final String LINE_SEPARATOR = "\n";
@@ -117,6 +119,7 @@ public class Config {
     public boolean LAVA_FLOW;
     public boolean LIQUID_TRACKING;
     public boolean ITEM_TRANSACTIONS;
+    public boolean CONTAINER_TRANSACTIONS;
     public boolean ITEM_DROPS;
     public boolean ITEM_PICKUPS;
     public boolean HOPPER_TRANSACTIONS;
@@ -126,6 +129,7 @@ public class Config {
     public boolean PLAYER_SESSIONS;
     public boolean UNKNOWN_LOGGING;
     public boolean USERNAME_CHANGES;
+    public boolean PLAYER_USERNAMES;
     public boolean WORLDEDIT;
     public int MAXIMUM_POOL_SIZE;
     public int CLICKHOUSE_PORT;
@@ -326,6 +330,7 @@ public class Config {
         this.LAVA_FLOW = this.getBoolean("lava-flow");
         this.LIQUID_TRACKING = this.getBoolean("liquid-tracking");
         this.ITEM_TRANSACTIONS = this.getBoolean("item-transactions");
+        this.CONTAINER_TRANSACTIONS = this.getBooleanAny(true, "container-transactions", "item-transactions");
         this.ITEM_DROPS = this.getBoolean("item-drops");
         this.ITEM_PICKUPS = this.getBoolean("item-pickups");
         this.HOPPER_TRANSACTIONS = this.getBoolean("hopper-transactions");
@@ -333,7 +338,8 @@ public class Config {
         this.PLAYER_MESSAGES = this.getBoolean("player-messages");
         this.PLAYER_COMMANDS = this.getBoolean("player-commands");
         this.PLAYER_SESSIONS = this.getBoolean("player-sessions");
-        this.USERNAME_CHANGES = this.getBoolean("username-changes");
+        this.PLAYER_USERNAMES = this.getBooleanAny(true, "player-usernames", "username-changes");
+        this.USERNAME_CHANGES = this.PLAYER_USERNAMES;
         this.WORLDEDIT = this.getBoolean("worldedit");
     }
 
@@ -449,19 +455,24 @@ public class Config {
         this.defaults = defaults;
     }
 
+    private String getConfigured(final String normalizedKey) {
+        final String configured = this.config.get(normalizedKey);
+        if (!isBlank(configured)) {
+            return configured;
+        }
+        if (this.defaults != null) {
+            final String parentConfigured = this.defaults.config.get(normalizedKey);
+            if (!isBlank(parentConfigured)) {
+                return parentConfigured;
+            }
+        }
+        return null;
+    }
+
     private String get(final String key) {
         final String normalizedKey = normalizeKey(key);
-        final String configured = this.config.get(normalizedKey);
-        if (isBlank(configured)) {
-            if (this.defaults != null) {
-                final String parentConfigured = this.defaults.config.get(normalizedKey);
-                if (!isBlank(parentConfigured)) {
-                    return parentConfigured;
-                }
-            }
-            return DEFAULT_VALUES.get(normalizedKey);
-        }
-        return configured;
+        final String configured = this.getConfigured(normalizedKey);
+        return configured != null ? configured : DEFAULT_VALUES.get(normalizedKey);
     }
 
     private boolean getBoolean(final String key) {
@@ -470,6 +481,32 @@ public class Config {
 
     private boolean getBoolean(final String key, final boolean dfl) {
         return parseBoolean(this.get(key), dfl);
+    }
+
+    private boolean getBooleanAny(final boolean dfl, final String primaryKey, final String... aliases) {
+        final String primary = normalizeKey(primaryKey);
+        final String primaryConfigured = this.getConfigured(primary);
+        if (primaryConfigured != null) {
+            return parseBoolean(primaryConfigured, dfl);
+        }
+        for (final String alias : aliases) {
+            final String normalizedAlias = normalizeKey(alias);
+            final String aliasConfigured = this.getConfigured(normalizedAlias);
+            if (aliasConfigured != null) {
+                return parseBoolean(aliasConfigured, dfl);
+            }
+        }
+        final String primaryDefault = DEFAULT_VALUES.get(primary);
+        if (!isBlank(primaryDefault)) {
+            return parseBoolean(primaryDefault, dfl);
+        }
+        for (final String alias : aliases) {
+            final String aliasDefault = DEFAULT_VALUES.get(normalizeKey(alias));
+            if (!isBlank(aliasDefault)) {
+                return parseBoolean(aliasDefault, dfl);
+            }
+        }
+        return dfl;
     }
 
     private int getInt(final String key) {

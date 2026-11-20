@@ -1,6 +1,8 @@
 package net.coreprotect.database;
 
-import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -29,24 +31,30 @@ final class DuckDBDatabase {
         }
 
         Class.forName("org.duckdb.DuckDBDriver");
-        File databaseFile = new File(ConfigHandler.path, ConfigHandler.duckdb);
-        File parent = databaseFile.getParentFile();
+        if (ConfigHandler.duckdb == null || ConfigHandler.duckdb.trim().isEmpty()) {
+            throw new IllegalArgumentException("Database path cannot be null or empty");
+        }
+        Path candidate = Paths.get(ConfigHandler.duckdb);
+        final Path databasePath = (candidate.isAbsolute() || ConfigHandler.path == null || ConfigHandler.path.trim().isEmpty())
+                ? candidate.toAbsolutePath().normalize()
+                : Paths.get(ConfigHandler.path).resolve(candidate).toAbsolutePath().normalize();
+        Path parent = databasePath.getParent();
         if (parent != null) {
-            parent.mkdirs();
+            Files.createDirectories(parent);
         }
 
         Properties properties = new Properties();
         properties.setProperty("default_block_size", Integer.toString(Database.DUCKDB_BLOCK_SIZE));
         properties.setProperty("memory_limit", ConfigHandler.duckdbMemoryLimit);
         properties.setProperty("threads", Integer.toString(ConfigHandler.duckdbThreads));
-        properties.setProperty("temp_directory", databaseFile.getAbsolutePath() + ".tmp");
+        properties.setProperty("temp_directory", databasePath.toString() + ".tmp");
         properties.setProperty("max_temp_directory_size", ConfigHandler.duckdbMaxTempDirectorySize);
         properties.setProperty("enable_external_access", "false");
         properties.setProperty("allow_unsigned_extensions", "false");
         properties.setProperty("allow_community_extensions", "false");
         properties.setProperty("autoload_known_extensions", "false");
         properties.setProperty("autoinstall_known_extensions", "false");
-        DuckDBConnection connection = DuckDBNativeSupport.openDatabase(() -> (DuckDBConnection) java.sql.DriverManager.getConnection("jdbc:duckdb:" + databaseFile.getAbsolutePath(), properties));
+        DuckDBConnection connection = DuckDBNativeSupport.openDatabase(() -> (DuckDBConnection) java.sql.DriverManager.getConnection("jdbc:duckdb:" + databasePath.toString(), properties));
         try (Statement statement = connection.createStatement()) {
             statement.execute("SET wal_autocheckpoint = '" + Database.DUCKDB_WAL_AUTOCHECKPOINT + "'");
         }

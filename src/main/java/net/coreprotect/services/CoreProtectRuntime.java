@@ -1,7 +1,6 @@
 package net.coreprotect.services;
 
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.sql.Array;
 import java.sql.Blob;
 import java.sql.CallableStatement;
@@ -2379,10 +2378,10 @@ public final class CoreProtectRuntime {
     }
 
     private static Path normalizeFile(String filename) {
-        if (filename == null || filename.isEmpty()) {
+        if (filename == null || filename.isBlank()) {
             return null;
         }
-        return Paths.get(filename).toAbsolutePath().normalize();
+        return ConfigHandler.resolveDatabasePath(filename);
     }
 
     private boolean isEffectivePersistenceHaltedLocked() {
@@ -2826,11 +2825,18 @@ public final class CoreProtectRuntime {
             this.lockTime = lockTime;
         }
 
+        private static Path normalizeTargetPath(Path duckdbFile) {
+            if (duckdbFile.isAbsolute() || duckdbFile.toString().isBlank()) {
+                return duckdbFile.toAbsolutePath().normalize();
+            }
+            return ConfigHandler.resolveDatabasePath(duckdbFile.toString());
+        }
+
         public static RetainedDatabaseLockTarget capture(DatabaseType databaseType, Path duckdbFile, String tablePrefix, Long lockTime) {
             if (databaseType == null || !databaseType.isDuckDB() || duckdbFile == null) {
                 return null;
             }
-            return new RetainedDatabaseLockTarget(duckdbFile.toAbsolutePath().normalize(), tablePrefix, lockTime);
+            return new RetainedDatabaseLockTarget(normalizeTargetPath(duckdbFile), tablePrefix, lockTime);
         }
 
         public boolean matches(DatabaseType databaseType, Path duckdbFile, String tablePrefix) {
@@ -2840,7 +2846,7 @@ public final class CoreProtectRuntime {
             if (!Objects.equals(this.tablePrefix, tablePrefix)) {
                 return false;
             }
-            return this.file.equals(duckdbFile.toAbsolutePath().normalize());
+            return this.file.equals(normalizeTargetPath(duckdbFile));
         }
 
         public boolean matchesSnapshot(ConfigHandler.ReloadSnapshot snapshot) {

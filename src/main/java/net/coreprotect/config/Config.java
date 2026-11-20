@@ -47,6 +47,7 @@ public class Config {
             "clickhouse-consumer-delay",
             "use-mysql",
             "duckdb-consumer-delay",
+            "duckdb-file",
             "sqlite-database",
             "sqlite-file",
             "auto-purge-time",
@@ -68,6 +69,7 @@ public class Config {
     public String CLICKHOUSE_PASSWORD;
     public String DUCKDB_MEMORY_LIMIT;
     public String DUCKDB_MAX_TEMP_DIRECTORY_SIZE;
+    public String DUCKDB_FILE = "database.duckdb";
     public String SQLITE_DATABASE;
     public String SQLITE_FILE;
     public volatile String PREFIX;
@@ -294,6 +296,7 @@ public class Config {
         this.DUCKDB_MAX_TEMP_DIRECTORY_SIZE = this.getString("duckdb-max-temp-directory-size");
         this.DUCKDB_CONSUMER_DELAY = Math.max(500,
                 this.getInt("duckdb-consumer-delay", 2500));
+        this.DUCKDB_FILE = this.getString("duckdb-file", "database.duckdb");
         this.SQLITE_DATABASE = this.getString("sqlite-database");
         this.SQLITE_FILE = this.getStringAny("", "sqlite-file", "sqlite-database");
         this.LANGUAGE = this.getString("language");

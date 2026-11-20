@@ -114,10 +114,11 @@ public class ConfigHandler {
     public static final String PATCH_VERSION = "25.0";
     public static final String LATEST_VERSION = "26.3";
     private static final String DEFAULT_SQLITE_DATABASE = "database.db";
+    private static final String DEFAULT_DUCKDB_DATABASE = "database.duckdb";
     private static final Pattern TABLE_PREFIX_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     public static String path = "plugins/CoreProtect/";
     public static String sqlite = DEFAULT_SQLITE_DATABASE;
-    public static String duckdb = "database.duckdb";
+    public static String duckdb = DEFAULT_DUCKDB_DATABASE;
     public static String duckdbMemoryLimit = "512MB";
     public static String duckdbMaxTempDirectorySize = "10GB";
     public static int duckdbThreads = 3;
@@ -714,6 +715,17 @@ public class ConfigHandler {
                 ? DEFAULT_SQLITE_DATABASE
                 : validateSqliteDatabaseFilename(sqliteDatabase, sqliteKey);
 
+        // Optional custom DuckDB database path (hidden option), relative to the CoreProtect data folder or absolute.
+        String rawDuckdbFile = global.getRawOption("duckdb-file");
+        if (rawDuckdbFile != null && rawDuckdbFile.indexOf('\0') >= 0) {
+            validateDuckDbPath(rawDuckdbFile);
+        }
+        if (global.DUCKDB_FILE != null && global.DUCKDB_FILE.indexOf('\0') >= 0) {
+            validateDuckDbPath(global.DUCKDB_FILE);
+        }
+        String duckdbFile = global.DUCKDB_FILE == null ? "" : global.DUCKDB_FILE.strip();
+        ConfigHandler.duckdb = duckdbFile.isEmpty() ? DEFAULT_DUCKDB_DATABASE : validateDuckDbPath(duckdbFile);
+
         ConfigHandler.loadBlacklist(); // Load the blacklist file if it exists.
     }
 
@@ -742,6 +754,54 @@ public class ConfigHandler {
         catch (InvalidPathException exception) {
             throw new IllegalArgumentException("Invalid " + optionKey + " filename \"" + sqliteDatabase + "\"", exception);
         }
+    }
+
+    private static String validateDuckDbPath(String duckdbFile) {
+        if (duckdbFile.indexOf('\0') >= 0 || duckdbFile.chars().anyMatch(Character::isISOControl)
+                || duckdbFile.endsWith("/") || duckdbFile.endsWith("\\")) {
+            throw new IllegalArgumentException("Invalid duckdb-file path \"" + duckdbFile + "\"");
+        }
+        try {
+            Path candidate = Paths.get(duckdbFile);
+            Path candidateFileName = candidate.getFileName();
+            if (candidateFileName == null) {
+                throw new IllegalArgumentException("Invalid duckdb-file path \"" + duckdbFile + "\"");
+            }
+            String candidateName = candidateFileName.toString();
+            if (candidateName.isEmpty() || ".".equals(candidateName) || "..".equals(candidateName)) {
+                throw new IllegalArgumentException("Invalid duckdb-file path \"" + duckdbFile + "\"");
+            }
+            Path normalized = candidate.normalize();
+            Path fileName = normalized.getFileName();
+            if (fileName == null) {
+                throw new IllegalArgumentException("Invalid duckdb-file path \"" + duckdbFile + "\"");
+            }
+            String name = fileName.toString();
+            if (name.isEmpty() || ".".equals(name) || "..".equals(name)) {
+                throw new IllegalArgumentException("Invalid duckdb-file path \"" + duckdbFile + "\"");
+            }
+            if (resolveDatabasePath(duckdbFile).getFileName() == null) {
+                throw new IllegalArgumentException("Invalid duckdb-file path \"" + duckdbFile + "\"");
+            }
+            return duckdbFile;
+        }
+        catch (InvalidPathException exception) {
+            throw new IllegalArgumentException("Invalid duckdb-file path \"" + duckdbFile + "\"", exception);
+        }
+    }
+
+    public static Path resolveDatabasePath(String file) {
+        if (file == null || file.isBlank()) {
+            throw new IllegalArgumentException("Database path cannot be null or empty");
+        }
+        Path candidate = Paths.get(file);
+        if (candidate.isAbsolute()) {
+            return candidate.toAbsolutePath().normalize();
+        }
+        if (ConfigHandler.path == null || ConfigHandler.path.isBlank()) {
+            return candidate.toAbsolutePath().normalize();
+        }
+        return Paths.get(ConfigHandler.path).resolve(candidate).toAbsolutePath().normalize();
     }
 
     public static void loadDatabase() {
@@ -1273,8 +1333,8 @@ public class ConfigHandler {
                     String retainedClause = "";
                     if (retainedTarget != null && retainedTarget.lockTime() != null
                             && ConfigHandler.databaseType.isDuckDB()
-                            && ConfigHandler.path != null && ConfigHandler.duckdb != null
-                            && retainedTarget.matches(ConfigHandler.databaseType, Paths.get(ConfigHandler.path, ConfigHandler.duckdb), ConfigHandler.prefix)) {
+                            && ConfigHandler.duckdb != null && !ConfigHandler.duckdb.isBlank()
+                            && retainedTarget.matches(ConfigHandler.databaseType, resolveDatabasePath(ConfigHandler.duckdb), ConfigHandler.prefix)) {
                         retainedClause = " AND time != '" + retainedTarget.lockTime() + "'";
                     }
                     String query = "SELECT * FROM " + ConfigHandler.prefix + "database_lock WHERE rowid='1' AND (status='" + Database.DATABASE_LOCK_MIGRATION_INCOMPLETE + "' OR (status='" + Database.DATABASE_LOCK_ACTIVE + "' AND time >= '" + checkTime + "'" + retainedClause + ")) LIMIT 1";

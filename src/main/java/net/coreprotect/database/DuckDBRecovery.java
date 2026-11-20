@@ -1,6 +1,5 @@
 package net.coreprotect.database;
 
-import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -54,10 +53,10 @@ public final class DuckDBRecovery {
             }
             ConfigHandler.databaseReachable = false;
             Consumer.requireDatabaseReload();
-            if (ConfigHandler.path != null && ConfigHandler.duckdb != null && Config.getGlobal().DATABASE_LOCK && Process.lastLockUpdate > 0) {
+            if (ConfigHandler.duckdb != null && !ConfigHandler.duckdb.trim().isEmpty() && Config.getGlobal().DATABASE_LOCK && Process.lastLockUpdate > 0) {
                 CoreProtectRuntime.active().captureRetainedLockTarget(
                         ConfigHandler.databaseType,
-                        Paths.get(ConfigHandler.path, ConfigHandler.duckdb),
+                        ConfigHandler.resolveDatabasePath(ConfigHandler.duckdb),
                         ConfigHandler.prefix,
                         (long) Process.lastLockUpdate);
             }

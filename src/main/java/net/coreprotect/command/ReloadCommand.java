@@ -1,5 +1,6 @@
 package net.coreprotect.command;
 
+import java.util.List;
 import java.util.concurrent.CancellationException;
 
 import org.bukkit.command.CommandSender;
@@ -35,6 +36,10 @@ public class ReloadCommand {
                 Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PURGE_IN_PROGRESS));
                 return;
             }
+            if (Consumer.isDatabaseReloadRunning()) {
+                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_IN_PROGRESS));
+                return;
+            }
             LookupThrottle.Claim claim = LookupThrottle.acquire(player.getName(), 100);
             if (claim == null) {
                 Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
@@ -64,7 +69,7 @@ public class ReloadCommand {
         }
     }
 
-    static synchronized boolean performReload(CommandSender player) throws InterruptedException {
+    static boolean performReload(CommandSender player) throws InterruptedException {
         if (ConfigHandler.converterRunning || ConfigHandler.migrationRunning) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.UPGRADE_IN_PROGRESS));
             return false;
@@ -75,7 +80,9 @@ public class ReloadCommand {
         if (startResult != Consumer.OperationStartResult.STARTED) {
             Phrase phrase = startResult == Consumer.OperationStartResult.PURGE_RUNNING ? Phrase.PURGE_IN_PROGRESS
                     : startResult == Consumer.OperationStartResult.ROLLBACK_RUNNING ? Phrase.ROLLBACK_IN_PROGRESS
-                            : startResult == Consumer.OperationStartResult.PERSISTENCE_HALTED ? Phrase.DATABASE_PERSISTENCE_HALTED : Phrase.DATABASE_BUSY;
+                            : startResult == Consumer.OperationStartResult.RELOAD_RUNNING ? Phrase.RELOAD_IN_PROGRESS
+                                    : startResult == Consumer.OperationStartResult.PERSISTENCE_HALTED ? Phrase.DATABASE_PERSISTENCE_HALTED
+                                            : Phrase.DATABASE_BUSY;
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(phrase));
             return false;
         }
@@ -91,6 +98,7 @@ public class ReloadCommand {
                 return false;
             }
             resumePersistence = false;
+            ConfigHandler.ReloadSnapshot previousSnapshot = ConfigHandler.captureReloadSnapshot();
             boolean initialized;
             try {
                 initialized = ConfigHandler.performInitialization(false);
@@ -108,6 +116,10 @@ public class ReloadCommand {
             DuckDBRecovery.reset();
             resumePersistence = true;
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_SUCCESS));
+            List<String> notes = ConfigHandler.configNotes(previousSnapshot, ConfigHandler.captureReloadSnapshot());
+            for (String note : notes) {
+                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + note);
+            }
 
             NetworkHandler.stopThreads(2_000L);
             NetworkHandler.startThread(new NetworkHandler(false, Config.getGlobal().CHECK_UPDATES));

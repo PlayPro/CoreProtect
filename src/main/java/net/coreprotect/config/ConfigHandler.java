@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
@@ -1391,6 +1392,92 @@ public class ConfigHandler {
         dispenserPending.clear();
         populatedChunks.clear();
         CommandHandler.clearVersionAlerts();
+    }
+
+    public static final class ReloadSnapshot {
+
+        private final DatabaseType databaseType;
+        private final String sqliteFile;
+        private final String duckdbFile;
+        private final String duckdbMemoryLimit;
+        private final int duckdbThreads;
+        private final String duckdbMaxTempDirectorySize;
+        private final String clickhouseHost;
+        private final int clickhousePort;
+        private final String clickhouseDatabase;
+        private final boolean clickhouseTls;
+        private final String tablePrefix;
+        private final boolean disableWal;
+
+        public ReloadSnapshot(DatabaseType databaseType, String sqliteFile, String duckdbFile, String duckdbMemoryLimit, int duckdbThreads, String duckdbMaxTempDirectorySize, String clickhouseHost, int clickhousePort, String clickhouseDatabase, boolean clickhouseTls, String tablePrefix, boolean disableWal) {
+            this.databaseType = databaseType;
+            this.sqliteFile = sqliteFile;
+            this.duckdbFile = duckdbFile;
+            this.duckdbMemoryLimit = duckdbMemoryLimit;
+            this.duckdbThreads = duckdbThreads;
+            this.duckdbMaxTempDirectorySize = duckdbMaxTempDirectorySize;
+            this.clickhouseHost = clickhouseHost;
+            this.clickhousePort = clickhousePort;
+            this.clickhouseDatabase = clickhouseDatabase;
+            this.clickhouseTls = clickhouseTls;
+            this.tablePrefix = tablePrefix;
+            this.disableWal = disableWal;
+        }
+    }
+
+    public static ReloadSnapshot captureReloadSnapshot() {
+        Config global = Config.getGlobal();
+        return new ReloadSnapshot(
+                ConfigHandler.databaseType,
+                ConfigHandler.sqlite,
+                ConfigHandler.duckdb,
+                ConfigHandler.duckdbMemoryLimit,
+                ConfigHandler.duckdbThreads,
+                ConfigHandler.duckdbMaxTempDirectorySize,
+                global != null ? global.CLICKHOUSE_HOST : null,
+                global != null ? global.CLICKHOUSE_PORT : 0,
+                global != null ? global.CLICKHOUSE_DATABASE : null,
+                global != null && global.CLICKHOUSE_TLS,
+                ConfigHandler.prefix,
+                global != null && global.DISABLE_WAL);
+    }
+
+    public static List<String> configNotes(ReloadSnapshot previous, ReloadSnapshot next) {
+        if (previous == null || next == null) {
+            return Collections.emptyList();
+        }
+        List<String> notes = new ArrayList<>();
+        if (previous.databaseType != null && next.databaseType != null && previous.databaseType != next.databaseType) {
+            notes.add("Database type changed (" + previous.databaseType.getDisplayName() + " \u2192 " + next.databaseType.getDisplayName() + ").");
+        }
+        if (((previous.databaseType != null && previous.databaseType.isSQLite()) || (next.databaseType != null && next.databaseType.isSQLite()))
+                && !Objects.equals(previous.sqliteFile, next.sqliteFile)) {
+            notes.add("SQLite file changed (" + previous.sqliteFile + " \u2192 " + next.sqliteFile + ").");
+        }
+        if (((previous.databaseType != null && previous.databaseType.isDuckDB()) || (next.databaseType != null && next.databaseType.isDuckDB()))
+                && !Objects.equals(previous.duckdbFile, next.duckdbFile)) {
+            notes.add("DuckDB file changed (" + previous.duckdbFile + " \u2192 " + next.duckdbFile + ").");
+        }
+        if (previous.databaseType != null && next.databaseType != null && previous.databaseType.isDuckDB() && next.databaseType.isDuckDB()
+                && (!Objects.equals(previous.duckdbMemoryLimit, next.duckdbMemoryLimit)
+                        || previous.duckdbThreads != next.duckdbThreads
+                        || !Objects.equals(previous.duckdbMaxTempDirectorySize, next.duckdbMaxTempDirectorySize))) {
+            notes.add("DuckDB resource settings changed.");
+        }
+        if (previous.databaseType != null && next.databaseType != null && previous.databaseType.isClickHouse() && next.databaseType.isClickHouse()
+                && (!Objects.equals(previous.clickhouseHost, next.clickhouseHost)
+                        || previous.clickhousePort != next.clickhousePort
+                        || !Objects.equals(previous.clickhouseDatabase, next.clickhouseDatabase)
+                        || previous.clickhouseTls != next.clickhouseTls)) {
+            notes.add("ClickHouse endpoint settings changed.");
+        }
+        if (!Objects.equals(previous.tablePrefix, next.tablePrefix)) {
+            notes.add("Table prefix changed (" + previous.tablePrefix + " \u2192 " + next.tablePrefix + ").");
+        }
+        if (previous.disableWal != next.disableWal) {
+            notes.add("SQLite WAL mode changed (" + (!previous.disableWal ? "WAL" : "DELETE") + " \u2192 " + (!next.disableWal ? "WAL" : "DELETE") + ").");
+        }
+        return notes.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(notes);
     }
 
     public static void performDisable() {

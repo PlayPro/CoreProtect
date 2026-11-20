@@ -2,6 +2,7 @@ package net.coreprotect.utility;
 
 import java.io.DataOutputStream;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import org.bukkit.Bukkit;
+import org.bukkit.Server;
 import org.json.simple.JSONObject;
 
 import net.coreprotect.config.Config;
@@ -76,6 +78,16 @@ public final class ErrorReporter {
 
     public static void enable() {
         synchronized (WORKER_LOCK) {
+            if (!acceptingReports) {
+                LinkedBlockingQueue<JSONObject> previous = pendingReports;
+                pendingReports = new LinkedBlockingQueue<>(MAX_QUEUE_SIZE);
+                previous.clear();
+                Thread activeWorker = workerThread;
+                workerThread = null;
+                if (activeWorker != null) {
+                    activeWorker.interrupt();
+                }
+            }
             acceptingReports = true;
         }
     }
@@ -99,6 +111,17 @@ public final class ErrorReporter {
             }
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            }
+        }
+        if (workerToJoin != null && (timeoutMillis <= 0L || workerToJoin.isAlive())) {
+            synchronized (WORKER_LOCK) {
+                if (workerThread == workerToJoin && !acceptingReports) {
+                    LinkedBlockingQueue<JSONObject> previous = pendingReports;
+                    pendingReports = new LinkedBlockingQueue<>(MAX_QUEUE_SIZE);
+                    previous.clear();
+                    workerThread = null;
+                    workerToJoin.interrupt();
+                }
             }
         }
     }
@@ -381,8 +404,7 @@ public final class ErrorReporter {
                         workerThread = null;
                         if (!interrupted && !Thread.currentThread().isInterrupted()
                                 && reports == pendingReports
-                                && !reports.isEmpty()
-                                && (ConfigHandler.serverRunning || !acceptingReports)) {
+                                && !reports.isEmpty()) {
                             startWorkerLocked();
                         }
                     }
@@ -412,7 +434,7 @@ public final class ErrorReporter {
         HttpURLConnection connection = null;
 
         try {
-            URL url = new URL(REPORT_URL);
+            URL url = URI.create(REPORT_URL).toURL();
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("POST");
             connection.setRequestProperty("Accept-Charset", "UTF-8");
@@ -449,7 +471,8 @@ public final class ErrorReporter {
 
     private static String safeServerVersion() {
         try {
-            return Bukkit.getServer().getVersion();
+            Server server = Bukkit.getServer();
+            return server != null ? server.getVersion() : "";
         }
         catch (Exception e) {
             return "";
@@ -458,7 +481,8 @@ public final class ErrorReporter {
 
     private static String safeBukkitVersion() {
         try {
-            return Bukkit.getServer().getBukkitVersion();
+            Server server = Bukkit.getServer();
+            return server != null ? server.getBukkitVersion() : "";
         }
         catch (Exception e) {
             return "";

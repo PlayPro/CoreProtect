@@ -544,6 +544,16 @@ public class Database extends Queue {
         return true;
     }
 
+    public static boolean isActiveDatabaseOpen() {
+        if (ConfigHandler.hikariDataSource != null && !ConfigHandler.hikariDataSource.isClosed()) {
+            return true;
+        }
+        if (clickHouseDatabase != null) {
+            return true;
+        }
+        return DuckDBDatabase.isOpen();
+    }
+
     public static void closeConnection() {
         if (ConfigHandler.hikariDataSource != null) {
             try {

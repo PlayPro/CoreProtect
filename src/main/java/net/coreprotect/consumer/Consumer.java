@@ -20,6 +20,7 @@ import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
@@ -42,6 +43,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     private static boolean maintenancePaused = false;
     private static final ReentrantReadWriteLock databaseLifecycle = new ReentrantReadWriteLock(true);
     private static final Object rollbackPurgeGate = new Object();
+    private static final Object consumerDelayMonitor = new Object();
     private static long pendingRollbackPublications = 0;
     private static volatile boolean backgroundPurgeRunning = false;
     private static volatile boolean backgroundPurgePausesPersistence = false;
@@ -139,6 +141,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         databaseReloadRunning = false;
         backgroundPurgeRunning = false;
         backgroundPurgePausesPersistence = false;
+        CoreProtectRuntime.active().clearLegacyShutdownForInitialize();
         resetPreparationFailures();
         DuckDBRecovery.reset();
         Consumer.consumer.put(0, new ArrayList<>());
@@ -160,7 +163,29 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     }
 
     public static boolean isPersistenceHalted() {
+        return persistenceHalted || CoreProtectRuntime.active().isPersistenceHalted();
+    }
+
+    public static boolean isLegacyPersistenceHalted() {
         return persistenceHalted;
+    }
+
+    public static boolean isLegacyDatabaseReloadPaused() {
+        return databaseReloadPaused;
+    }
+
+    public static boolean isLegacyDatabaseReloadRunning() {
+        return databaseReloadRunning;
+    }
+
+    public static boolean isLegacyBackgroundPurgeRunning() {
+        return backgroundPurgeRunning;
+    }
+
+    public static void notifyConfigReloaded() {
+        synchronized (consumerDelayMonitor) {
+            consumerDelayMonitor.notifyAll();
+        }
     }
 
     public static boolean claimLookupPause() throws InterruptedException {
@@ -240,7 +265,12 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     }
 
     public static boolean isDatabaseReloadBlocked() {
-        return databaseReloadPaused && !databaseLifecycle.isWriteLockedByCurrentThread();
+        return (databaseReloadPaused || CoreProtectRuntime.active().isLegacyReloadBlocked())
+                && !databaseLifecycle.isWriteLockedByCurrentThread();
+    }
+
+    public static boolean isWriteLockedByCurrentThread() {
+        return databaseLifecycle.isWriteLockedByCurrentThread();
     }
 
     public static boolean isDatabaseReloadPaused() {
@@ -256,6 +286,9 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             if (databaseReloadPaused || persistenceHalted || ConfigHandler.converterRunning || ConfigHandler.migrationRunning || ConfigHandler.purgeRunning) {
                 return false;
             }
+            if (!CoreProtectRuntime.active().trySetManualPause(paused)) {
+                return false;
+            }
             ConfigHandler.pauseConsumer = paused;
             return true;
         }
@@ -268,6 +301,18 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     public static void requireDatabaseReload() {
         synchronized (rollbackPurgeGate) {
             databaseReloadPaused = true;
+            CoreProtectRuntime.active().requireDatabaseReopen();
+        }
+    }
+
+    public static void clearDatabaseReloadPause() {
+        synchronized (rollbackPurgeGate) {
+            if (!databaseReloadBlockedForShutdown && !CoreProtectRuntime.active().isDatabaseReopenRequired()) {
+                databaseReloadPaused = false;
+                if (!ConfigHandler.converterRunning) {
+                    setMaintenancePaused(false);
+                }
+            }
         }
     }
 
@@ -296,6 +341,10 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             if (!allowActiveRollbacks && (!ConfigHandler.activeRollbacks.isEmpty() || pendingRollbackPublications > 0)) {
                 return OperationStartResult.ROLLBACK_RUNNING;
             }
+            OperationStartResult runtimeResult = CoreProtectRuntime.active().beginLegacyReload(allowActiveRollbacks);
+            if (runtimeResult != OperationStartResult.STARTED) {
+                return runtimeResult;
+            }
             databaseReloadRunning = true;
             databaseReloadPaused = true;
         }
@@ -306,6 +355,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         synchronized (rollbackPurgeGate) {
             databaseReloadBlockedForShutdown = true;
             databaseReloadShutdownSignal.complete(null);
+            CoreProtectRuntime.active().beginShutdown();
         }
     }
 
@@ -331,13 +381,14 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         }
         finally {
             synchronized (rollbackPurgeGate) {
-                if (resumePersistence) {
+                if (resumePersistence && !databaseReloadBlockedForShutdown) {
                     databaseReloadPaused = false;
                     if (!ConfigHandler.converterRunning) {
                         setMaintenancePaused(false);
                     }
                 }
                 databaseReloadRunning = false;
+                CoreProtectRuntime.active().endLegacyReload(resumePersistence);
             }
         }
     }
@@ -348,6 +399,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 return;
             }
             persistenceHalted = true;
+            CoreProtectRuntime.active().haltPersistence();
         }
         ConfigHandler.databaseReachable = false;
         Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + Phrase.build(Phrase.DATABASE_PERSISTENCE_HALTED));
@@ -368,6 +420,10 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             if (!ConfigHandler.activeRollbacks.isEmpty() || pendingRollbackPublications > 0) {
                 return OperationStartResult.ROLLBACK_RUNNING;
             }
+            OperationStartResult runtimeResult = CoreProtectRuntime.active().beginLegacyPurge(false);
+            if (runtimeResult != OperationStartResult.STARTED) {
+                return runtimeResult;
+            }
             ConfigHandler.purgeRunning = true;
             return OperationStartResult.STARTED;
         }
@@ -376,6 +432,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     public static void releasePurge() {
         synchronized (rollbackPurgeGate) {
             ConfigHandler.purgeRunning = false;
+            CoreProtectRuntime.active().endLegacyPurge(false);
         }
     }
 
@@ -414,6 +471,10 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         if (!ConfigHandler.activeRollbacks.isEmpty() || pendingRollbackPublications > 0) {
             return OperationStartResult.ROLLBACK_RUNNING;
         }
+        OperationStartResult runtimeResult = CoreProtectRuntime.active().beginLegacyPurge(true);
+        if (runtimeResult != OperationStartResult.STARTED) {
+            return runtimeResult;
+        }
         backgroundPurgeRunning = true;
         backgroundPurgePausesPersistence = pausePersistence;
         return OperationStartResult.STARTED;
@@ -428,6 +489,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 synchronized (rollbackPurgeGate) {
                     backgroundPurgePausesPersistence = false;
                     backgroundPurgeRunning = false;
+                    CoreProtectRuntime.active().endLegacyPurge(true);
                 }
                 Thread.currentThread().interrupt();
                 return OperationStartResult.INTERRUPTED;
@@ -437,6 +499,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                     databaseLifecycle.writeLock().unlock();
                     backgroundPurgePausesPersistence = false;
                     backgroundPurgeRunning = false;
+                    CoreProtectRuntime.active().endLegacyPurge(true);
                     return OperationStartResult.PERSISTENCE_HALTED;
                 }
             }
@@ -454,6 +517,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             }
             backgroundPurgePausesPersistence = false;
             backgroundPurgeRunning = false;
+            CoreProtectRuntime.active().endLegacyPurge(true);
         }
     }
 
@@ -475,6 +539,10 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             if (ConfigHandler.activeRollbacks.containsKey(user)) {
                 return OperationStartResult.ROLLBACK_RUNNING;
             }
+            OperationStartResult runtimeResult = CoreProtectRuntime.active().beginLegacyRollback(user, requiresPersistence);
+            if (runtimeResult != OperationStartResult.STARTED) {
+                return runtimeResult;
+            }
             ConfigHandler.activeRollbacks.put(user, true);
             return OperationStartResult.STARTED;
         }
@@ -483,6 +551,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     public static void releaseRollback(String user) {
         synchronized (rollbackPurgeGate) {
             ConfigHandler.activeRollbacks.remove(user);
+            CoreProtectRuntime.active().endLegacyRollback(user);
         }
     }
 
@@ -492,6 +561,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         }
         synchronized (rollbackPurgeGate) {
             pendingRollbackPublications += count;
+            CoreProtectRuntime.active().registerRollbackPublications(count);
         }
     }
 
@@ -504,6 +574,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 throw new IllegalStateException("Invalid rollback publication completion");
             }
             pendingRollbackPublications -= count;
+            CoreProtectRuntime.active().completeRollbackPublications(count);
         }
     }
 
@@ -595,7 +666,14 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                         currentConsumer = 0;
                     }
                 }
-                Thread.sleep(consumerDelay(lastRun || !drained[0] || !drained[1]));
+                long delayMillis = consumerDelay(lastRun || !drained[0] || !drained[1]);
+                if (delayMillis > 0L) {
+                    synchronized (consumerDelayMonitor) {
+                        if (!isShutdownDrainStopped() && !DuckDBRecovery.isPending()) {
+                            consumerDelayMonitor.wait(delayMillis);
+                        }
+                    }
+                }
                 if (!pauseConsumer(process_id)) {
                     continue;
                 }

@@ -46,20 +46,39 @@ public class PluginInitializationService {
      * @return true if initialization was successful, false otherwise
      */
     public static boolean initializePlugin(CoreProtect plugin) {
-        // Load language phrases
-        Language.loadPhrases();
-
-        // Capture primary-thread server port and cached license before startup checks
-        NetworkHandler.setServerPort(plugin.getServer().getPort());
-        NetworkHandler.loadCachedLicense();
-
-        // Perform version checks
-        boolean start = VersionCheckService.performVersionChecks();
-        if (!start) {
-            return false;
+        CoreProtectRuntime runtime = plugin != null ? plugin.getRuntime() : null;
+        if (runtime == null) {
+            runtime = CoreProtectRuntime.forPlugin(plugin);
         }
 
+        boolean start;
         try {
+            CoreProtectRuntime.bindActive(runtime);
+            ErrorReporter.enable();
+
+            // Load language phrases
+            Language.loadPhrases();
+
+            // Capture primary-thread server port and cached license before startup checks
+            NetworkHandler.setServerPort(plugin.getServer().getPort());
+            NetworkHandler.loadCachedLicense();
+
+            // Perform version checks
+            start = VersionCheckService.performVersionChecks();
+            if (!start) {
+                runtime.markEnableFailed();
+                ErrorReporter.abortOnStartupFailure();
+                CoreProtectRuntime.unbindActive(runtime);
+                return false;
+            }
+
+            if (!runtime.beginEnable()) {
+                runtime.markEnableFailed();
+                ErrorReporter.abortOnStartupFailure();
+                CoreProtectRuntime.unbindActive(runtime);
+                return false;
+            }
+
             // Initialize core components
             PurgeCommand.resetShutdownCancellation();
             Consumer.initialize();
@@ -73,12 +92,27 @@ public class PluginInitializationService {
             // Initialize configuration
             start = ConfigHandler.performInitialization(true);
             if (start) {
+                runtime.markEnabled();
                 new ListenerHandler(plugin);
+            }
+            else {
+                runtime.markEnableFailed();
+                ErrorReporter.abortOnStartupFailure();
+                CoreProtectRuntime.unbindActive(runtime);
             }
         }
         catch (Exception e) {
             ErrorReporter.report(e);
+            runtime.markEnableFailed();
+            ErrorReporter.abortOnStartupFailure();
+            CoreProtectRuntime.unbindActive(runtime);
             return false;
+        }
+        catch (Error e) {
+            runtime.markEnableFailed();
+            ErrorReporter.abortOnStartupFailure();
+            CoreProtectRuntime.unbindActive(runtime);
+            throw e;
         }
 
         if (start) {

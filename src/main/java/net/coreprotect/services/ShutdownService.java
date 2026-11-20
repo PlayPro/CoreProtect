@@ -4,6 +4,7 @@ import org.bukkit.Server;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
+import net.coreprotect.CoreProtect;
 import net.coreprotect.command.PurgeCommand;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
@@ -45,9 +46,15 @@ public class ShutdownService {
      *            The CoreProtect plugin instance
      */
     public static void safeShutdown(Plugin plugin) {
-        boolean wasActive = ConfigHandler.serverRunning || ConfigHandler.converterRunning || Consumer.isRunning();
+        CoreProtectRuntime runtime = plugin instanceof CoreProtect ? ((CoreProtect) plugin).getRuntime() : null;
+        boolean runtimeActive = runtime != null && runtime.wasEverActivated();
+        boolean wasActive = runtimeActive || ConfigHandler.serverRunning || ConfigHandler.converterRunning || Consumer.isRunning();
         boolean loggingComplete = false;
         try {
+            if (runtime != null) {
+                runtime.beginShutdown();
+                runtime.runtimeFlags().setShutdownDrainRunning(true);
+            }
             ConfigHandler.shutdownDrainRunning = true;
             try {
                 Consumer.blockDatabaseReloadForShutdown();
@@ -81,6 +88,9 @@ public class ShutdownService {
                 PurgeCommand.cancelForShutdown();
                 waitForMaintenanceCompletion(shutdownTime);
                 ConfigHandler.serverRunning = false;
+                if (runtime != null) {
+                    runtime.runtimeFlags().setServerRunning(false);
+                }
                 long nextAlertTime = System.currentTimeMillis() + ALERT_INTERVAL_MS;
 
                 if (wasActive) {
@@ -105,6 +115,10 @@ public class ShutdownService {
             finally {
                 ConfigHandler.shutdownDrainRunning = false;
                 ConfigHandler.serverRunning = false;
+                if (runtime != null) {
+                    runtime.runtimeFlags().setShutdownDrainRunning(false);
+                    runtime.runtimeFlags().setServerRunning(false);
+                }
                 TickTimeMonitor.shutdown();
                 CacheHandler.stopThread(2000L);
                 NetworkHandler.stopThreads(2000L);

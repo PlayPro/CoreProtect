@@ -65,6 +65,7 @@ import net.coreprotect.listener.ListenerHandler;
 import net.coreprotect.model.BlockGroup;
 import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.patch.Patch;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.spigot.SpigotAdapter;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
@@ -128,11 +129,11 @@ public class ConfigHandler {
     public static DatabaseType databaseType = DatabaseType.SQLITE;
 
     public static String getDescendingEventOrder() {
-        return databaseType.isClickHouse() ? "time DESC,rowid DESC" : "rowid DESC";
+        return databaseType != null && databaseType.isClickHouse() ? "time DESC,rowid DESC" : "rowid DESC";
     }
 
     public static String getAscendingEventOrder() {
-        return databaseType.isClickHouse() ? "time ASC,rowid ASC" : "rowid ASC";
+        return databaseType != null && databaseType.isClickHouse() ? "time ASC,rowid ASC" : "rowid ASC";
     }
 
     public static final String BLACKLIST_COMMENT_SEPARATOR = ";";
@@ -341,7 +342,7 @@ public class ConfigHandler {
     private static void checkPlayers(Connection connection, List<PlayerSnapshot> onlinePlayers) {
         ConfigHandler.playerIdCache.clear();
         ConfigHandler.playerIdCacheReversed.clear();
-        if (ConfigHandler.databaseType.isClickHouse()) {
+        if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse()) {
             if (onlinePlayers.isEmpty()) {
                 return;
             }
@@ -902,6 +903,10 @@ public class ConfigHandler {
         if (cached != null) {
             return cached;
         }
+        if (create && CoreProtectRuntime.hasBoundActiveRuntime() && !CoreProtectRuntime.active().canAcquireUnscopedRead()
+                && !Consumer.isWriteLockedByCurrentThread()) {
+            return -1;
+        }
         if (!Consumer.tryLockDatabaseAccess()) {
             return -1;
         }
@@ -922,6 +927,9 @@ public class ConfigHandler {
                 return cached;
             }
 
+            if (databaseType == null) {
+                return -1;
+            }
             clickHouse = databaseType.isClickHouse();
             if (clickHouse) {
                 int foundId;
@@ -1009,7 +1017,8 @@ public class ConfigHandler {
         }
         String value = (String) candidate;
         IdentifierStore store = identifierStore(kind);
-        if (!databaseType.isClickHouse()) {
+        boolean clickHouse = databaseType != null && databaseType.isClickHouse();
+        if (!clickHouse) {
             boolean exists;
             try (ResultSet rows = statement.executeQuery("SELECT id FROM " + prefix + store.table + " WHERE id=" + id + " LIMIT 1")) {
                 exists = rows.next();
@@ -1026,7 +1035,7 @@ public class ConfigHandler {
                 throw new SQLException("Identifier mapping changed for " + store.table + " row " + id);
             }
             batch.addReference(kind, index, id, value);
-            if (!databaseType.isClickHouse()) {
+            if (!(databaseType != null && databaseType.isClickHouse())) {
                 store.store(id, value);
             }
         }
@@ -1035,14 +1044,14 @@ public class ConfigHandler {
     public static String getIdentifierValue(CacheType type, int id) {
         IdentifierStore store = identifierStore(type.kind);
         String value = store.reversed.get().get(id);
-        if (value != null || id < 1 || !databaseType.isClickHouse()) {
+        if (value != null || id < 1 || databaseType == null || !databaseType.isClickHouse()) {
             return value;
         }
         if (!Consumer.tryLockDatabaseAccess()) {
             return null;
         }
         try {
-            return databaseType.isClickHouse() ? loadMissingIdentifierValue(store, id) : store.reversed.get().get(id);
+            return databaseType != null && databaseType.isClickHouse() ? loadMissingIdentifierValue(store, id) : store.reversed.get().get(id);
         }
         finally {
             Consumer.unlockDatabaseAccess();
@@ -1068,7 +1077,7 @@ public class ConfigHandler {
     }
 
     private static int allocateIdentifierId(IdentifierStore store, String value, int currentMaximum) {
-        if (!ConfigHandler.databaseType.isClickHouse()) {
+        if (ConfigHandler.databaseType == null || !ConfigHandler.databaseType.isClickHouse()) {
             return currentMaximum + 1;
         }
 
@@ -1171,7 +1180,7 @@ public class ConfigHandler {
                     queuedWorlds.put(id, worldname);
                 }
             }
-            boolean clickHouse = databaseType.isClickHouse();
+            boolean clickHouse = databaseType != null && databaseType.isClickHouse();
             if (clickHouse) {
                 publishClickHouseIdentifiers(ReferenceKind.WORLD, queuedWorlds);
             }
@@ -1184,7 +1193,7 @@ public class ConfigHandler {
             return true;
         }
         catch (Exception e) {
-            if (databaseType.isClickHouse() && e instanceof IllegalStateException) {
+            if (databaseType != null && databaseType.isClickHouse() && e instanceof IllegalStateException) {
                 throw (IllegalStateException) e;
             }
             ErrorReporter.report(e);
@@ -1216,7 +1225,15 @@ public class ConfigHandler {
                     locked = false;
                     unixtimestamp = (int) (System.currentTimeMillis() / 1000L);
                     int checkTime = unixtimestamp - 15;
-                    String query = "SELECT * FROM " + ConfigHandler.prefix + "database_lock WHERE rowid='1' AND (status='" + Database.DATABASE_LOCK_MIGRATION_INCOMPLETE + "' OR (status='" + Database.DATABASE_LOCK_ACTIVE + "' AND time >= '" + checkTime + "')) LIMIT 1";
+                    CoreProtectRuntime.RetainedDatabaseLockTarget retainedTarget = CoreProtectRuntime.active().retainedDatabaseLockTarget();
+                    String retainedClause = "";
+                    if (retainedTarget != null && retainedTarget.lockTime() != null
+                            && ConfigHandler.databaseType.isDuckDB()
+                            && ConfigHandler.path != null && ConfigHandler.duckdb != null
+                            && retainedTarget.matches(ConfigHandler.databaseType, Paths.get(ConfigHandler.path, ConfigHandler.duckdb), ConfigHandler.prefix)) {
+                        retainedClause = " AND time != '" + retainedTarget.lockTime() + "'";
+                    }
+                    String query = "SELECT * FROM " + ConfigHandler.prefix + "database_lock WHERE rowid='1' AND (status='" + Database.DATABASE_LOCK_MIGRATION_INCOMPLETE + "' OR (status='" + Database.DATABASE_LOCK_ACTIVE + "' AND time >= '" + checkTime + "'" + retainedClause + ")) LIMIT 1";
                     try (ResultSet rs = statement.executeQuery(query)) {
                         while (rs.next()) {
                             if (unixtimestamp < waitTime) {
@@ -1402,26 +1419,159 @@ public class ConfigHandler {
         private final String duckdbMemoryLimit;
         private final int duckdbThreads;
         private final String duckdbMaxTempDirectorySize;
+        private final int duckdbConsumerDelayMillis;
         private final String clickhouseHost;
         private final int clickhousePort;
         private final String clickhouseDatabase;
+        private final String clickhouseUsername;
+        private final String clickhousePassword;
         private final boolean clickhouseTls;
+        private final int clickhouseConsumerDelayMillis;
+        private final String mysqlHost;
+        private final int mysqlPort;
+        private final String mysqlDatabase;
+        private final String mysqlUsername;
+        private final String mysqlPassword;
+        private final boolean mysqlUseSsl;
+        private final int maximumPoolSize;
         private final String tablePrefix;
         private final boolean disableWal;
+        private final boolean databaseLockEnabled;
+        private final int sqliteCheckpointIntervalSeconds;
 
         public ReloadSnapshot(DatabaseType databaseType, String sqliteFile, String duckdbFile, String duckdbMemoryLimit, int duckdbThreads, String duckdbMaxTempDirectorySize, String clickhouseHost, int clickhousePort, String clickhouseDatabase, boolean clickhouseTls, String tablePrefix, boolean disableWal) {
+            this(databaseType, sqliteFile, duckdbFile, duckdbMemoryLimit, duckdbThreads, duckdbMaxTempDirectorySize, 2500,
+                    clickhouseHost, clickhousePort, clickhouseDatabase, "", "", clickhouseTls, 500,
+                    "127.0.0.1", 3306, "database", "root", "", false, 10,
+                    tablePrefix, disableWal, true, 0);
+        }
+
+        public ReloadSnapshot(DatabaseType databaseType, String sqliteFile, String duckdbFile, String duckdbMemoryLimit, int duckdbThreads, String duckdbMaxTempDirectorySize, int duckdbConsumerDelayMillis, String clickhouseHost, int clickhousePort, String clickhouseDatabase, String clickhouseUsername, String clickhousePassword, boolean clickhouseTls, int clickhouseConsumerDelayMillis, String mysqlHost, int mysqlPort, String mysqlDatabase, String mysqlUsername, String mysqlPassword, boolean mysqlUseSsl, int maximumPoolSize, String tablePrefix, boolean disableWal, boolean databaseLockEnabled, int sqliteCheckpointIntervalSeconds) {
             this.databaseType = databaseType;
             this.sqliteFile = sqliteFile;
             this.duckdbFile = duckdbFile;
             this.duckdbMemoryLimit = duckdbMemoryLimit;
             this.duckdbThreads = duckdbThreads;
             this.duckdbMaxTempDirectorySize = duckdbMaxTempDirectorySize;
+            this.duckdbConsumerDelayMillis = duckdbConsumerDelayMillis;
             this.clickhouseHost = clickhouseHost;
             this.clickhousePort = clickhousePort;
             this.clickhouseDatabase = clickhouseDatabase;
+            this.clickhouseUsername = clickhouseUsername;
+            this.clickhousePassword = clickhousePassword;
             this.clickhouseTls = clickhouseTls;
+            this.clickhouseConsumerDelayMillis = clickhouseConsumerDelayMillis;
+            this.mysqlHost = mysqlHost;
+            this.mysqlPort = mysqlPort;
+            this.mysqlDatabase = mysqlDatabase;
+            this.mysqlUsername = mysqlUsername;
+            this.mysqlPassword = mysqlPassword;
+            this.mysqlUseSsl = mysqlUseSsl;
+            this.maximumPoolSize = maximumPoolSize;
             this.tablePrefix = tablePrefix;
             this.disableWal = disableWal;
+            this.databaseLockEnabled = databaseLockEnabled;
+            this.sqliteCheckpointIntervalSeconds = sqliteCheckpointIntervalSeconds;
+        }
+
+        public DatabaseType databaseType() {
+            return databaseType;
+        }
+
+        public String sqliteFile() {
+            return sqliteFile;
+        }
+
+        public String duckdbFile() {
+            return duckdbFile;
+        }
+
+        public String duckdbMemoryLimit() {
+            return duckdbMemoryLimit;
+        }
+
+        public int duckdbThreads() {
+            return duckdbThreads;
+        }
+
+        public String duckdbMaxTempDirectorySize() {
+            return duckdbMaxTempDirectorySize;
+        }
+
+        public int duckdbConsumerDelayMillis() {
+            return duckdbConsumerDelayMillis;
+        }
+
+        public String clickhouseHost() {
+            return clickhouseHost;
+        }
+
+        public int clickhousePort() {
+            return clickhousePort;
+        }
+
+        public String clickhouseDatabase() {
+            return clickhouseDatabase;
+        }
+
+        public String clickhouseUsername() {
+            return clickhouseUsername;
+        }
+
+        public String clickhousePassword() {
+            return clickhousePassword;
+        }
+
+        public boolean clickhouseTls() {
+            return clickhouseTls;
+        }
+
+        public int clickhouseConsumerDelayMillis() {
+            return clickhouseConsumerDelayMillis;
+        }
+
+        public String mysqlHost() {
+            return mysqlHost;
+        }
+
+        public int mysqlPort() {
+            return mysqlPort;
+        }
+
+        public String mysqlDatabase() {
+            return mysqlDatabase;
+        }
+
+        public String mysqlUsername() {
+            return mysqlUsername;
+        }
+
+        public String mysqlPassword() {
+            return mysqlPassword;
+        }
+
+        public boolean mysqlUseSsl() {
+            return mysqlUseSsl;
+        }
+
+        public int maximumPoolSize() {
+            return maximumPoolSize;
+        }
+
+        public String tablePrefix() {
+            return tablePrefix;
+        }
+
+        public boolean disableWal() {
+            return disableWal;
+        }
+
+        public boolean databaseLockEnabled() {
+            return databaseLockEnabled;
+        }
+
+        public int sqliteCheckpointIntervalSeconds() {
+            return sqliteCheckpointIntervalSeconds;
         }
     }
 
@@ -1434,12 +1584,25 @@ public class ConfigHandler {
                 ConfigHandler.duckdbMemoryLimit,
                 ConfigHandler.duckdbThreads,
                 ConfigHandler.duckdbMaxTempDirectorySize,
+                global != null ? global.DUCKDB_CONSUMER_DELAY : 2500,
                 global != null ? global.CLICKHOUSE_HOST : null,
                 global != null ? global.CLICKHOUSE_PORT : 0,
                 global != null ? global.CLICKHOUSE_DATABASE : null,
+                global != null ? global.CLICKHOUSE_USERNAME : null,
+                global != null ? global.CLICKHOUSE_PASSWORD : null,
                 global != null && global.CLICKHOUSE_TLS,
+                global != null ? global.CLICKHOUSE_CONSUMER_DELAY : 500,
+                ConfigHandler.host,
+                ConfigHandler.port,
+                ConfigHandler.database,
+                ConfigHandler.username,
+                ConfigHandler.password,
+                global != null && global.ENABLE_SSL,
+                ConfigHandler.maximumPoolSize,
                 ConfigHandler.prefix,
-                global != null && global.DISABLE_WAL);
+                global != null && global.DISABLE_WAL,
+                global == null || global.DATABASE_LOCK,
+                0);
     }
 
     public static List<String> configNotes(ReloadSnapshot previous, ReloadSnapshot next) {

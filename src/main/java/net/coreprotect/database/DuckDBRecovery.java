@@ -1,5 +1,6 @@
 package net.coreprotect.database;
 
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -7,9 +8,12 @@ import java.sql.Statement;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 
+import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
+import net.coreprotect.consumer.process.Process;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.ErrorReporter;
@@ -50,6 +54,13 @@ public final class DuckDBRecovery {
             }
             ConfigHandler.databaseReachable = false;
             Consumer.requireDatabaseReload();
+            if (ConfigHandler.path != null && ConfigHandler.duckdb != null && Config.getGlobal().DATABASE_LOCK && Process.lastLockUpdate > 0) {
+                CoreProtectRuntime.active().captureRetainedLockTarget(
+                        ConfigHandler.databaseType,
+                        Paths.get(ConfigHandler.path, ConfigHandler.duckdb),
+                        ConfigHandler.prefix,
+                        (long) Process.lastLockUpdate);
+            }
         }
 
         ErrorReporter.report(failure);
@@ -93,6 +104,7 @@ public final class DuckDBRecovery {
         boolean recovered = false;
         boolean connectionsDrained = false;
         Throwable failure = null;
+        long expectedFenceGeneration = CoreProtectRuntime.active().databaseFenceGeneration();
         long deadline = System.nanoTime() + CONNECTION_DRAIN_TIMEOUT_MILLIS * 1_000_000L;
         CompletableFuture<Void> shutdownSignal = Consumer.databaseReloadShutdownSignal();
         try {
@@ -138,6 +150,11 @@ public final class DuckDBRecovery {
             }
             finally {
                 synchronized (STATE_LOCK) {
+                    boolean releaseAllowed = recovered && CoreProtectRuntime.canReleaseDatabaseFence(
+                            true, expectedFenceGeneration, CoreProtectRuntime.active().databaseFenceGeneration());
+                    if (recovered && !releaseAllowed) {
+                        recovered = false;
+                    }
                     ConfigHandler.databaseReachable = recovered;
                     Consumer.endDatabaseReload(recovered);
                     if (recovered) {

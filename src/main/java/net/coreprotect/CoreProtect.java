@@ -7,9 +7,11 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.services.PluginInitializationService;
 import net.coreprotect.services.ShutdownService;
 import net.coreprotect.utility.Chat;
+import net.coreprotect.utility.ErrorReporter;
 
 /**
  * Main class for the CoreProtect plugin
@@ -27,6 +29,7 @@ public final class CoreProtect extends JavaPlugin {
     }
 
     private final CoreProtectAPI api = new CoreProtectAPI();
+    private volatile CoreProtectRuntime runtime = CoreProtectRuntime.forPlugin(this);
 
     /**
      * Get the CoreProtect API
@@ -37,10 +40,22 @@ public final class CoreProtect extends JavaPlugin {
         return api;
     }
 
+    /**
+     * Get the instance-scoped CoreProtect runtime.
+     *
+     * @return The plugin runtime
+     */
+    public CoreProtectRuntime getRuntime() {
+        return runtime;
+    }
+
     @Override
     public void onEnable() {
         // Set plugin instance and data folder path
         instance = this;
+        if (this.runtime == null) {
+            this.runtime = CoreProtectRuntime.forPlugin(this);
+        }
         ConfigHandler.path = this.getDataFolder().getPath() + File.separator;
 
         // Initialize plugin using the initialization service
@@ -55,7 +70,21 @@ public final class CoreProtect extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        ShutdownService.safeShutdown(this);
+        CoreProtectRuntime activeRuntime = this.runtime;
+        if (activeRuntime != null) {
+            activeRuntime.beginShutdown();
+        }
+        try {
+            ShutdownService.safeShutdown(this);
+            ErrorReporter.shutdownAndDrain(2_000L);
+        }
+        finally {
+            if (activeRuntime != null) {
+                activeRuntime.markEnableFailed();
+                activeRuntime.completeLegacyShutdownCleanup();
+                CoreProtectRuntime.unbindActive(activeRuntime);
+            }
+        }
     }
 
     public boolean isAdvancedChestsEnabled() {

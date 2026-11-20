@@ -67,6 +67,15 @@ final class DuckDBDatabase {
         return rootConnection.duplicate();
     }
 
+    static synchronized boolean isOpen() {
+        try {
+            return rootConnection != null && !rootConnection.isClosed();
+        }
+        catch (SQLException e) {
+            return false;
+        }
+    }
+
     static synchronized void close() throws Exception {
         DuckDBConnection connection = rootConnection;
         rootConnection = null;

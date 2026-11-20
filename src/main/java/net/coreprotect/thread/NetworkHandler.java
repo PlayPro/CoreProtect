@@ -25,8 +25,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.json.simple.JSONObject;
@@ -39,6 +37,9 @@ import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.config.DatabaseConfigWriter;
 import net.coreprotect.language.Language;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.services.DonationKeyService;
+import net.coreprotect.services.HttpRequestClient;
+import net.coreprotect.services.UpdateCheckService;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.VersionUtils;
 import net.coreprotect.utility.ErrorReporter;
@@ -48,27 +49,20 @@ public class NetworkHandler implements Runnable {
     private static final long LOCAL_IO_GRACE_MILLIS = 250L;
     private static final int HTTP_TIMEOUT_MILLIS = 5000;
     private static final int MAX_HTTP_REDIRECTS = 5;
-    private static final Pattern VERSION_BASE_PATTERN = Pattern.compile("^\\d+(?:\\.\\d+)+$");
+    private static final String DEFAULT_TRANSLATE_URL = "https://coreprotect.net/translate/";
+    private static final String DEFAULT_STATS_URL = "https://stats.coreprotect.net/u/?data=";
     private static final Object LOCK = new Object();
-    private static final Object LICENSE_LOCK = new Object();
-    private static final AtomicLong LICENSE_EPOCH = new AtomicLong();
     private static final Map<Thread, NetworkHandler> ACTIVE_HANDLERS = new IdentityHashMap<>();
 
-    private static volatile String licenseBaseUrl = "https://coreprotect.net/license/";
-    private static volatile String translateUrl = "https://coreprotect.net/translate/";
-    private static volatile String updateVersionUrl = "https://update.coreprotect.net/version/";
-    private static volatile String updateEdgeVersionUrl = "https://update.coreprotect.net/version-edge/";
-    private static volatile String statsBaseUrl = "https://stats.coreprotect.net/u/?data=";
+    private static volatile String translateUrl = DEFAULT_TRANSLATE_URL;
+    private static volatile String statsBaseUrl = DEFAULT_STATS_URL;
+    private static volatile int serverPort = 0;
 
     private boolean startup = true;
     private boolean background = false;
     private boolean translate = true;
     private volatile boolean cancelled = false;
     private volatile boolean sleeping = false;
-    private static volatile String latestVersion = null;
-    private static volatile String latestEdgeVersion = null;
-    private static volatile String donationKey = null;
-    private static volatile int serverPort = 0;
 
     public NetworkHandler(boolean startup, boolean background) {
         this.startup = startup;
@@ -207,15 +201,15 @@ public class NetworkHandler implements Runnable {
     }
 
     public static String latestVersion() {
-        return latestVersion;
+        return UpdateCheckService.latestVersion();
     }
 
     public static String latestEdgeVersion() {
-        return latestEdgeVersion;
+        return UpdateCheckService.latestEdgeVersion();
     }
 
     public static String donationKey() {
-        return donationKey;
+        return DonationKeyService.verifiedSupportId();
     }
 
     public static void setServerPort(int port) {
@@ -223,59 +217,32 @@ public class NetworkHandler implements Runnable {
     }
 
     public static void loadCachedLicense() {
-        synchronized (LICENSE_LOCK) {
-            if (donationKey != null) {
-                return;
-            }
-            Path licensePath = Paths.get(ConfigHandler.path + ".license");
-            if (Files.isReadable(licensePath)) {
-                try {
-                    String cached = readLicenseFile(licensePath);
-                    if (cached != null) {
-                        donationKey = cached;
-                    }
-                }
-                catch (Exception e) {
-                    // Ignore unreadable cached license during early startup
-                }
-            }
-        }
+        DonationKeyService.loadCachedLicense(resolveDataDirectory(), Config.getGlobal().DONATION_KEY);
+    }
+
+    public static void refreshUpdatesIfStale() {
+        UpdateCheckService.refreshIfStale();
     }
 
     static void setEndpointsForTesting(String licenseBase, String translate, String updateVersion, String updateEdgeVersion, String statsBase) {
-        licenseBaseUrl = licenseBase;
-        translateUrl = translate;
-        updateVersionUrl = updateVersion;
-        updateEdgeVersionUrl = updateEdgeVersion;
-        statsBaseUrl = statsBase;
+        DonationKeyService.setLicenseBaseUrlForTesting(licenseBase);
+        translateUrl = translate == null ? DEFAULT_TRANSLATE_URL : translate;
+        UpdateCheckService.setEndpointsForTesting(updateVersion, updateEdgeVersion);
+        statsBaseUrl = statsBase == null ? DEFAULT_STATS_URL : statsBase;
     }
 
     static void resetEndpoints() {
-        licenseBaseUrl = "https://coreprotect.net/license/";
-        translateUrl = "https://coreprotect.net/translate/";
-        updateVersionUrl = "https://update.coreprotect.net/version/";
-        updateEdgeVersionUrl = "https://update.coreprotect.net/version-edge/";
-        statsBaseUrl = "https://stats.coreprotect.net/u/?data=";
+        DonationKeyService.resetBaseUrlForTesting();
+        translateUrl = DEFAULT_TRANSLATE_URL;
+        UpdateCheckService.resetEndpoints();
+        statsBaseUrl = DEFAULT_STATS_URL;
     }
 
     static void resetStateForTesting() {
-        LICENSE_EPOCH.incrementAndGet();
-        latestVersion = null;
-        latestEdgeVersion = null;
-        donationKey = null;
+        UpdateCheckService.resetForTesting();
+        DonationKeyService.reset();
         serverPort = 0;
         resetEndpoints();
-    }
-
-    private static String readLicenseFile(Path licensePath) throws IOException {
-        List<String> licenseFile = Files.readAllLines(licensePath, StandardCharsets.UTF_8);
-        if (licenseFile.size() == 1) {
-            String value = licenseFile.get(0);
-            if (value != null && value.length() == 8 && value.matches("^[A-Z0-9]+$")) {
-                return value;
-            }
-        }
-        return null;
     }
 
     private static final class HttpResult {
@@ -376,42 +343,18 @@ public class NetworkHandler implements Runnable {
     }
 
     static String parseRemoteVersion(String response) {
-        if (response == null) {
-            return null;
+        return UpdateCheckService.parseRemoteVersion(response);
+    }
+
+    private static Path resolveDataDirectory() {
+        if (ConfigHandler.path != null && !ConfigHandler.path.trim().isEmpty()) {
+            return Paths.get(ConfigHandler.path).toAbsolutePath().normalize();
         }
-        String trimmed = response.trim();
-        if (trimmed.isEmpty()) {
-            return null;
+        CoreProtect instance = CoreProtect.getInstance();
+        if (instance != null && instance.getDataFolder() != null) {
+            return instance.getDataFolder().toPath().toAbsolutePath().normalize();
         }
-        if (trimmed.startsWith("v") || trimmed.startsWith("V")) {
-            trimmed = trimmed.substring(1).trim();
-        }
-        int dashIndex = trimmed.indexOf('-');
-        int plusIndex = trimmed.indexOf('+');
-        int cutIndex = -1;
-        if (dashIndex >= 0 && plusIndex >= 0) {
-            cutIndex = Math.min(dashIndex, plusIndex);
-        }
-        else if (dashIndex >= 0) {
-            cutIndex = dashIndex;
-        }
-        else if (plusIndex >= 0) {
-            cutIndex = plusIndex;
-        }
-        if (cutIndex >= 0) {
-            String suffix = trimmed.substring(cutIndex + 1);
-            for (int i = 0; i < suffix.length(); i++) {
-                char c = suffix.charAt(i);
-                if (Character.isWhitespace(c) || c == '<' || c == '>') {
-                    return null;
-                }
-            }
-            trimmed = trimmed.substring(0, cutIndex).trim();
-        }
-        if (!VERSION_BASE_PATTERN.matcher(trimmed).matches()) {
-            return null;
-        }
-        return trimmed;
+        return Paths.get(".").toAbsolutePath().normalize();
     }
 
     @Override
@@ -420,96 +363,15 @@ public class NetworkHandler implements Runnable {
             if (isAborted() || !ConfigHandler.serverRunning) {
                 return;
             }
-            try {
-                final long licenseEpoch;
-                final String keyConfig;
-                synchronized (LICENSE_LOCK) {
-                    licenseEpoch = LICENSE_EPOCH.incrementAndGet();
-                    String rawKey = Config.getGlobal().DONATION_KEY;
-                    keyConfig = rawKey == null ? "" : rawKey.trim();
-                }
 
-                boolean keyValidated = true;
-                String resolvedKey = null;
-                if (keyConfig.length() > 0) {
-                    String encodedKey = URLEncoder.encode(keyConfig, StandardCharsets.UTF_8).replace("+", "%20");
-                    HttpResult result = executeHttpRequest(licenseBaseUrl + encodedKey, "GET", "CoreProtect", null, null, false);
-                    if (result.status == HttpURLConnection.HTTP_OK) {
-                        String response = result.body;
-                        if (response != null && response.length() > 0) {
-                            String[] remoteKey = response.replaceAll("[^a-zA-Z0-9;]", "").split(";");
-                            if (remoteKey.length > 1 && remoteKey[1].equals("1") && remoteKey[0].length() == 8) {
-                                resolvedKey = remoteKey[0];
-                            }
-                            else if (remoteKey.length > 1) {
-                                resolvedKey = null;
-                            }
-                            else {
-                                keyValidated = false;
-                            }
-                        }
-                        else {
-                            keyValidated = false;
-                        }
-                    }
-                    else {
-                        keyValidated = false;
-                    }
-                }
-
-                if (isAborted() || !ConfigHandler.serverRunning) {
-                    return;
-                }
-
-                try {
-                    synchronized (LICENSE_LOCK) {
-                        if (LICENSE_EPOCH.get() != licenseEpoch || isAborted() || !ConfigHandler.serverRunning) {
-                            return;
-                        }
-                        Path licensePath = Paths.get(ConfigHandler.path + ".license");
-                        if (keyValidated && resolvedKey == null) {
-                            donationKey = null;
-                            if (keyConfig.length() > 0) {
-                                Chat.console(Phrase.build(Phrase.INVALID_DONATION_KEY) + " " + Phrase.build(Phrase.CHECK_CONFIG) + ".");
-                            }
-                            if (!isAborted() && ConfigHandler.serverRunning) {
-                                DatabaseConfigWriter.writeAtomically(licensePath, new byte[0]);
-                            }
-                        }
-                        else if (keyValidated) {
-                            donationKey = resolvedKey;
-                            if (!isAborted() && ConfigHandler.serverRunning) {
-                                DatabaseConfigWriter.writeAtomically(licensePath, resolvedKey.getBytes(StandardCharsets.UTF_8));
-                            }
-                        }
-                        else if (Files.isReadable(licensePath)) {
-                            donationKey = readLicenseFile(licensePath);
-                        }
-                        else {
-                            donationKey = null;
-                        }
-                    }
-                }
-                catch (ClosedByInterruptException e) {
-                    return;
-                }
-                catch (Exception e) {
-                    if (isAborted()) {
-                        return;
-                    }
-                    ErrorReporter.report(e);
-                }
-            }
-            catch (Exception e) {
-                // Unable to connect to coreprotect.net
-            }
+            Path dataDirectory = resolveDataDirectory();
+            DonationKeyService.refreshBlocking(
+                    dataDirectory,
+                    Config.getGlobal().DONATION_KEY,
+                    () -> isAborted() || !ConfigHandler.serverRunning);
 
             if (isAborted() || !ConfigHandler.serverRunning) {
                 return;
-            }
-
-            if (donationKey != null) {
-                // valid donation key, continue initialization
             }
 
             if (translate) {
@@ -661,9 +523,11 @@ public class NetworkHandler implements Runnable {
             if (isAborted() || !ConfigHandler.serverRunning) {
                 return;
             }
-            if (!Config.getGlobal().CHECK_UPDATES) {
-                latestVersion = null;
-                latestEdgeVersion = null;
+
+            boolean checkUpdates = Config.getGlobal().CHECK_UPDATES;
+            String initialVersion = VersionUtils.getPluginVersion();
+            UpdateCheckService.ensureConfigured(checkUpdates, initialVersion);
+            if (!checkUpdates) {
                 return;
             }
 
@@ -673,87 +537,17 @@ public class NetworkHandler implements Runnable {
 
             while (!isAborted() && ConfigHandler.serverRunning) {
                 if (!Config.getGlobal().CHECK_UPDATES) {
-                    latestVersion = null;
-                    latestEdgeVersion = null;
+                    UpdateCheckService.configure(false, VersionUtils.getPluginVersion());
                     return;
                 }
 
                 String version = VersionUtils.getPluginVersion();
-                String userAgent = "CoreProtect/v" + version + " (by Intelli)";
-
-                HttpResult releaseResult = null;
-                HttpResult edgeResult = null;
-                try {
-                    releaseResult = executeHttpRequest(updateVersionUrl, "GET", userAgent, null, null, false);
-                }
-                catch (Exception e) {
-                    // Unable to connect to update.coreprotect.net
-                }
-                if (!isAborted() && ConfigHandler.serverRunning && Config.getGlobal().CHECK_UPDATES) {
-                    try {
-                        edgeResult = executeHttpRequest(updateEdgeVersionUrl, "GET", userAgent, null, null, false);
-                    }
-                    catch (Exception e) {
-                        // Unable to connect to update.coreprotect.net
-                    }
-                }
-
-                if (isAborted() || !ConfigHandler.serverRunning || !Config.getGlobal().CHECK_UPDATES) {
-                    if (!Config.getGlobal().CHECK_UPDATES) {
-                        latestVersion = null;
-                        latestEdgeVersion = null;
-                    }
-                    return;
-                }
-
-                if (releaseResult != null && releaseResult.status == HttpURLConnection.HTTP_OK) {
-                    try {
-                        String remoteVersion = parseRemoteVersion(releaseResult.body);
-                        if (remoteVersion != null) {
-                            boolean newVersion = VersionUtils.newVersion(version, remoteVersion);
-                            if (newVersion) {
-                                latestVersion = remoteVersion;
-                                if (startup) {
-                                    Chat.console("--------------------");
-                                    Chat.console(Phrase.build(Phrase.VERSION_NOTICE, remoteVersion));
-                                    Chat.console(Phrase.build(Phrase.LINK_DOWNLOAD, "www.coreprotect.net/download/"));
-                                    Chat.console("--------------------");
-                                    startup = false;
-                                }
-                            }
-                            else {
-                                latestVersion = null;
-                            }
-                        }
-                    }
-                    catch (Exception e) {
-                        if (isAborted()) {
-                            return;
-                        }
-                        ErrorReporter.report(e);
-                    }
-                }
-
-                if (edgeResult != null && edgeResult.status == HttpURLConnection.HTTP_OK) {
-                    try {
-                        String remoteVersion = parseRemoteVersion(edgeResult.body);
-                        if (remoteVersion != null) {
-                            boolean newVersion = VersionUtils.newVersion(version, remoteVersion);
-                            if (newVersion) {
-                                latestEdgeVersion = remoteVersion;
-                            }
-                            else {
-                                latestEdgeVersion = null;
-                            }
-                        }
-                    }
-                    catch (Exception e) {
-                        if (isAborted()) {
-                            return;
-                        }
-                        ErrorReporter.report(e);
-                    }
-                }
+                UpdateCheckService.ensureConfigured(true, version);
+                boolean startupBanner = startup;
+                startup = false;
+                UpdateCheckService.runPeriodicCheck(
+                        startupBanner,
+                        () -> isAborted() || !ConfigHandler.serverRunning || !Config.getGlobal().CHECK_UPDATES);
 
                 if (isAborted() || !ConfigHandler.serverRunning) {
                     return;
@@ -762,10 +556,17 @@ public class NetworkHandler implements Runnable {
                 try {
                     /* Stat gathering */
                     int port = serverPort;
-                    String currentKey = donationKey;
+                    String currentKey = donationKey();
                     String stats = port + ":" + (currentKey != null ? currentKey : "") + ":" + version + ConfigHandler.EDITION_BRANCH;
                     String encodedStats = URLEncoder.encode(stats, StandardCharsets.UTF_8);
-                    executeHttpRequest(statsBaseUrl + encodedStats, "GET", "CoreProtect", null, null, false);
+                    HttpRequestClient.execute(
+                            statsBaseUrl + encodedStats,
+                            "GET",
+                            "CoreProtect",
+                            null,
+                            null,
+                            false,
+                            () -> isAborted() || !ConfigHandler.serverRunning);
                 }
                 catch (Exception e) {
                     // Unable to connect to stats.coreprotect.net

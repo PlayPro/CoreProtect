@@ -54,6 +54,7 @@ import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.VersionUtils;
 
 /**
  * Instance-scoped runtime coordinating lifecycle, read leases, operation claims,
@@ -1786,6 +1787,7 @@ public final class CoreProtectRuntime {
                 return false;
             }
             resumePersistence = true;
+            UpdateCheckService.configure(Config.getGlobal().CHECK_UPDATES, VersionUtils.getPluginVersion());
             NetworkHandler.startThread(new NetworkHandler(false, Config.getGlobal().CHECK_UPDATES));
             return true;
         }
@@ -1913,6 +1915,7 @@ public final class CoreProtectRuntime {
             if (syncLegacyGlobals) {
                 Consumer.clearDatabaseReloadPause();
             }
+            UpdateCheckService.configure(Config.getGlobal().CHECK_UPDATES, VersionUtils.getPluginVersion());
             NetworkHandler.startThread(new NetworkHandler(false, Config.getGlobal().CHECK_UPDATES));
             return ReloadOutcome.success(notes);
         }
@@ -2185,6 +2188,7 @@ public final class CoreProtectRuntime {
             if (syncLegacyGlobals) {
                 Consumer.clearDatabaseReloadPause();
             }
+            UpdateCheckService.configure(Config.getGlobal().CHECK_UPDATES, VersionUtils.getPluginVersion());
             NetworkHandler.startThread(new NetworkHandler(false, Config.getGlobal().CHECK_UPDATES));
             return ReloadOutcome.success(notes);
         }

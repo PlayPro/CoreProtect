@@ -11,6 +11,7 @@ import net.coreprotect.CoreProtect;
 import net.coreprotect.command.CommandHandler;
 import net.coreprotect.command.PurgeCommand;
 import net.coreprotect.command.TabHandler;
+import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.language.Language;
@@ -26,6 +27,7 @@ import net.coreprotect.utility.ChatUtils;
 import net.coreprotect.utility.Extensions;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.VersionUtils;
 
 /**
  * Service responsible for plugin initialization tasks
@@ -188,7 +190,8 @@ public class PluginInitializationService {
      *            The CoreProtect plugin instance
      */
     private static void startBackgroundServices(CoreProtect plugin) {
-        // Start network handler
+        // Configure update check service and start network handler
+        UpdateCheckService.configure(Config.getGlobal().CHECK_UPDATES, VersionUtils.getPluginVersion());
         Scheduler.scheduleSyncDelayedTask(plugin, () -> {
             try {
                 NetworkHandler.startThread(new NetworkHandler(true, true));

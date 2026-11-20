@@ -66,6 +66,8 @@ import net.coreprotect.model.BlockGroup;
 import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.patch.Patch;
 import net.coreprotect.services.CoreProtectRuntime;
+import net.coreprotect.services.DonationKeyService;
+import net.coreprotect.services.UpdateCheckService;
 import net.coreprotect.spigot.SpigotAdapter;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
@@ -1646,6 +1648,8 @@ public class ConfigHandler {
     public static void performDisable() {
         try {
             clearTransientPlayerState();
+            UpdateCheckService.reset();
+            DonationKeyService.reset();
             Database.closeConnection();
             ListenerHandler.unregisterNetworking(); // Unregister channels for networking API
         }

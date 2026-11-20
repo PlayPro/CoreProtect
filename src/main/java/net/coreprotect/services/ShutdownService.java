@@ -122,6 +122,8 @@ public class ShutdownService {
                 TickTimeMonitor.shutdown();
                 CacheHandler.stopThread(2000L);
                 NetworkHandler.stopThreads(2000L);
+                UpdateCheckService.reset();
+                DonationKeyService.reset();
                 BaseInspector.shutdown();
                 ConfigHandler.performDisable();
             }

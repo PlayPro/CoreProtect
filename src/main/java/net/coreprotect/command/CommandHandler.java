@@ -10,16 +10,17 @@ import org.bukkit.command.CommandSender;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.listener.channel.PluginChannelHandshakeListener;
+import net.coreprotect.services.UpdateCheckService;
 import net.coreprotect.thread.NetworkHandler;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.Extensions;
 import net.coreprotect.utility.VersionUtils;
-import net.coreprotect.utility.ErrorReporter;
 
 public class CommandHandler implements CommandExecutor {
     private static CommandHandler instance;
     private static ConcurrentHashMap<String, Boolean> versionAlert = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Object> versionAlertTokens = new ConcurrentHashMap<>();
 
     public static CommandHandler getInstance() {
         if (instance == null) {
@@ -30,12 +31,19 @@ public class CommandHandler implements CommandExecutor {
 
     public static void clearVersionAlert(String playerName) {
         if (playerName != null) {
-            versionAlert.remove(playerName);
+            synchronized (versionAlertTokens) {
+                versionAlertTokens.remove(playerName);
+                versionAlert.remove(playerName);
+            }
         }
     }
 
     public static void clearVersionAlerts() {
-        versionAlert.clear();
+        synchronized (versionAlertTokens) {
+            versionAlertTokens.clear();
+            versionAlert.clear();
+        }
+        UpdateCheckService.clearAlerts();
     }
 
     @Override
@@ -155,30 +163,26 @@ public class CommandHandler implements CommandExecutor {
                 String latestVersion = NetworkHandler.latestVersion();
                 String latestEdgeVersion = NetworkHandler.latestEdgeVersion();
                 boolean communityEdition = VersionUtils.isCommunityEdition();
-                if (latestVersion != null || (latestEdgeVersion != null && !communityEdition)) {
-                    versionAlert.put(user.getName(), true);
-                    class updateAlert implements Runnable {
-                        @Override
-                        public void run() {
-                            try {
-                                Thread.sleep(5000);
-                                Chat.sendMessage(user, Color.WHITE + "----- " + Color.DARK_AQUA + Phrase.build(Phrase.UPDATE_HEADER, "CoreProtect" + (communityEdition ? " " + ConfigHandler.COMMUNITY_EDITION : "")) + Color.WHITE + " -----");
-                                if (latestVersion != null) {
-                                    Chat.sendMessage(user, Color.DARK_AQUA + Phrase.build(Phrase.UPDATE_NOTICE, Color.WHITE, "CoreProtect CE v" + latestVersion));
-                                    Chat.sendMessage(user, Color.DARK_AQUA + Phrase.build(Phrase.LINK_DOWNLOAD, Color.WHITE, "www.coreprotect.net/download/"));
-                                }
-                                else {
-                                    Chat.sendMessage(user, Color.DARK_AQUA + Phrase.build(Phrase.UPDATE_NOTICE, Color.WHITE, "CoreProtect v" + latestEdgeVersion));
-                                    Chat.sendMessage(user, Color.DARK_AQUA + Phrase.build(Phrase.LINK_DOWNLOAD, Color.WHITE, "www.coreprotect.net/latest/"));
+                String userName = user.getName();
+                final Object alertToken = new Object();
+                UpdateCheckService.notifyOnCommand(
+                        user,
+                        latestVersion,
+                        latestEdgeVersion,
+                        communityEdition,
+                        () -> {
+                            synchronized (versionAlertTokens) {
+                                versionAlertTokens.put(userName, alertToken);
+                                versionAlert.put(userName, Boolean.TRUE);
+                            }
+                        },
+                        () -> {
+                            synchronized (versionAlertTokens) {
+                                if (versionAlertTokens.remove(userName, alertToken)) {
+                                    versionAlert.remove(userName);
                                 }
                             }
-                            catch (Exception e) {
-                                ErrorReporter.report(e);
-                            }
-                        }
-                    }
-                    (new Thread(new updateAlert())).start();
-                }
+                        });
             }
 
             return true;

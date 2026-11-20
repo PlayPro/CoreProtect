@@ -62,6 +62,7 @@ public class StatusCommand {
         try {
             String versionCheck = "";
             if (Config.getGlobal().CHECK_UPDATES) {
+                NetworkHandler.refreshUpdatesIfStale();
                 String latestVersion = NetworkHandler.latestVersion();
                 String latestEdgeVersion = NetworkHandler.latestEdgeVersion();
                 if (latestVersion != null) {

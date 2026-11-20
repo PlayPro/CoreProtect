@@ -10,6 +10,7 @@ import net.coreprotect.command.CommandHandler;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
+import net.coreprotect.services.UpdateCheckService;
 
 public final class PlayerQuitListener implements Listener {
 
@@ -28,6 +29,7 @@ public final class PlayerQuitListener implements Listener {
         ConfigHandler.clearPlayerState(playerName);
         PlayerInteractListener.clearInspectorEvent(player.getUniqueId());
         CommandHandler.clearVersionAlert(playerName);
+        UpdateCheckService.clearConnection(player);
     }
 
 }

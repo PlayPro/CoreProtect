@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -323,6 +324,30 @@ public class Config {
         return global;
     }
 
+    private static String normalizeKey(final String key) {
+        return key == null ? "" : key.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isBlank(final String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    static boolean parseBoolean(final String raw, final boolean defaultValue) {
+        if (isBlank(raw)) {
+            return defaultValue;
+        }
+        final String normalized = raw.trim().toLowerCase(Locale.ROOT);
+        return normalized.equals("true")
+                || normalized.equals("t")
+                || normalized.equals("1")
+                || normalized.equals("yes")
+                || normalized.equals("y");
+    }
+
+    String getRawOption(final String key) {
+        return this.config.get(normalizeKey(key));
+    }
+
     // returns a world specific config if it exists, otherwise the global config
     public static Config getConfig(final World world) {
         return getConfig(world.getName());
@@ -341,26 +366,26 @@ public class Config {
     }
 
     private String get(final String key) {
-        String configured = this.config.get(key);
-        if (configured == null) {
-            if (this.defaults == null) {
-                configured = DEFAULT_VALUES.get(key);
+        final String normalizedKey = normalizeKey(key);
+        final String configured = this.config.get(normalizedKey);
+        if (isBlank(configured)) {
+            if (this.defaults != null) {
+                final String parentConfigured = this.defaults.config.get(normalizedKey);
+                if (!isBlank(parentConfigured)) {
+                    return parentConfigured;
+                }
             }
-            else {
-                configured = this.defaults.config.getOrDefault(key, DEFAULT_VALUES.get(key));
-            }
+            return DEFAULT_VALUES.get(normalizedKey);
         }
         return configured;
     }
 
     private boolean getBoolean(final String key) {
-        final String configured = this.get(key);
-        return configured != null && configured.trim().equalsIgnoreCase("true");
+        return parseBoolean(this.get(key), false);
     }
 
     private boolean getBoolean(final String key, final boolean dfl) {
-        final String configured = this.get(key);
-        return configured == null ? dfl : configured.trim().equalsIgnoreCase("true");
+        return parseBoolean(this.get(key), dfl);
     }
 
     private int getInt(final String key) {
@@ -388,8 +413,15 @@ public class Config {
     }
 
     private String getString(final String key) {
+        return this.getString(key, "");
+    }
+
+    private String getString(final String key, final String dfl) {
         final String configured = this.get(key);
-        return configured == null ? "" : configured;
+        if (isBlank(configured)) {
+            return dfl;
+        }
+        return configured.trim();
     }
 
     public void clearConfig() {
@@ -397,7 +429,7 @@ public class Config {
     }
 
     public boolean hasOption(String key) {
-        return this.config.containsKey(key);
+        return this.config.containsKey(normalizeKey(key));
     }
 
     public void loadDefaults() {

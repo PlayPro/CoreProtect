@@ -648,7 +648,9 @@ public class ConfigHandler {
 
         Config global = Config.getGlobal();
         if (global.hasOption("database-type")) {
-            ConfigHandler.databaseType = DatabaseType.parse(global.DATABASE_TYPE, global.MYSQL);
+            String rawDatabaseType = global.getRawOption("database-type");
+            String databaseTypeValue = (rawDatabaseType != null && rawDatabaseType.trim().isEmpty()) ? rawDatabaseType : global.DATABASE_TYPE;
+            ConfigHandler.databaseType = DatabaseType.parse(databaseTypeValue, global.MYSQL);
             if (global.hasOption("use-mysql") && global.MYSQL != ConfigHandler.databaseType.isMySQL()) {
                 Chat.sendConsoleMessage(Color.YELLOW + "[CoreProtect] " + Phrase.build(Phrase.DATABASE_TYPE_OVERRIDE));
             }
@@ -663,8 +665,14 @@ public class ConfigHandler {
         if (ConfigHandler.databaseType.isEmbedded()) {
             global.PREFIX = "co_";
         }
-        else if (global.PREFIX == null || !TABLE_PREFIX_PATTERN.matcher(global.PREFIX).matches()) {
-            throw new IllegalArgumentException("Invalid table-prefix \"" + global.PREFIX + "\"; must match [A-Za-z_][A-Za-z0-9_]*");
+        else {
+            String rawPrefix = global.getRawOption("table-prefix");
+            if (rawPrefix != null && rawPrefix.trim().isEmpty()) {
+                throw new IllegalArgumentException("Invalid table-prefix \"" + rawPrefix + "\"; must match [A-Za-z_][A-Za-z0-9_]*");
+            }
+            if (global.PREFIX == null || !TABLE_PREFIX_PATTERN.matcher(global.PREFIX).matches()) {
+                throw new IllegalArgumentException("Invalid table-prefix \"" + global.PREFIX + "\"; must match [A-Za-z_][A-Za-z0-9_]*");
+            }
         }
 
         ConfigHandler.host = global.MYSQL_HOST;

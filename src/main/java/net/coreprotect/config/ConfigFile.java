@@ -119,6 +119,9 @@ public class ConfigFile {
                 }
 
                 String key = line.substring(0, split).trim();
+                if (key.isEmpty()) {
+                    continue;
+                }
                 String rawValue = line.substring(split + 1);
                 if (!forceCase) {
                     int valueStart = 0;
@@ -132,9 +135,7 @@ public class ConfigFile {
                 }
                 String value = unescapeValue(rawValue.trim(), forceCase);
 
-                if (forceCase) {
-                    key = key.toUpperCase(Locale.ROOT);
-                }
+                key = forceCase ? key.toUpperCase(Locale.ROOT) : key.toLowerCase(Locale.ROOT);
                 config.put(key, value);
             }
 

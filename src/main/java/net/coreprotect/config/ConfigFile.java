@@ -1,18 +1,16 @@
 package net.coreprotect.config;
 
-import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -223,29 +221,28 @@ public class ConfigFile {
         }
 
         final boolean writeHeader = !file.exists() || file.length() == 0;
-        try (final FileOutputStream fout = new FileOutputStream(file, true)) {
-            OutputStreamWriter out = new OutputStreamWriter(new BufferedOutputStream(fout), StandardCharsets.UTF_8);
-            if (writeHeader) {
-                out.append(DEFAULT_FILE_HEADER);
-                out.append(Config.LINE_SEPARATOR);
+        final StringBuilder additions = new StringBuilder();
+        if (writeHeader) {
+            additions.append(DEFAULT_FILE_HEADER);
+            additions.append(Config.LINE_SEPARATOR);
+        }
+
+        for (final Entry<String, String> entry : DEFAULT_VALUES.entrySet()) {
+            final String key = entry.getKey();
+            final String configuredValue = this.lang.get(key);
+            if (configuredValue != null) {
+                continue;
             }
 
-            for (final Entry<String, String> entry : DEFAULT_VALUES.entrySet()) {
-                final String key = entry.getKey();
-                final String defaultValue = escapeQuotedValue(entry.getValue());
+            final String defaultValue = escapeQuotedValue(entry.getValue());
+            additions.append(Config.LINE_SEPARATOR);
+            additions.append(key);
+            additions.append(": ");
+            additions.append('"').append(defaultValue).append('"');
+        }
 
-                final String configuredValue = this.lang.get(key);
-                if (configuredValue != null) {
-                    continue;
-                }
-
-                out.append(Config.LINE_SEPARATOR);
-                out.append(key);
-                out.append(": ");
-                out.append("\"" + defaultValue + "\"");
-            }
-
-            out.close();
+        if (additions.length() > 0) {
+            Files.writeString(file.toPath(), additions, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
     }
 

@@ -364,7 +364,7 @@ public class Config {
     }
 
     private static String normalizeKey(final String key) {
-        return key == null ? "" : key.trim().toLowerCase(Locale.ROOT);
+        return key == null ? "" : key.strip().toLowerCase(Locale.ROOT);
     }
 
     private static String normalizeWorldKey(final String key) {
@@ -372,14 +372,14 @@ public class Config {
     }
 
     private static boolean isBlank(final String value) {
-        return value == null || value.trim().isEmpty();
+        return value == null || value.isBlank();
     }
 
     static boolean parseBoolean(final String raw, final boolean defaultValue) {
         if (isBlank(raw)) {
             return defaultValue;
         }
-        final String normalized = raw.trim().toLowerCase(Locale.ROOT);
+        final String normalized = raw.strip().toLowerCase(Locale.ROOT);
         return normalized.equals("true")
                 || normalized.equals("t")
                 || normalized.equals("1")
@@ -520,7 +520,7 @@ public class Config {
             return dfl;
         }
 
-        String trimmed = configured.trim();
+        String trimmed = configured.strip();
         if (trimmed.isEmpty()) {
             return dfl;
         }
@@ -542,7 +542,7 @@ public class Config {
         if (isBlank(configured)) {
             return dfl;
         }
-        return configured.trim();
+        return configured.strip();
     }
 
     public void clearConfig() {

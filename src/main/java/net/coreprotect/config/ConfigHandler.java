@@ -639,7 +639,7 @@ public class ConfigHandler {
         duckDBFallbackAllowed = !configFile.exists() && (!configFolder.exists() || (existingFiles != null && existingFiles.length == 0));
 
         Config.init();
-        Path languageDataDir = (ConfigHandler.path != null && !ConfigHandler.path.trim().isEmpty())
+        Path languageDataDir = (ConfigHandler.path != null && !ConfigHandler.path.isBlank())
                 ? Paths.get(ConfigHandler.path)
                 : (CoreProtect.getInstance() != null && CoreProtect.getInstance().getDataFolder() != null
                         ? CoreProtect.getInstance().getDataFolder().toPath()
@@ -649,7 +649,7 @@ public class ConfigHandler {
         Config global = Config.getGlobal();
         if (global.hasOption("database-type")) {
             String rawDatabaseType = global.getRawOption("database-type");
-            String databaseTypeValue = (rawDatabaseType != null && rawDatabaseType.trim().isEmpty()) ? rawDatabaseType : global.DATABASE_TYPE;
+            String databaseTypeValue = (rawDatabaseType != null && rawDatabaseType.isBlank()) ? rawDatabaseType : global.DATABASE_TYPE;
             ConfigHandler.databaseType = DatabaseType.parse(databaseTypeValue, global.MYSQL);
             if (global.hasOption("use-mysql") && global.MYSQL != ConfigHandler.databaseType.isMySQL()) {
                 Chat.sendConsoleMessage(Color.YELLOW + "[CoreProtect] " + Phrase.build(Phrase.DATABASE_TYPE_OVERRIDE));
@@ -667,7 +667,7 @@ public class ConfigHandler {
         }
         else {
             String rawPrefix = global.getRawOption("table-prefix");
-            if (rawPrefix != null && rawPrefix.trim().isEmpty()) {
+            if (rawPrefix != null && rawPrefix.isBlank()) {
                 throw new IllegalArgumentException("Invalid table-prefix \"" + rawPrefix + "\"; must match [A-Za-z_][A-Za-z0-9_]*");
             }
             if (global.PREFIX == null || !TABLE_PREFIX_PATTERN.matcher(global.PREFIX).matches()) {
@@ -695,6 +695,7 @@ public class ConfigHandler {
 
     private static String validateSqliteDatabaseFilename(String sqliteDatabase) {
         if (sqliteDatabase.indexOf('/') >= 0 || sqliteDatabase.indexOf('\\') >= 0 || sqliteDatabase.indexOf('\0') >= 0
+                || sqliteDatabase.chars().anyMatch(Character::isISOControl)
                 || ".".equals(sqliteDatabase) || "..".equals(sqliteDatabase)) {
             throw new IllegalArgumentException("Invalid sqlite-database filename \"" + sqliteDatabase + "\"");
         }

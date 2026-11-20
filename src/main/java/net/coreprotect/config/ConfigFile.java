@@ -107,7 +107,7 @@ public class ConfigFile {
                         line = line.substring(1);
                     }
                 }
-                String trimmedLine = line.trim();
+                String trimmedLine = line.strip();
                 if (trimmedLine.isEmpty() || trimmedLine.startsWith("#")) {
                     continue;
                 }
@@ -118,7 +118,7 @@ public class ConfigFile {
                     continue;
                 }
 
-                String key = line.substring(0, split).trim();
+                String key = line.substring(0, split).strip();
                 if (key.isEmpty()) {
                     continue;
                 }
@@ -133,7 +133,7 @@ public class ConfigFile {
                         rawValue = rawValue.substring(0, commentIndex);
                     }
                 }
-                String value = unescapeValue(rawValue.trim(), forceCase);
+                String value = unescapeValue(rawValue.strip(), forceCase);
 
                 key = forceCase ? key.toUpperCase(Locale.ROOT) : key.toLowerCase(Locale.ROOT);
                 config.put(key, value);
@@ -196,7 +196,7 @@ public class ConfigFile {
         if (plugin != null && plugin.getDataFolder() != null) {
             return plugin.getDataFolder().toPath();
         }
-        if (ConfigHandler.path != null && !ConfigHandler.path.trim().isEmpty()) {
+        if (ConfigHandler.path != null && !ConfigHandler.path.isBlank()) {
             return Paths.get(ConfigHandler.path);
         }
         return Paths.get(".");

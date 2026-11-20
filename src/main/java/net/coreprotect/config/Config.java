@@ -48,6 +48,7 @@ public class Config {
             "use-mysql",
             "duckdb-consumer-delay",
             "sqlite-database",
+            "sqlite-file",
             "auto-purge-time",
             "container-transactions",
             "player-usernames");
@@ -68,6 +69,7 @@ public class Config {
     public String DUCKDB_MEMORY_LIMIT;
     public String DUCKDB_MAX_TEMP_DIRECTORY_SIZE;
     public String SQLITE_DATABASE;
+    public String SQLITE_FILE;
     public volatile String PREFIX;
     public String MYSQL_HOST;
     public String MYSQL_DATABASE;
@@ -293,6 +295,7 @@ public class Config {
         this.DUCKDB_CONSUMER_DELAY = Math.max(500,
                 this.getInt("duckdb-consumer-delay", 2500));
         this.SQLITE_DATABASE = this.getString("sqlite-database");
+        this.SQLITE_FILE = this.getStringAny("", "sqlite-file", "sqlite-database");
         this.LANGUAGE = this.getString("language");
         this.AUTO_PURGE = this.getString("auto-purge");
         this.AUTO_PURGE_TIME = this.getString("auto-purge-time");
@@ -543,6 +546,36 @@ public class Config {
             return dfl;
         }
         return configured.strip();
+    }
+
+    private String getStringAny(final String dfl, final String primaryKey, final String... aliases) {
+        final String primary = normalizeKey(primaryKey);
+        final String primaryConfigured = this.getConfigured(primary);
+        if (primaryConfigured != null) {
+            return primaryConfigured.strip();
+        }
+        if (aliases != null) {
+            for (final String alias : aliases) {
+                final String normalizedAlias = normalizeKey(alias);
+                final String aliasConfigured = this.getConfigured(normalizedAlias);
+                if (aliasConfigured != null) {
+                    return aliasConfigured.strip();
+                }
+            }
+        }
+        final String primaryDefault = DEFAULT_VALUES.get(primary);
+        if (!isBlank(primaryDefault)) {
+            return primaryDefault.strip();
+        }
+        if (aliases != null) {
+            for (final String alias : aliases) {
+                final String aliasDefault = DEFAULT_VALUES.get(normalizeKey(alias));
+                if (!isBlank(aliasDefault)) {
+                    return aliasDefault.strip();
+                }
+            }
+        }
+        return dfl;
     }
 
     public void clearConfig() {

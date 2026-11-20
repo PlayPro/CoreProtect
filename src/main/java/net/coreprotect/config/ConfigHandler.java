@@ -687,32 +687,60 @@ public class ConfigHandler {
         ConfigHandler.prefix = global.PREFIX;
 
         // Optional custom SQLite database filename (hidden option) inside the CoreProtect data folder.
-        String sqliteDatabase = global.SQLITE_DATABASE.trim();
-        ConfigHandler.sqlite = sqliteDatabase.isEmpty() ? DEFAULT_SQLITE_DATABASE : validateSqliteDatabaseFilename(sqliteDatabase);
+        String rawSqliteFile = global.getRawOption("sqlite-file");
+        if (rawSqliteFile != null && rawSqliteFile.indexOf('\0') >= 0) {
+            validateSqliteDatabaseFilename(rawSqliteFile, "sqlite-file");
+        }
+        boolean hasSqliteFile = rawSqliteFile != null && !rawSqliteFile.isBlank();
+        if (!hasSqliteFile) {
+            String rawSqliteDatabase = global.getRawOption("sqlite-database");
+            if (rawSqliteDatabase != null && rawSqliteDatabase.indexOf('\0') >= 0) {
+                validateSqliteDatabaseFilename(rawSqliteDatabase, "sqlite-database");
+            }
+        }
+        String sqliteKey = hasSqliteFile ? "sqlite-file" : "sqlite-database";
+        if (global.SQLITE_FILE != null && global.SQLITE_FILE.indexOf('\0') >= 0) {
+            validateSqliteDatabaseFilename(global.SQLITE_FILE, sqliteKey);
+        }
+        String configuredSqlite = global.SQLITE_FILE;
+        if (configuredSqlite == null || configuredSqlite.isBlank()) {
+            if (global.SQLITE_DATABASE != null && global.SQLITE_DATABASE.indexOf('\0') >= 0) {
+                validateSqliteDatabaseFilename(global.SQLITE_DATABASE, "sqlite-database");
+            }
+            configuredSqlite = global.SQLITE_DATABASE;
+        }
+        String sqliteDatabase = configuredSqlite == null ? "" : configuredSqlite.strip();
+        ConfigHandler.sqlite = sqliteDatabase.isEmpty()
+                ? DEFAULT_SQLITE_DATABASE
+                : validateSqliteDatabaseFilename(sqliteDatabase, sqliteKey);
 
         ConfigHandler.loadBlacklist(); // Load the blacklist file if it exists.
     }
 
     private static String validateSqliteDatabaseFilename(String sqliteDatabase) {
+        return validateSqliteDatabaseFilename(sqliteDatabase, "sqlite-database");
+    }
+
+    private static String validateSqliteDatabaseFilename(String sqliteDatabase, String optionKey) {
         if (sqliteDatabase.indexOf('/') >= 0 || sqliteDatabase.indexOf('\\') >= 0 || sqliteDatabase.indexOf('\0') >= 0
                 || sqliteDatabase.chars().anyMatch(Character::isISOControl)
                 || ".".equals(sqliteDatabase) || "..".equals(sqliteDatabase)) {
-            throw new IllegalArgumentException("Invalid sqlite-database filename \"" + sqliteDatabase + "\"");
+            throw new IllegalArgumentException("Invalid " + optionKey + " filename \"" + sqliteDatabase + "\"");
         }
         try {
             Path baseDir = Paths.get(ConfigHandler.path).toAbsolutePath().normalize();
             Path candidate = Paths.get(sqliteDatabase);
             if (candidate.isAbsolute() || candidate.getRoot() != null || candidate.getNameCount() != 1) {
-                throw new IllegalArgumentException("Invalid sqlite-database filename \"" + sqliteDatabase + "\"");
+                throw new IllegalArgumentException("Invalid " + optionKey + " filename \"" + sqliteDatabase + "\"");
             }
             Path resolved = baseDir.resolve(candidate).normalize();
             if (!baseDir.equals(resolved.getParent())) {
-                throw new IllegalArgumentException("Invalid sqlite-database filename \"" + sqliteDatabase + "\"");
+                throw new IllegalArgumentException("Invalid " + optionKey + " filename \"" + sqliteDatabase + "\"");
             }
             return sqliteDatabase;
         }
         catch (InvalidPathException exception) {
-            throw new IllegalArgumentException("Invalid sqlite-database filename \"" + sqliteDatabase + "\"", exception);
+            throw new IllegalArgumentException("Invalid " + optionKey + " filename \"" + sqliteDatabase + "\"", exception);
         }
     }
 

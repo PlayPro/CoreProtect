@@ -37,12 +37,12 @@ public class PlayerInteractLogger {
                 return;
             }
 
-            if (ConfigHandler.isBlacklisted(user) || BlockTypeUtils.isAir(blockKey)) {
+            if (BlockTypeUtils.isAir(blockKey) || ConfigHandler.isBlacklisted(user, blockKey)) {
                 return;
             }
 
             CoreProtectPreLogEvent event = LoggerPreLog.fire(user, location, CoreProtectPreLogEvent.Action.PLAYER_INTERACTION, LookupActions.INTERACTION, blockType, null, null);
-            if (event == null) {
+            if (event == null || ConfigHandler.isFilterBlacklisted(event.getUser(), blockKey)) {
                 return;
             }
 

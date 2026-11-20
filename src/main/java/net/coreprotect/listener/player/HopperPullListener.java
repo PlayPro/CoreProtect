@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -72,10 +73,11 @@ public final class HopperPullListener {
             return;
         }
 
+        Material sourceType = InventoryChangeListener.resolveContainerType(sourceHolder);
         PendingPull pending = pendingPulls.compute(transactionId, (key, current) -> {
             PendingPull value = current;
             if (value == null) {
-                value = new PendingPull(sourceInventory, location.clone(), sourceInventory.getMaxStackSize());
+                value = new PendingPull(sourceInventory, location.clone(), sourceType, sourceInventory.getMaxStackSize());
             }
             value.accumulator.add(user, movedItem);
             return value;
@@ -173,19 +175,28 @@ public final class HopperPullListener {
         }
 
         ContainerTransactionDispatcher.submit(pending.location, () -> pending.accumulator.replay(checkpoint, pending.maxStackSize,
-                (user, sourceBefore, sourceAfter) -> InventoryChangeListener.queueHopperInventoryChange(user, pending.location, sourceBefore, sourceAfter)));
+                (user, sourceBefore, sourceAfter) -> {
+                    if (pending.sourceType == Material.CHEST) {
+                        InventoryChangeListener.queueHopperInventoryChange(user, pending.location, sourceBefore, sourceAfter);
+                    }
+                    else {
+                        InventoryChangeListener.queueHopperInventoryChange(user, pending.location, pending.sourceType, sourceBefore, sourceAfter);
+                    }
+                }));
     }
 
     private static final class PendingPull {
         private final Inventory inventory;
         private final Location location;
+        private final Material sourceType;
         private final int maxStackSize;
         private final HopperPullAccumulator accumulator = new HopperPullAccumulator();
         private final AtomicBoolean scheduled = new AtomicBoolean(false);
 
-        private PendingPull(Inventory inventory, Location location, int maxStackSize) {
+        private PendingPull(Inventory inventory, Location location, Material sourceType, int maxStackSize) {
             this.inventory = inventory;
             this.location = location;
+            this.sourceType = sourceType == null ? Material.CHEST : sourceType;
             this.maxStackSize = maxStackSize;
         }
     }

@@ -60,6 +60,7 @@ public final class HopperPushListener {
             return;
         }
 
-        ContainerCapture.begin(user, Material.CHEST, destinationLocation.clone(), destinationInventory, destinationContainer, null);
+        Material destinationType = InventoryChangeListener.resolveContainerType(destinationHolder);
+        ContainerCapture.begin(user, destinationType, destinationLocation.clone(), destinationInventory, destinationContainer, null);
     }
 }

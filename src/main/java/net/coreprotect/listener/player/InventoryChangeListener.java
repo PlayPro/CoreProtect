@@ -14,6 +14,7 @@ import org.bukkit.block.BlockState;
 import org.bukkit.block.DoubleChest;
 import org.bukkit.block.Hopper;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
@@ -182,6 +183,7 @@ public final class InventoryChangeListener implements Listener {
                     }
                     else if (inventoryHolder instanceof DoubleChest) {
                         DoubleChest state = (DoubleChest) inventoryHolder;
+                        type = resolveContainerType(state);
                         playerLocation = state.getLocation();
                     }
                 }
@@ -231,9 +233,32 @@ public final class InventoryChangeListener implements Listener {
         });
     }
 
+    static Material resolveContainerType(InventoryHolder holder) {
+        if (holder instanceof BlockState) {
+            Material type = ((BlockState) holder).getType();
+            if (type != null) {
+                return type;
+            }
+        }
+        else if (holder instanceof DoubleChest) {
+            InventoryHolder leftSide = ((DoubleChest) holder).getLeftSide();
+            if (leftSide instanceof BlockState) {
+                Material type = ((BlockState) leftSide).getType();
+                if (type != null) {
+                    return type;
+                }
+            }
+        }
+        return Material.CHEST;
+    }
+
     static void queueHopperInventoryChange(String user, Location location, ItemStack[] before, ItemStack[] after) {
+        queueHopperInventoryChange(user, location, Material.CHEST, before, after);
+    }
+
+    static void queueHopperInventoryChange(String user, Location location, Material type, ItemStack[] before, ItemStack[] after) {
         if (Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS && !ItemUtils.compareContainers(before, after)) {
-            queueContainerTransaction(user, location, Material.CHEST, before, after);
+            queueContainerTransaction(user, location, type == null ? Material.CHEST : type, before, after);
         }
     }
 
@@ -242,7 +267,8 @@ public final class InventoryChangeListener implements Listener {
             return;
         }
 
-        Entity entityContainer = getTrackedEntityContainer(PaperAdapter.ADAPTER.getHolder(inventory, false));
+        InventoryHolder holder = PaperAdapter.ADAPTER.getHolder(inventory, false);
+        Entity entityContainer = getTrackedEntityContainer(holder);
         if (entityContainer != null) {
             captureEntityContainerTransaction(player.getName(), entityContainer, inventory);
             return;
@@ -285,7 +311,7 @@ public final class InventoryChangeListener implements Listener {
             HopperPullListener.flushPendingPull(inventoryLocation, containerState);
         }
 
-        Material containerType = enderChest ? Material.ENDER_CHEST : Material.CHEST;
+        Material containerType = enderChest ? Material.ENDER_CHEST : resolveContainerType(holder);
         ContainerCapture.begin(user, containerType, inventoryLocation, inventory, containerState, enderChest ? player : null);
     }
 
@@ -420,6 +446,11 @@ public final class InventoryChangeListener implements Listener {
             return;
         }
         if (oldContents == null || newContents == null || ItemUtils.compareContainers(oldContents, newContents)) {
+            return;
+        }
+        EntityType entityType = entity.getType();
+        String containerKey = (entityType == null || entityType == EntityType.UNKNOWN) ? null : entityType.getKey().toString();
+        if (containerKey == null ? ConfigHandler.isBlacklisted(user) : ConfigHandler.isBlacklisted(user, containerKey)) {
             return;
         }
         Location currentLocation = entity.getLocation();

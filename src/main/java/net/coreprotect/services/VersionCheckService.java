@@ -55,6 +55,13 @@ public class VersionCheckService {
                 return false;
             }
 
+            // Build metadata validation
+            String metadataError = BuildMetadata.validationError();
+            if (metadataError != null) {
+                Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + metadataError);
+                return false;
+            }
+
             // Patch version validation
             if (VersionUtils.newVersion(ConfigHandler.PATCH_VERSION, VersionUtils.getPluginVersion()) && !VersionUtils.isBranch("dev")) {
                 Chat.console(Phrase.build(Phrase.VERSION_INCOMPATIBLE, "CoreProtect", "v" + VersionUtils.getPluginVersion()));

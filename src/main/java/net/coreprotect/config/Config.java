@@ -7,6 +7,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -328,6 +330,10 @@ public class Config {
         return key == null ? "" : key.trim().toLowerCase(Locale.ROOT);
     }
 
+    private static String normalizeWorldKey(final String key) {
+        return normalizeKey(key);
+    }
+
     private static boolean isBlank(final String value) {
         return value == null || value.trim().isEmpty();
     }
@@ -350,11 +356,58 @@ public class Config {
 
     // returns a world specific config if it exists, otherwise the global config
     public static Config getConfig(final World world) {
-        return getConfig(world.getName());
+        return world == null ? global : getConfig(world.getName());
     }
 
     public static Config getConfig(final String worldName) {
-        return CONFIG_BY_WORLD_NAME.getOrDefault(worldName, global);
+        if (CONFIG_BY_WORLD_NAME.isEmpty()) {
+            return global;
+        }
+
+        final String key = normalizeWorldKey(worldName);
+        if (key.isEmpty()) {
+            return global;
+        }
+
+        final Config exactMatch = CONFIG_BY_WORLD_NAME.get(key);
+        if (exactMatch != null) {
+            return exactMatch;
+        }
+
+        final String sanitized = key.replace(':', '_');
+        if (!sanitized.equals(key)) {
+            final Config sanitizedMatch = CONFIG_BY_WORLD_NAME.get(sanitized);
+            if (sanitizedMatch != null) {
+                return sanitizedMatch;
+            }
+        }
+
+        final String slashSanitized = sanitized.replace('/', '_');
+        if (!slashSanitized.equals(sanitized)) {
+            final Config slashSanitizedMatch = CONFIG_BY_WORLD_NAME.get(slashSanitized);
+            if (slashSanitizedMatch != null) {
+                return slashSanitizedMatch;
+            }
+        }
+
+        final int namespaceSplit = key.indexOf(':');
+        if (namespaceSplit >= 0 && namespaceSplit + 1 < key.length()) {
+            final String stripped = key.substring(namespaceSplit + 1);
+            final Config strippedMatch = CONFIG_BY_WORLD_NAME.get(stripped);
+            if (strippedMatch != null) {
+                return strippedMatch;
+            }
+
+            final String strippedSlashSanitized = stripped.replace('/', '_');
+            if (!strippedSlashSanitized.equals(stripped)) {
+                final Config strippedSlashMatch = CONFIG_BY_WORLD_NAME.get(strippedSlashSanitized);
+                if (strippedSlashMatch != null) {
+                    return strippedSlashMatch;
+                }
+            }
+        }
+
+        return global;
     }
 
     public Config() {
@@ -450,12 +503,15 @@ public class Config {
 
     private static Map<String, byte[]> loadFiles(String fileName) throws IOException {
         final CoreProtect plugin = CoreProtect.getInstance();
-        final File configFolder = plugin.getDataFolder();
+        return loadFiles(plugin.getDataFolder(), fileName);
+    }
+
+    static Map<String, byte[]> loadFiles(final File configFolder, final String fileName) throws IOException {
         if (!configFolder.exists()) {
             configFolder.mkdirs();
         }
 
-        final Map<String, byte[]> map = new HashMap<>();
+        final Map<String, byte[]> map = new LinkedHashMap<>();
         final File globalFile = new File(configFolder, fileName);
 
         if (globalFile.exists()) {
@@ -476,19 +532,29 @@ public class Config {
         }
 
         final File[] worldConfigFiles = configFolder.listFiles(
-                (File file) -> file.isFile() && file.getName().endsWith(".yml") && !file.getName().startsWith("."));
+                (File file) -> file.isFile() && !file.getName().startsWith(".") && file.getName().toLowerCase(Locale.ROOT).endsWith(".yml"));
         if (worldConfigFiles != null) {
+            Arrays.sort(worldConfigFiles, Comparator.comparing(File::getName));
             for (final File worldConfigFile : worldConfigFiles) {
                 final String name = worldConfigFile.getName();
-                if (name.equals(ConfigFile.CONFIG) || name.equals(ConfigFile.LANGUAGE)) {
+                if (name.equalsIgnoreCase(fileName) || name.equalsIgnoreCase(ConfigFile.CONFIG) || name.equalsIgnoreCase(ConfigFile.LANGUAGE)) {
                     continue;
                 }
 
-                map.put(name.substring(0, name.length() - ".yml".length()), Files.readAllBytes(worldConfigFile.toPath()));
+                final String worldKey = normalizeWorldKey(name.substring(0, name.length() - ".yml".length()));
+                if (worldKey.isEmpty() || worldKey.equals("config")) {
+                    continue;
+                }
+
+                map.put(worldKey, Files.readAllBytes(worldConfigFile.toPath()));
             }
         }
 
         return map;
+    }
+
+    static void loadFromDirectory(final File configFolder) throws IOException {
+        applyParsedConfig(loadFiles(configFolder, ConfigFile.CONFIG));
     }
 
     // this should only be called on the main thread
@@ -528,7 +594,7 @@ public class Config {
         applyParsedConfig(data);
     }
 
-    private static void applyParsedConfig(final Map<String, byte[]> data) {
+    static void applyParsedConfig(final Map<String, byte[]> data) {
         final Config newGlobal = new Config();
         // we need to load global first since it is used for config defaults
         final byte[] defaultData = data.get("config");
@@ -546,8 +612,8 @@ public class Config {
 
         final Map<String, Config> worldConfigs = new HashMap<>();
         for (final Map.Entry<String, byte[]> entry : data.entrySet()) {
-            final String worldName = entry.getKey();
-            if (worldName.equals("config")) {
+            final String worldName = normalizeWorldKey(entry.getKey());
+            if (worldName.isEmpty() || worldName.equals("config")) {
                 continue;
             }
 

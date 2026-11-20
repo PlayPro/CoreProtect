@@ -44,7 +44,7 @@ public final class BlockPreDispenseListener extends Queue implements Listener {
                 useForDroppers = true;
             }
 
-            if (!config.ITEM_TRANSACTIONS) {
+            if (!config.CONTAINER_TRANSACTIONS) {
                 return;
             }
 

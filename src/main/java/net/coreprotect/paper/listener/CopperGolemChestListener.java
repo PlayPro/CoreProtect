@@ -61,7 +61,7 @@ public final class CopperGolemChestListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onValidateTarget(ItemTransportingEntityValidateTargetEvent event) {
         if (!event.isAllowed() || !(event.getEntity() instanceof CopperGolem)
-                || !Config.getConfig(event.getBlock().getWorld()).ITEM_TRANSACTIONS) {
+                || !Config.getConfig(event.getBlock().getWorld()).CONTAINER_TRANSACTIONS) {
             return;
         }
 
@@ -92,7 +92,7 @@ public final class CopperGolemChestListener implements Listener {
             return;
         }
 
-        if (!Config.getConfig(eventLocation.getWorld()).ITEM_TRANSACTIONS) {
+        if (!Config.getConfig(eventLocation.getWorld()).CONTAINER_TRANSACTIONS) {
             return;
         }
 

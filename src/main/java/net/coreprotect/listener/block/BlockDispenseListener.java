@@ -56,7 +56,7 @@ public final class BlockDispenseListener extends Queue implements Listener {
                 Location velocityLocation = event.getVelocity().toLocation(world);
                 boolean dispenseRelative = newBlock.getLocation().equals(velocityLocation); // true if velocity location matches relative location
 
-                if (config.ITEM_TRANSACTIONS && (!BlockPreDispenseListener.useBlockPreDispenseEvent
+                if (config.CONTAINER_TRANSACTIONS && (!BlockPreDispenseListener.useBlockPreDispenseEvent
                         || (!BlockPreDispenseListener.useForDroppers && block.getType() == Material.DROPPER))) {
                     if (dispenseRelative || material.equals(Material.FLINT_AND_STEEL) || material.equals(Material.SHEARS)) {
                         forceItem = false;

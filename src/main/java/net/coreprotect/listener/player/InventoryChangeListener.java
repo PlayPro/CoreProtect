@@ -74,7 +74,7 @@ public final class InventoryChangeListener implements Listener {
 
     public static void queueContainerSnapshots(String user, Location location, Material type, ItemStack[] before, ItemStack[] after) {
         if (user == null || user.isEmpty() || location == null || location.getWorld() == null || type == null || before == null || after == null
-                || !Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS || ItemUtils.compareContainers(before, after)) {
+                || !Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS || ItemUtils.compareContainers(before, after)) {
             return;
         }
 
@@ -147,7 +147,7 @@ public final class InventoryChangeListener implements Listener {
         if (inventory != null && location != null) {
             World world = location.getWorld();
 
-            if (Config.getConfig(world).ITEM_TRANSACTIONS) {
+            if (Config.getConfig(world).CONTAINER_TRANSACTIONS) {
                 Material type = Material.CHEST;
                 Location playerLocation = null;
 
@@ -232,7 +232,7 @@ public final class InventoryChangeListener implements Listener {
     }
 
     static void queueHopperInventoryChange(String user, Location location, ItemStack[] before, ItemStack[] after) {
-        if (Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS && !ItemUtils.compareContainers(before, after)) {
+        if (Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS && !ItemUtils.compareContainers(before, after)) {
             queueContainerTransaction(user, location, Material.CHEST, before, after);
         }
     }
@@ -270,7 +270,7 @@ public final class InventoryChangeListener implements Listener {
             return;
         }
 
-        if (!Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS) {
+        if (!Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS) {
             return;
         }
 
@@ -334,7 +334,7 @@ public final class InventoryChangeListener implements Listener {
     }
 
     private static void captureEntityContainerTransaction(String user, Entity entity, Inventory inventory) {
-        if (!Config.getConfig(entity.getWorld()).ITEM_TRANSACTIONS) {
+        if (!Config.getConfig(entity.getWorld()).CONTAINER_TRANSACTIONS) {
             return;
         }
 
@@ -584,7 +584,7 @@ public final class InventoryChangeListener implements Listener {
         }
 
         boolean hopperTransactions = Config.getConfig(location.getWorld()).HOPPER_TRANSACTIONS;
-        if (!hopperTransactions && !Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS) {
+        if (!hopperTransactions && !Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS) {
             return;
         }
 
@@ -667,7 +667,7 @@ public final class InventoryChangeListener implements Listener {
 
         moved.setAmount(inventorySize(destinationAfter) - inventorySize(destinationBefore));
         Config worldConfig = Config.getConfig(sourceLocation.getWorld());
-        boolean logTransfer = hopperTransactions && worldConfig.ITEM_TRANSACTIONS && (!worldConfig.HOPPER_FILTER_META || moved.hasItemMeta());
+        boolean logTransfer = hopperTransactions && worldConfig.CONTAINER_TRANSACTIONS && (!worldConfig.HOPPER_FILTER_META || moved.hasItemMeta());
         boolean sourceRemovalPending = sourceEntity != null && recordEntityContainerRemoval(sourceEntity, moved, logTransfer);
         if (destinationEntity != null && destinationEntity != sourceEntity) {
             flushEntityContainer(destinationEntity, destinationBefore);
@@ -733,7 +733,7 @@ public final class InventoryChangeListener implements Listener {
         if (location == null || location.getWorld() == null) {
             return;
         }
-        if (!Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS) {
+        if (!Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS) {
             return;
         }
 

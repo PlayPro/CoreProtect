@@ -2,6 +2,7 @@ package net.coreprotect.command;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 import org.bukkit.Bukkit;
@@ -215,11 +216,7 @@ public class LookupCommand {
             argExcludeUsers.add("#hopper");
         }
 
-        int defaultRows = outputMode == LookupOutputMode.SUMMARY ? 8 : 4;
-        if (outputMode != LookupOutputMode.SUMMARY && (argAction.contains(LookupActions.CHAT) || argAction.contains(LookupActions.COMMAND)
-                || argAction.contains(LookupActions.USERNAME) || LookupActions.isInventoryLookup(argAction))) {
-            defaultRows = 7;
-        }
+        int defaultRows = outputMode == LookupOutputMode.SUMMARY ? 8 : defaultLookupRows(player, lo, worldFilterName, argWid, pendingWorldName);
         int rows = limitRows(player, parseRows > 0 ? parseRows : defaultRows);
 
         int g = 1;
@@ -456,25 +453,7 @@ public class LookupCommand {
             startStandardLookup(player, command, session.request.forPage(page.page, rows), session);
         }
         else if (type == 9) {
-            Integer entity = ConfigHandler.lookupEntityInteraction.get(name);
-            if (entity == null) {
-                sendNoSavedLookup(player);
-                return;
-            }
-            if (!requireInspectPermission(player)) {
-                return;
-            }
-            int rows = pageRows(player, page, 7);
-            if (rows > 0) {
-                LookupWorker lookup;
-                synchronized (ConfigHandler.lookupThrottle) {
-                    if (!entity.equals(ConfigHandler.lookupEntityInteraction.get(name))) {
-                        return;
-                    }
-                    lookup = new EntityInteractionLookupThread(player, command, page.page, rows);
-                }
-                lookup.start();
-            }
+            resumeEntityInteractionLookup(player, command, page, name);
         }
         else if (type == 1 || type == 2 || type == 3 || type == 7 || type == 8) {
             resumeBlockLookup(player, command, page, type, name);
@@ -482,6 +461,95 @@ public class LookupCommand {
         else {
             sendNoSavedLookup(player);
         }
+    }
+
+    private static void resumeEntityInteractionLookup(CommandSender player, Command command, PageSelection page, String name) {
+        Integer entity = ConfigHandler.lookupEntityInteraction.get(name);
+        if (entity == null) {
+            sendNoSavedLookup(player);
+            return;
+        }
+        if (!requireInspectPermission(player)) {
+            return;
+        }
+
+        String history = ConfigHandler.lookupCommand.get(name);
+        String[] data = history != null ? history.split("\\.", -1) : null;
+        int defaultRows = 0;
+        if (data != null && data.length == 6 && "9".equals(data[4])) {
+            defaultRows = parsePositiveInt(data[5]);
+        }
+        if (defaultRows <= 0) {
+            defaultRows = fallbackEntityInteractionRows(player, data);
+        }
+
+        int rows = pageRows(player, page, defaultRows);
+        if (rows <= 0) {
+            return;
+        }
+
+        LookupWorker lookup;
+        synchronized (ConfigHandler.lookupThrottle) {
+            if (!entity.equals(ConfigHandler.lookupEntityInteraction.get(name))
+                    || !Objects.equals(history, ConfigHandler.lookupCommand.get(name))) {
+                return;
+            }
+            lookup = new EntityInteractionLookupThread(player, command, page.page, rows);
+            if (data != null && data.length == 6 && "9".equals(data[4])) {
+                data[5] = Integer.toString(rows);
+                ConfigHandler.lookupCommand.put(name, String.join(".", data));
+            }
+            else {
+                ConfigHandler.lookupCommand.put(name, "0.0.0.0.9." + rows);
+            }
+        }
+        lookup.start();
+    }
+
+    private static int fallbackEntityInteractionRows(CommandSender player, String[] data) {
+        int rows = 0;
+        if (data != null && data.length >= 4) {
+            int wid = parsePositiveInt(data[3]);
+            if (wid > 0) {
+                String worldName = WorldUtils.getWorldName(wid);
+                if (worldName != null && !worldName.isEmpty()) {
+                    rows = lookupRowsForWorldName(worldName);
+                }
+            }
+        }
+        if (rows <= 0) {
+            rows = Config.lookupRows(player instanceof Player ? ((Player) player).getWorld() : null);
+        }
+        return rows > 0 ? rows : Config.DEFAULT_LOOKUP_ROWS;
+    }
+
+    private static int defaultLookupRows(CommandSender player, Location lo, String worldFilterName, int argWid, String pendingWorldName) {
+        int rows;
+        if (pendingWorldName == null && lo != null && lo.getWorld() != null && (worldFilterName == null || worldFilterName.isEmpty())) {
+            rows = Config.lookupRows(lo.getWorld());
+        }
+        else if (worldFilterName != null && !worldFilterName.isEmpty()) {
+            String resolvedWorldName = argWid > 0 ? WorldUtils.getWorldName(argWid) : null;
+            if (resolvedWorldName == null || resolvedWorldName.isEmpty()) {
+                resolvedWorldName = pendingWorldName != null ? pendingWorldName : worldFilterName;
+            }
+            rows = lookupRowsForWorldName(resolvedWorldName);
+        }
+        else {
+            rows = Config.lookupRows(player instanceof Player ? ((Player) player).getWorld() : null);
+        }
+        return rows > 0 ? rows : Config.DEFAULT_LOOKUP_ROWS;
+    }
+
+    private static int lookupRowsForWorldName(String worldName) {
+        if (worldName == null || worldName.isEmpty()) {
+            return Config.lookupRows((World) null);
+        }
+        World targetWorld = Bukkit.getServer() != null ? Bukkit.getServer().getWorld(worldName) : null;
+        if (targetWorld != null) {
+            return Config.lookupRows(targetWorld);
+        }
+        return Config.lookupRows(Config.getConfig(worldName));
     }
 
     private static void resumeBlockLookup(CommandSender player, Command command, PageSelection page, int type, String name) {

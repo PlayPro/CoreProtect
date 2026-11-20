@@ -43,7 +43,16 @@ public class ConfigFile {
         return LANGUAGE_EPOCH.get();
     }
 
+    public static long incrementLanguageEpoch() {
+        return LANGUAGE_EPOCH.incrementAndGet();
+    }
+
     public static void init(String fileName) throws IOException {
+        init(resolveDataDirectory(), fileName);
+    }
+
+    public static void init(Path dataDirectory, String fileName) throws IOException {
+        Path resolvedDirectory = dataDirectory != null ? dataDirectory : resolveDataDirectory();
         synchronized (LANGUAGE_LOCK) {
             boolean isCache = fileName.startsWith(".");
             if (!isCache) {
@@ -54,7 +63,7 @@ public class ConfigFile {
                 USER_VALUES.put(phrase.name(), phrase.getUserPhrase());
             }
 
-            loadFiles(fileName, isCache);
+            loadFiles(resolvedDirectory, fileName, isCache);
         }
     }
 
@@ -181,9 +190,19 @@ public class ConfigFile {
         return value;
     }
 
-    private static Map<String, byte[]> loadFiles(String fileName, boolean isCache) throws IOException {
+    private static Path resolveDataDirectory() {
         final CoreProtect plugin = CoreProtect.getInstance();
-        final File configFolder = plugin.getDataFolder();
+        if (plugin != null && plugin.getDataFolder() != null) {
+            return plugin.getDataFolder().toPath();
+        }
+        if (ConfigHandler.path != null && !ConfigHandler.path.trim().isEmpty()) {
+            return Paths.get(ConfigHandler.path);
+        }
+        return Paths.get(".");
+    }
+
+    private static Map<String, byte[]> loadFiles(Path dataDirectory, String fileName, boolean isCache) throws IOException {
+        final File configFolder = dataDirectory.toFile();
         if (!configFolder.exists()) {
             configFolder.mkdirs();
         }
@@ -295,12 +314,17 @@ public class ConfigFile {
     }
 
     public static void resetCache(String cacheName, String fileName) throws IOException {
+        resetCache(resolveDataDirectory(), cacheName, fileName);
+    }
+
+    public static void resetCache(Path dataDirectory, String cacheName, String fileName) throws IOException {
+        Path resolvedDirectory = dataDirectory != null ? dataDirectory : resolveDataDirectory();
         synchronized (LANGUAGE_LOCK) {
             LANGUAGE_EPOCH.incrementAndGet();
-            File file = new File(CoreProtect.getInstance().getDataFolder(), cacheName);
-            if (file.length() > 0) {
-                DatabaseConfigWriter.writeAtomically(file.toPath(), new byte[0]);
-                init(fileName);
+            Path file = resolvedDirectory.resolve(cacheName);
+            if (Files.isRegularFile(file) && Files.size(file) > 0) {
+                DatabaseConfigWriter.writeAtomically(file, new byte[0]);
+                init(resolvedDirectory, fileName);
             }
         }
     }

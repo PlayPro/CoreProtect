@@ -1,54 +1,32 @@
 package net.coreprotect.thread;
 
-import java.io.BufferedReader;
-import java.io.DataOutputStream;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URI;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Map.Entry;
-import java.util.Optional;
-import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Stream;
-
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
 
 import net.coreprotect.CoreProtect;
 import net.coreprotect.config.Config;
-import net.coreprotect.config.ConfigFile;
 import net.coreprotect.config.ConfigHandler;
-import net.coreprotect.config.DatabaseConfigWriter;
-import net.coreprotect.language.Language;
+import net.coreprotect.language.LanguageService;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.services.DonationKeyService;
 import net.coreprotect.services.HttpRequestClient;
 import net.coreprotect.services.UpdateCheckService;
 import net.coreprotect.utility.Chat;
-import net.coreprotect.utility.VersionUtils;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.VersionUtils;
 
 public class NetworkHandler implements Runnable {
 
     private static final long LOCAL_IO_GRACE_MILLIS = 250L;
-    private static final int HTTP_TIMEOUT_MILLIS = 5000;
-    private static final int MAX_HTTP_REDIRECTS = 5;
     private static final String DEFAULT_TRANSLATE_URL = "https://coreprotect.net/translate/";
     private static final String DEFAULT_STATS_URL = "https://stats.coreprotect.net/u/?data=";
     private static final Object LOCK = new Object();
@@ -152,6 +130,12 @@ public class NetworkHandler implements Runnable {
         return cancelled || Thread.currentThread().isInterrupted();
     }
 
+    private boolean isTranslationAborted() {
+        return isAborted()
+                || !ConfigHandler.serverRunning
+                || (CoreProtectRuntime.hasBoundActiveRuntime() && CoreProtectRuntime.active().isShuttingDown());
+    }
+
     private boolean sleepInterruptibly(long millis) {
         if (isAborted()) {
             return false;
@@ -245,103 +229,6 @@ public class NetworkHandler implements Runnable {
         resetEndpoints();
     }
 
-    private static final class HttpResult {
-        private final int status;
-        private final String body;
-
-        private HttpResult(int status, String body) {
-            this.status = status;
-            this.body = body;
-        }
-    }
-
-    private static HttpResult executeHttpRequest(String initialUrl, String method, String userAgent, String contentType, byte[] postBody, boolean readFullBody) throws IOException {
-        String currentUrl = initialUrl;
-        String requestMethod = method;
-        for (int redirectCount = 0; redirectCount <= MAX_HTTP_REDIRECTS; redirectCount++) {
-            URL url = URI.create(currentUrl).toURL();
-            String currentScheme = url.getProtocol() == null ? "" : url.getProtocol().toLowerCase(Locale.ROOT);
-            if (!"http".equals(currentScheme) && !"https".equals(currentScheme)) {
-                throw new IOException("Unsupported HTTP scheme: " + currentScheme);
-            }
-
-            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-            try {
-                connection.setRequestMethod(requestMethod);
-                connection.setRequestProperty("Accept-Charset", "UTF-8");
-                connection.setRequestProperty("User-Agent", userAgent);
-                connection.setInstanceFollowRedirects(false);
-                connection.setUseCaches(false);
-                connection.setConnectTimeout(HTTP_TIMEOUT_MILLIS);
-                connection.setReadTimeout(HTTP_TIMEOUT_MILLIS);
-                if (postBody != null && "POST".equals(requestMethod)) {
-                    connection.setRequestProperty("Content-Type", contentType);
-                    connection.setRequestProperty("Content-Length", Integer.toString(postBody.length));
-                    connection.setDoOutput(true);
-                    try (DataOutputStream outputStream = new DataOutputStream(connection.getOutputStream())) {
-                        outputStream.write(postBody);
-                    }
-                }
-                else {
-                    connection.connect();
-                }
-
-                int status = connection.getResponseCode();
-                if (status == HttpURLConnection.HTTP_MOVED_PERM
-                        || status == HttpURLConnection.HTTP_MOVED_TEMP
-                        || status == HttpURLConnection.HTTP_SEE_OTHER
-                        || status == 307
-                        || status == 308) {
-                    String location = connection.getHeaderField("Location");
-                    if (location == null || location.trim().isEmpty() || redirectCount == MAX_HTTP_REDIRECTS) {
-                        return new HttpResult(status, null);
-                    }
-                    URI nextUri;
-                    try {
-                        nextUri = url.toURI().resolve(location.trim());
-                    }
-                    catch (Exception e) {
-                        throw new IOException("Invalid redirect URI", e);
-                    }
-                    String nextScheme = nextUri.getScheme() == null ? "" : nextUri.getScheme().toLowerCase(Locale.ROOT);
-                    if (!"http".equals(nextScheme) && !"https".equals(nextScheme)) {
-                        throw new IOException("Unsupported redirect scheme: " + nextScheme);
-                    }
-                    if ("https".equals(currentScheme) && "http".equals(nextScheme)) {
-                        throw new IOException("Refusing HTTPS to HTTP downgrade redirect");
-                    }
-                    if (status == HttpURLConnection.HTTP_SEE_OTHER && "POST".equals(requestMethod)) {
-                        requestMethod = "GET";
-                    }
-                    currentUrl = nextUri.toString();
-                    continue;
-                }
-
-                String body = null;
-                if (status == HttpURLConnection.HTTP_OK) {
-                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
-                        if (readFullBody) {
-                            StringBuilder responseBuilder = new StringBuilder();
-                            String line;
-                            while ((line = reader.readLine()) != null) {
-                                responseBuilder.append(line.trim());
-                            }
-                            body = responseBuilder.toString();
-                        }
-                        else {
-                            body = reader.readLine();
-                        }
-                    }
-                }
-                return new HttpResult(status, body);
-            }
-            finally {
-                connection.disconnect();
-            }
-        }
-        throw new IOException("Too many redirects");
-    }
-
     static String parseRemoteVersion(String response) {
         return UpdateCheckService.parseRemoteVersion(response);
     }
@@ -376,140 +263,12 @@ public class NetworkHandler implements Runnable {
 
             if (translate) {
                 try {
-                    String lang = Config.getGlobal().LANGUAGE;
-                    String languageCode = lang == null ? "en" : lang.trim().toLowerCase(Locale.ROOT);
-                    String pluginVersion = VersionUtils.getPluginVersion();
-
-                    if (!languageCode.startsWith("en") && languageCode.length() > 1) {
-                        boolean validCache = false;
-                        boolean shouldTranslate = false;
-                        long epoch = 0L;
-                        Set<String> phraseSet = null;
-                        Map<String, String> phrases = null;
-
-                        synchronized (ConfigFile.LANGUAGE_LOCK) {
-                            Path languagePath = Paths.get(ConfigHandler.path + ConfigFile.LANGUAGE);
-                            Path languageCachePath = Paths.get(ConfigHandler.path + ConfigFile.LANGUAGE_CACHE);
-
-                            // validate that a valid cache file exists
-                            if (Files.isReadable(languagePath) && Files.isReadable(languageCachePath)) {
-                                try (Stream<String> stream = Files.lines(languageCachePath)) {
-                                    Optional<String> languageHeader = stream.findFirst();
-                                    if (languageHeader.isPresent()) {
-                                        String headerString = languageHeader.get();
-                                        if (headerString.startsWith("# CoreProtect")) { // verify that valid cache file
-                                            String[] split = headerString.split(" ");
-                                            if (split.length == 6 && split[2].length() > 2 && split[5].length() > 2) {
-                                                String cacheVersion = split[2].substring(1);
-                                                String cacheLanguage = split[5].substring(1, split[5].length() - 1);
-                                                if (cacheVersion.equals(pluginVersion) && cacheLanguage.equals(languageCode)) {
-                                                    validCache = true;
-                                                }
-                                                else if (!isAborted() && ConfigHandler.serverRunning) {
-                                                    ConfigFile.resetCache(ConfigFile.LANGUAGE_CACHE, ConfigFile.LANGUAGE);
-                                                }
-                                                if (validCache && Files.getLastModifiedTime(languagePath).toMillis() >= Files.getLastModifiedTime(languageCachePath).toMillis()) {
-                                                    validCache = false;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                catch (Exception e) {
-                                    if (isAborted()) {
-                                        return;
-                                    }
-                                    ErrorReporter.report(e);
-                                }
-                            }
-
-                            if (!validCache && !isAborted() && ConfigHandler.serverRunning) {
-                                epoch = ConfigFile.getLanguageEpoch();
-                                phraseSet = new HashSet<>();
-                                phrases = new HashMap<>();
-
-                                for (Phrase phrase : Phrase.values()) {
-                                    phraseSet.add(phrase.name());
-                                    phrases.put(phrase.name(), phrase.getUserPhrase());
-                                }
-
-                                phrases.put("DATA_VERSION", pluginVersion);
-                                phrases.put("DATA_LANGUAGE", languageCode);
-                                shouldTranslate = true;
-                            }
-                        }
-
-                        if (shouldTranslate && !isAborted() && ConfigHandler.serverRunning) {
-                            String mapString = "data=" + URLEncoder.encode(JSONObject.toJSONString(phrases), StandardCharsets.UTF_8);
-                            byte[] postData = mapString.getBytes(StandardCharsets.UTF_8);
-
-                            try {
-                                HttpResult result = executeHttpRequest(translateUrl, "POST", "CoreProtect", "application/x-www-form-urlencoded; charset=utf-8", postData, true);
-                                if (result.status == HttpURLConnection.HTTP_OK && result.body != null && !isAborted() && ConfigHandler.serverRunning) {
-                                    String response = result.body;
-                                    if (response.length() > 0 && response.startsWith("{") && response.endsWith("}")) {
-                                        TreeMap<Phrase, String> translatedPhrases = new TreeMap<>();
-                                        JSONParser parser = new JSONParser();
-                                        Object parsedObject = parser.parse(response);
-                                        if (parsedObject instanceof JSONObject) {
-                                            JSONObject json = (JSONObject) parsedObject;
-                                            for (Object jsonKey : json.keySet()) {
-                                                if (!(jsonKey instanceof String)) {
-                                                    continue;
-                                                }
-                                                String key = (String) jsonKey;
-                                                Object rawVal = json.get(jsonKey);
-                                                if (!(rawVal instanceof String)) {
-                                                    continue;
-                                                }
-                                                String value = ((String) rawVal).trim();
-                                                if (phraseSet.contains(key) && value.length() > 0) {
-                                                    Phrase phrase = Phrase.valueOf(key);
-                                                    translatedPhrases.put(phrase, value);
-                                                }
-                                            }
-                                        }
-
-                                        synchronized (ConfigFile.LANGUAGE_LOCK) {
-                                            if (!isAborted() && ConfigHandler.serverRunning && ConfigFile.getLanguageEpoch() == epoch) {
-                                                for (final Entry<Phrase, String> entry : translatedPhrases.entrySet()) {
-                                                    Language.setTranslatedPhrase(entry.getKey(), entry.getValue());
-                                                }
-
-                                                Path cachePath = CoreProtect.getInstance().getDataFolder().toPath().resolve(ConfigFile.LANGUAGE_CACHE);
-                                                StringBuilder cacheContent = new StringBuilder();
-                                                cacheContent.append("# CoreProtect v").append(pluginVersion).append(" Language Cache (").append(languageCode).append(")");
-                                                cacheContent.append(Config.LINE_SEPARATOR);
-
-                                                for (final Entry<Phrase, String> entry : translatedPhrases.entrySet()) {
-                                                    String key = entry.getKey().name();
-                                                    String value = ConfigFile.escapeQuotedValue(entry.getValue());
-
-                                                    cacheContent.append(Config.LINE_SEPARATOR);
-                                                    cacheContent.append(key);
-                                                    cacheContent.append(": ");
-                                                    cacheContent.append('"').append(value).append('"');
-                                                }
-
-                                                DatabaseConfigWriter.writeAtomically(cachePath, cacheContent.toString().getBytes(StandardCharsets.UTF_8));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            catch (ClosedByInterruptException e) {
-                                return;
-                            }
-                            catch (Exception e) {
-                                // Unable to connect to coreprotect.net
-                            }
-                        }
-                    }
-                    else if (!isAborted() && ConfigHandler.serverRunning) {
-                        ConfigFile.resetCache(ConfigFile.LANGUAGE_CACHE, ConfigFile.LANGUAGE);
-                    }
-
-                    // optionally clear user phrases here
+                    LanguageService.translateIfNeeded(
+                            dataDirectory,
+                            Config.getGlobal().LANGUAGE,
+                            null,
+                            this::isTranslationAborted,
+                            translateUrl);
                     translate = false;
                 }
                 catch (Exception e) {

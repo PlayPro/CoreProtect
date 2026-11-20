@@ -59,6 +59,7 @@ import net.coreprotect.database.DuckDBNativeSupport;
 import net.coreprotect.database.clickhouse.ClickHouseDatabase;
 import net.coreprotect.database.clickhouse.ClickHouseJdbcConfig;
 import net.coreprotect.database.statement.UserStatement;
+import net.coreprotect.language.LanguageService;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.listener.ListenerHandler;
@@ -638,8 +639,12 @@ public class ConfigHandler {
         duckDBFallbackAllowed = !configFile.exists() && (!configFolder.exists() || (existingFiles != null && existingFiles.length == 0));
 
         Config.init();
-        ConfigFile.init(ConfigFile.LANGUAGE); // load user phrases
-        ConfigFile.init(ConfigFile.LANGUAGE_CACHE); // load translation cache
+        Path languageDataDir = (ConfigHandler.path != null && !ConfigHandler.path.trim().isEmpty())
+                ? Paths.get(ConfigHandler.path)
+                : (CoreProtect.getInstance() != null && CoreProtect.getInstance().getDataFolder() != null
+                        ? CoreProtect.getInstance().getDataFolder().toPath()
+                        : Paths.get("."));
+        LanguageService.loadLocal(languageDataDir, Config.getGlobal().LANGUAGE, null);
 
         Config global = Config.getGlobal();
         if (global.hasOption("database-type")) {

@@ -13,6 +13,7 @@ import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.statement.UserStatement;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.DatabaseUtils;
 import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.StringUtils;
@@ -41,7 +42,11 @@ public class UsernameAPI {
             options = LookupOptions.builder().build();
         }
 
-        try (Connection connection = Database.getConnection(false, 1000)) {
+        if (CoreProtectRuntime.isReadGated() && !CoreProtectRuntime.active().canAcquireUnscopedRead()) {
+            return result;
+        }
+
+        try (Connection connection = CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(false, 1000))) {
             if (connection == null) {
                 return result;
             }

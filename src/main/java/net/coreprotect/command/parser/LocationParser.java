@@ -100,7 +100,8 @@ public class LocationParser {
      * @return The modified location
      */
     public static Location parseCoordinates(Location location, String[] inputArguments, int worldId) {
-        World targetWorld = worldId > 0 ? Bukkit.getWorld(WorldUtils.getWorldName(worldId)) : null;
+        String worldName = worldId > 0 ? WorldUtils.getWorldName(worldId) : null;
+        World targetWorld = (worldName != null && !worldName.isEmpty() && Bukkit.getServer() != null) ? Bukkit.getWorld(worldName) : null;
         int next = 0;
         for (int index = 1; index < inputArguments.length; index++) {
             String argument = ParserUtils.normalize(inputArguments[index]);
@@ -165,7 +166,7 @@ public class LocationParser {
             return y;
         }
         int worldMaxHeight = world.getMaxHeight() - 1;
-        int worldMinHeight = BukkitAdapter.ADAPTER.getMinHeight(world);
+        int worldMinHeight = BukkitAdapter.ADAPTER != null ? BukkitAdapter.ADAPTER.getMinHeight(world) : 0;
         if (y < worldMinHeight) {
             return worldMinHeight;
         }

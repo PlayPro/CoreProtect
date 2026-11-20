@@ -40,6 +40,7 @@ import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.patch.Patch;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ChatMessage;
 import net.coreprotect.utility.Color;
@@ -289,6 +290,9 @@ public class PurgeCommand {
         }
         if (!permission) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+            return;
+        }
+        if (!CoreProtectRuntime.checkCommandReadiness(player, false)) {
             return;
         }
         if (args.length <= 1) {

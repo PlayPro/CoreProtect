@@ -36,6 +36,7 @@ import net.coreprotect.model.lookup.LookupOutputMode;
 import net.coreprotect.model.lookup.LookupSession;
 import net.coreprotect.model.lookup.StandardLookupRequest;
 import net.coreprotect.model.lookup.LookupRollbackState;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ChatMessage;
 import net.coreprotect.utility.Color;
@@ -79,9 +80,9 @@ public class LookupCommand {
         String pendingWorldName = null;
         if (worldFilterName != null && !worldFilterName.isEmpty()) {
             argWid = ConfigHandler.worlds.getOrDefault(worldFilterName, -1);
-            if (argWid <= 0) {
+            if (argWid <= 0 && (!CoreProtectRuntime.hasBoundActiveRuntime() || CoreProtectRuntime.active().isReadyForCommand())) {
                 argWid = WorldUtils.matchWorld("#" + worldFilterName);
-                if (argWid <= 0 || (ConfigHandler.databaseType.isClickHouse() && !ConfigHandler.worlds.containsKey(worldFilterName))) {
+                if (argWid <= 0 || (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse() && !ConfigHandler.worlds.containsKey(worldFilterName))) {
                     pendingWorldName = worldFilterName;
                 }
             }
@@ -551,6 +552,9 @@ public class LookupCommand {
         }
         if (ConfigHandler.purgeRunning) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PURGE_IN_PROGRESS));
+            return false;
+        }
+        if (!CoreProtectRuntime.checkCommandReadiness(player, false)) {
             return false;
         }
         return true;

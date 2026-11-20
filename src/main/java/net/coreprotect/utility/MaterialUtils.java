@@ -91,7 +91,9 @@ public class MaterialUtils {
                 return null;
             }
 
-            name = net.coreprotect.bukkit.BukkitAdapter.ADAPTER.parseLegacyName(name);
+            if (net.coreprotect.bukkit.BukkitAdapter.ADAPTER != null) {
+                name = net.coreprotect.bukkit.BukkitAdapter.ADAPTER.parseLegacyName(name);
+            }
             material = Material.getMaterial(name);
 
             if (material == null && Material.getMaterial(Material.LEGACY_PREFIX + name) != null) {
@@ -122,7 +124,9 @@ public class MaterialUtils {
                 return null;
             }
 
-            name = net.coreprotect.bukkit.BukkitAdapter.ADAPTER.parseLegacyName(name);
+            if (net.coreprotect.bukkit.BukkitAdapter.ADAPTER != null) {
+                name = net.coreprotect.bukkit.BukkitAdapter.ADAPTER.parseLegacyName(name);
+            }
             material = isEnumName(name) ? Material.getMaterial(name) : Material.matchMaterial(name);
         }
 
@@ -147,7 +151,7 @@ public class MaterialUtils {
     }
 
     public static String getPaintingArtName(Painting painting) {
-        return net.coreprotect.bukkit.BukkitAdapter.ADAPTER.getPaintingArtKey(painting);
+        return net.coreprotect.bukkit.BukkitAdapter.ADAPTER != null ? net.coreprotect.bukkit.BukkitAdapter.ADAPTER.getPaintingArtKey(painting) : "";
     }
 
     public static String getArtName(int id) {

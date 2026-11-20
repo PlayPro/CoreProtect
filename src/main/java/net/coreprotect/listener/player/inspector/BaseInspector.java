@@ -18,6 +18,7 @@ import net.coreprotect.consumer.Consumer;
 import net.coreprotect.database.Database;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.listener.channel.PluginChannelHandshakeListener;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.ErrorReporter;
@@ -198,7 +199,10 @@ public abstract class BaseInspector {
 
     protected Connection getDatabaseConnection(Player player) throws Exception {
         requireInspectionAvailable();
-        Connection connection = Database.getConnection(true);
+        if (!CoreProtectRuntime.canAcquireActiveUnscopedRead()) {
+            throw new InspectionException(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
+        }
+        Connection connection = CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(true));
         if (connection == null) {
             throw new InspectionException(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
         }

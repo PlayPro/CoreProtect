@@ -12,8 +12,10 @@ import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Server;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.EntityType;
+import org.bukkit.plugin.PluginManager;
 
 /**
  * Main parser class for CoreProtect commands.
@@ -188,7 +190,9 @@ public class CommandParser {
 
         // Handle WorldEdit case which LocationParser returned as null
         if (result == null && WorldParser.parseWorldEdit(inputArguments)) {
-            if (user.getServer().getPluginManager().getPlugin("WorldEdit") != null) {
+            Server server = user != null ? user.getServer() : null;
+            PluginManager pluginManager = server != null ? server.getPluginManager() : null;
+            if (pluginManager != null && pluginManager.getPlugin("WorldEdit") != null) {
                 Integer[] worldEditResult = WorldEditHandler.runWorldEditCommand(user);
                 if (worldEditResult != null) {
                     result = worldEditResult;

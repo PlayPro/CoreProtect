@@ -50,6 +50,7 @@ import net.coreprotect.model.lookup.LookupPage;
 import net.coreprotect.model.lookup.LookupRollbackState;
 import net.coreprotect.model.lookup.LookupSummaryPage;
 import net.coreprotect.model.lookup.LookupSummaryRow;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ChatMessage;
 import net.coreprotect.utility.ChatUtils;
@@ -117,7 +118,14 @@ public class StandardLookupThread implements Runnable {
             return;
         }
 
-        try (Connection connection = Database.getConnection(true)) {
+        if (!CoreProtectRuntime.canAcquireActiveUnscopedRead()) {
+            if (summaryLookup) {
+                SUMMARY_LOOKUP_ACTIVE.set(false);
+            }
+            sendLookupBusy();
+            return;
+        }
+        try (Connection connection = CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(true))) {
             if (previousSession != null && (ConfigHandler.lookupSessions.get(player.getName()) != previousSession
                     || !Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(player.getName())))) {
                 sendLookupBusy();

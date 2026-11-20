@@ -7,6 +7,7 @@ import org.bukkit.command.CommandSender;
 
 import net.coreprotect.database.Database;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.ErrorReporter;
@@ -44,7 +45,11 @@ public abstract class LookupWorker implements Runnable {
     }
 
     private void execute() {
-        try (Connection connection = Database.getConnection(true)) {
+        if (!CoreProtectRuntime.canAcquireActiveUnscopedRead()) {
+            sendBusy();
+            return;
+        }
+        try (Connection connection = CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(true))) {
             if (connection == null) {
                 sendBusy();
                 return;

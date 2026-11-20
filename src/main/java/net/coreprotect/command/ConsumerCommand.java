@@ -9,6 +9,7 @@ import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 
@@ -37,6 +38,9 @@ public class ConsumerCommand {
         }
         if (Consumer.isPersistenceHalted() || Consumer.isDatabaseReloadPaused()) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
+            return;
+        }
+        if (!CoreProtectRuntime.checkCommandReadiness(player, false)) {
             return;
         }
 

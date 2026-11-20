@@ -49,6 +49,7 @@ import net.coreprotect.database.rollback.Rollback;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.listener.player.InventoryChangeListener;
 import net.coreprotect.model.action.LookupActions;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.MaterialUtils;
@@ -1079,7 +1080,13 @@ public class CoreProtectAPI extends Queue {
             argRadius = new Integer[] { radius, xMin, xMax, null, null, zMin, zMax, 0 };
         }
 
-        try (Connection connection = Database.getConnection(false, 1000)) {
+        if (lookup == 1 && CoreProtectRuntime.isReadGated() && !CoreProtectRuntime.active().canAcquireUnscopedRead()) {
+            return result;
+        }
+
+        try (Connection connection = lookup == 1
+                ? CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(false, 1000))
+                : Database.getConnection(false, 1000)) {
             if (connection == null) {
                 return result;
             }

@@ -25,6 +25,7 @@ import net.coreprotect.database.DuckDBSpatialIndex;
 import net.coreprotect.database.LocationQuery;
 import net.coreprotect.database.statement.UserStatement;
 import net.coreprotect.model.action.LookupActions;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.ItemUtils;
 import net.coreprotect.utility.MaterialUtils;
@@ -68,8 +69,12 @@ final class LookupFilter {
             return result;
         }
 
+        if (CoreProtectRuntime.isReadGated() && !CoreProtectRuntime.active().canAcquireUnscopedRead()) {
+            return result;
+        }
+
         LookupOptions selected = options == null ? LookupOptions.builder().build() : options;
-        try (Connection connection = Database.getConnection(false, 1000)) {
+        try (Connection connection = CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(false, 1000))) {
             if (connection != null) {
                 LookupFilter filter = fromOptions(connection, selected);
                 if (!filter.hasInvalidUser() && !filter.hasInvalidLocation()) {

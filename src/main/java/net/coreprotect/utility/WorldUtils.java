@@ -6,11 +6,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 
 import org.bukkit.Bukkit;
+import org.bukkit.Server;
 import org.bukkit.World;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.Database;
+import net.coreprotect.services.CoreProtectRuntime;
 
 public class WorldUtils {
 
@@ -19,7 +21,7 @@ public class WorldUtils {
     }
 
     public static int getWorldId(String name) {
-        if (ConfigHandler.databaseType.isClickHouse()) {
+        if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse()) {
             return ConfigHandler.resolveIdentifierId(ConfigHandler.CacheType.WORLDS, name, true);
         }
         try {
@@ -36,7 +38,9 @@ public class WorldUtils {
         if (cached != null) {
             return cached;
         }
-        return ConfigHandler.databaseType.isClickHouse() ? Database.findClickHouseIdentifierId(ReferenceKind.WORLD, name) : -1;
+        return ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse()
+                ? Database.findClickHouseIdentifierId(ReferenceKind.WORLD, name)
+                : -1;
     }
 
     public static int findWorldId(Connection connection, String name) throws SQLException {
@@ -60,7 +64,7 @@ public class WorldUtils {
     }
 
     public static String getWorldName(int id) {
-        if (ConfigHandler.databaseType.isClickHouse()) {
+        if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse()) {
             String name = ConfigHandler.getIdentifierValue(ConfigHandler.CacheType.WORLDS, id);
             return name == null ? "" : name;
         }
@@ -98,7 +102,11 @@ public class WorldUtils {
                 if (resolved.isEmpty()) {
                     return -1;
                 }
-                for (World world : Bukkit.getServer().getWorlds()) {
+                Server server = Bukkit.getServer();
+                if (server == null) {
+                    return -1;
+                }
+                for (World world : server.getWorlds()) {
                     if (resolved.equals(world.getName())) {
                         return wid;
                     }
@@ -113,7 +121,11 @@ public class WorldUtils {
                 return -1;
             }
 
-            for (World world : Bukkit.getServer().getWorlds()) {
+            Server server = Bukkit.getServer();
+            if (server == null) {
+                return -1;
+            }
+            for (World world : server.getWorlds()) {
                 String worldName = world.getName();
                 if (worldName.toLowerCase(java.util.Locale.ROOT).equals(name)) {
                     result = world.getName();
@@ -128,6 +140,9 @@ public class WorldUtils {
             }
 
             if (result.length() > 0) {
+                if (CoreProtectRuntime.hasBoundActiveRuntime() && !CoreProtectRuntime.active().isReadyForCommand()) {
+                    return ConfigHandler.worlds.getOrDefault(result, -1);
+                }
                 id = getWorldId(result);
             }
         }
@@ -153,6 +168,9 @@ public class WorldUtils {
 
     public static String getWidIndex(String queryTable) {
         String index = "";
+        if (ConfigHandler.databaseType == null) {
+            return index;
+        }
         if (ConfigHandler.databaseType.isMySQL()) {
             index = "USE INDEX(wid) ";
         }

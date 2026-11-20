@@ -6,7 +6,7 @@
   <properties>
     <project.branch></project.branch>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <skipTests>true</skipTests>
+    <skipTests>false</skipTests>
     <maven.compiler.release>11</maven.compiler.release>
     <clickhouse.version>0.10.0</clickhouse.version>
     <duckdb.version>1.4.5.0</duckdb.version>
@@ -77,10 +77,12 @@
                     <exclude>module-info.class</exclude>
                     <exclude>META-INF/versions/**/module-info.class</exclude>
                     <exclude>META-INF/maven/**/pom.properties</exclude>
-                    <exclude>META-INF/services/**</exclude>
                   </excludes>
                 </filter>
               </filters>
+              <transformers>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+              </transformers>
               <artifactSet>
                 <excludes>
                   <exclude>com.google.code.gson:*</exclude>
@@ -100,6 +102,30 @@
                   <pattern>com.zaxxer</pattern>
                   <shadedPattern>net.coreprotect</shadedPattern>
                 </relocation>
+                <relocation>
+                  <pattern>com.clickhouse</pattern>
+                  <shadedPattern>net.coreprotect.shaded.clickhouse</shadedPattern>
+                </relocation>
+                <relocation>
+                  <pattern>org.jspecify</pattern>
+                  <shadedPattern>net.coreprotect.shaded.jspecify</shadedPattern>
+                </relocation>
+                <relocation>
+                  <pattern>org.publicsuffix</pattern>
+                  <shadedPattern>net.coreprotect.shaded.publicsuffix</shadedPattern>
+                </relocation>
+                <relocation>
+                  <pattern>org.roaringbitmap</pattern>
+                  <shadedPattern>net.coreprotect.shaded.roaringbitmap</shadedPattern>
+                </relocation>
+                <relocation>
+                  <pattern>META-INF.versions.11.com.clickhouse</pattern>
+                  <shadedPattern>META-INF.versions.11.net.coreprotect.shaded.clickhouse</shadedPattern>
+                </relocation>
+                <relocation>
+                  <pattern>META-INF.versions.11.org.roaringbitmap</pattern>
+                  <shadedPattern>META-INF.versions.11.net.coreprotect.shaded.clickhouse.client.internal.org.roaringbitmap</shadedPattern>
+                </relocation>
               </relocations>
             </configuration>
           </execution>
@@ -110,8 +136,12 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.5.5</version>
         <configuration>
+          <argLine>-XX:+EnableDynamicAgentLoading</argLine>
           <systemPropertyVariables>
             <plugin.version>${project.version}</plugin.version>
+            <net.coreprotect.test>true</net.coreprotect.test>
+            <log4j2.disable>true</log4j2.disable>
+            <net.bytebuddy.experimental>true</net.bytebuddy.experimental>
           </systemPropertyVariables>
           <skipTests>${skipTests}</skipTests>
         </configuration>

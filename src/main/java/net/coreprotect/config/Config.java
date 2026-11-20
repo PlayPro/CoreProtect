@@ -58,6 +58,9 @@ public class Config {
     private static final Map<String, Config> CONFIG_BY_WORLD_NAME = new ConcurrentHashMap<>();
     private static final String DEFAULT_FILE_HEADER = "# CoreProtect Config";
     public static final String LINE_SEPARATOR = "\n";
+    public static final int DEFAULT_LOOKUP_ROWS = 5;
+    public static final int MIN_LOOKUP_ROWS = 1;
+    public static final int MAX_LOOKUP_ROWS = 15;
 
     private static volatile Config global = new Config();
     private final HashMap<String, String> config;
@@ -146,6 +149,7 @@ public class Config {
     public int DEFAULT_RADIUS;
     public int DUCKDB_THREADS;
     public int MAX_RADIUS;
+    public int LOOKUP_ROWS;
     public int SQLITE_CHECKPOINT_INTERVAL_SECONDS = 30;
 
     static {
@@ -174,6 +178,7 @@ public class Config {
         DEFAULT_VALUES.put("verbose", "true");
         DEFAULT_VALUES.put("default-radius", "10");
         DEFAULT_VALUES.put("max-radius", "100");
+        DEFAULT_VALUES.put("lookup-rows", "5");
         DEFAULT_VALUES.put("rollback-items", "true");
         DEFAULT_VALUES.put("rollback-entities", "true");
         DEFAULT_VALUES.put("skip-generic-data", "true");
@@ -225,6 +230,7 @@ public class Config {
         HEADERS.put("verbose", new String[] { "# If enabled, extra data is displayed during rollbacks and restores.", "# Can be manually triggered by adding \"#verbose\" to your rollback command." });
         HEADERS.put("default-radius", new String[] { "# If no radius is specified in a rollback or restore, this value will be", "# used as the radius. Set to \"0\" to disable automatically adding a radius." });
         HEADERS.put("max-radius", new String[] { "# The maximum radius that can be used in a command. Set to \"0\" to disable.", "# To run a rollback or restore without a radius, you can use \"r:#global\"." });
+        HEADERS.put("lookup-rows", new String[] { "# Default number of lookup rows per page (min 1, max 15)." });
         HEADERS.put("rollback-items", new String[] { "# If enabled, items taken from containers (etc) will be included in rollbacks." });
         HEADERS.put("rollback-entities", new String[] { "# If enabled, entity kills and player-attributed entity spawns will be included in rollbacks." });
         HEADERS.put("skip-generic-data", new String[] { "# If enabled, generic data, like zombies burning in daylight, won't be logged." });
@@ -315,6 +321,7 @@ public class Config {
         this.VERBOSE = this.getBoolean("verbose");
         this.DEFAULT_RADIUS = this.getInt("default-radius");
         this.MAX_RADIUS = this.getInt("max-radius");
+        this.LOOKUP_ROWS = clampLookupRows(this.getInt("lookup-rows", DEFAULT_LOOKUP_ROWS));
         this.ROLLBACK_ITEMS = this.getBoolean("rollback-items");
         this.ROLLBACK_ENTITIES = this.getBoolean("rollback-entities");
         this.SKIP_GENERIC_DATA = this.getBoolean("skip-generic-data");
@@ -406,17 +413,43 @@ public class Config {
 
     // returns a world specific config if it exists, otherwise the global config
     public static Config getConfig(final World world) {
-        return world == null ? global : getConfig(world.getName());
+        return world == null ? getGlobal() : getConfig(world.getName());
+    }
+
+    public static int clampLookupRows(final int rows) {
+        return Math.max(MIN_LOOKUP_ROWS, Math.min(MAX_LOOKUP_ROWS, rows));
+    }
+
+    public int lookupRowsPerPage() {
+        if (this.LOOKUP_ROWS <= 0) {
+            return DEFAULT_LOOKUP_ROWS;
+        }
+        return Math.max(MIN_LOOKUP_ROWS, Math.min(MAX_LOOKUP_ROWS, this.LOOKUP_ROWS));
+    }
+
+    public static int lookupRows(final Config config) {
+        if (config == null || config.LOOKUP_ROWS <= 0) {
+            return DEFAULT_LOOKUP_ROWS;
+        }
+        return clampLookupRows(config.LOOKUP_ROWS);
+    }
+
+    public static int lookupRows(final World world) {
+        Config config = world != null ? getConfig(world) : null;
+        if (config == null) {
+            config = getGlobal();
+        }
+        return lookupRows(config);
     }
 
     public static Config getConfig(final String worldName) {
         if (CONFIG_BY_WORLD_NAME.isEmpty()) {
-            return global;
+            return getGlobal();
         }
 
         final String key = normalizeWorldKey(worldName);
         if (key.isEmpty()) {
-            return global;
+            return getGlobal();
         }
 
         final Config exactMatch = CONFIG_BY_WORLD_NAME.get(key);
@@ -457,7 +490,7 @@ public class Config {
             }
         }
 
-        return global;
+        return getGlobal();
     }
 
     public Config() {

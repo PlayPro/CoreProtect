@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.BlockFace;
+import org.bukkit.entity.EntityType;
 import org.bukkit.inventory.ItemStack;
 
 import net.coreprotect.bukkit.BukkitAdapter;
@@ -212,7 +213,12 @@ public class ContainerLogger {
     }
 
     public static void logEntity(ConsumerWriteBatch preparedStmtContainer, int batchCount, String player, EntitySpawnIdentity identity, EntityContainerTransaction transaction) throws Exception {
-        if (identity == null || transaction == null || ConfigHandler.isBlacklisted(player)) {
+        if (identity == null || transaction == null) {
+            return;
+        }
+        EntityType entityType = transaction.getEntityType();
+        String containerKey = (entityType == null || entityType == EntityType.UNKNOWN) ? null : entityType.getKey().toString();
+        if (containerKey == null ? ConfigHandler.isBlacklisted(player) : ConfigHandler.isBlacklisted(player, containerKey)) {
             return;
         }
 
@@ -226,8 +232,8 @@ public class ContainerLogger {
         subtractSharedItems(oldInventory, newInventory);
         ItemUtils.mergeItems(Material.CHEST, oldInventory);
         ItemUtils.mergeItems(Material.CHEST, newInventory);
-        logEntityTransaction(preparedStmtContainer, batchCount, player, identity, currentLocation, oldInventory, ItemTransactionActions.REMOVE);
-        logEntityTransaction(preparedStmtContainer, batchCount, player, identity, currentLocation, newInventory, ItemTransactionActions.ADD);
+        logEntityTransaction(preparedStmtContainer, batchCount, player, identity, currentLocation, containerKey, oldInventory, ItemTransactionActions.REMOVE);
+        logEntityTransaction(preparedStmtContainer, batchCount, player, identity, currentLocation, containerKey, newInventory, ItemTransactionActions.ADD);
     }
 
     protected static void logTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, Material type, String faceData, ItemStack[] items, int action, Location location) {
@@ -285,7 +291,7 @@ public class ContainerLogger {
         }
     }
 
-    private static void logEntityTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, EntitySpawnIdentity identity, Location currentLocation, ItemStack[] items, int action) throws Exception {
+    private static void logEntityTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, EntitySpawnIdentity identity, Location currentLocation, String containerKey, ItemStack[] items, int action) throws Exception {
         if (items == null) {
             return;
         }
@@ -301,7 +307,8 @@ public class ContainerLogger {
             }
 
             CoreProtectPreLogEvent event = LoggerPreLog.fire(user, currentLocation, CoreProtectPreLogEvent.Action.CONTAINER_TRANSACTION, action, itemType, null, null);
-            if (event == null || ConfigHandler.isFilterBlacklisted(event.getUser(), itemKey)) {
+            if (event == null || (containerKey != null && ConfigHandler.isFilterBlacklisted(event.getUser(), containerKey))
+                    || ConfigHandler.isFilterBlacklisted(event.getUser(), itemKey)) {
                 continue;
             }
 

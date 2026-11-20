@@ -12,6 +12,7 @@ import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.consumer.process.Process;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.patch.Patch;
@@ -68,11 +69,12 @@ public class StatusCommand {
                 Chat.sendMessage(player, Color.DARK_AQUA + Phrase.build(Phrase.STATUS_LICENSE, Color.WHITE, Phrase.build(Phrase.INVALID_DONATION_KEY)) + Color.GREY + Color.ITALIC + " (" + Phrase.build(Phrase.CHECK_CONFIG) + ")");
             }
 
-            String firstVersion = ConfigHandler.databaseType.isClickHouse() ? "" : Patch.getFirstVersion();
+            DatabaseType databaseType = ConfigHandler.databaseType;
+            String firstVersion = (databaseType == null || databaseType.isClickHouse()) ? "" : Patch.getFirstVersion();
             if (firstVersion.length() > 0) {
                 firstVersion = " (" + Phrase.build(Phrase.FIRST_VERSION, firstVersion) + ")";
             }
-            String databaseName = ConfigHandler.databaseType.getDisplayName();
+            String databaseName = databaseType == null ? Phrase.build(Phrase.STATUS_NOT_INITIALIZED) : databaseType.getDisplayName();
             if (Consumer.isPersistenceHalted()) {
                 databaseName += " " + Color.RED + Phrase.build(Phrase.STATUS_DATABASE_STATE, Selector.FIRST) + Color.WHITE;
             }

@@ -137,7 +137,7 @@ public class Config {
     public boolean WORLDEDIT;
     public int MAXIMUM_POOL_SIZE;
     public int CLICKHOUSE_PORT;
-    public int CLICKHOUSE_CONSUMER_DELAY;
+    public int CLICKHOUSE_CONSUMER_DELAY = 2500;
     public int DUCKDB_CONSUMER_DELAY = 2500;
     public int MYSQL_PORT;
     public int DEFAULT_RADIUS;
@@ -277,8 +277,8 @@ public class Config {
         this.CLICKHOUSE_HOST = this.getString("clickhouse-host");
         int clickHousePort = this.getInt("clickhouse-port", 8123);
         this.CLICKHOUSE_PORT = (clickHousePort < 1 || clickHousePort > 65535) ? 8123 : clickHousePort;
-        this.CLICKHOUSE_CONSUMER_DELAY = Math.max(500,
-                this.getInt("clickhouse-consumer-delay", 2500));
+        this.CLICKHOUSE_CONSUMER_DELAY = Math.min(5000,
+                Math.max(250, this.getInt("clickhouse-consumer-delay", 2500)));
         this.CLICKHOUSE_DATABASE = this.getString("clickhouse-database");
         this.CLICKHOUSE_USERNAME = this.getString("clickhouse-username");
         this.CLICKHOUSE_PASSWORD = this.getString("clickhouse-password");
@@ -294,8 +294,8 @@ public class Config {
         this.DUCKDB_MEMORY_LIMIT = this.getString("duckdb-memory-limit");
         this.DUCKDB_THREADS = this.getInt("duckdb-threads", 3);
         this.DUCKDB_MAX_TEMP_DIRECTORY_SIZE = this.getString("duckdb-max-temp-directory-size");
-        this.DUCKDB_CONSUMER_DELAY = Math.max(500,
-                this.getInt("duckdb-consumer-delay", 2500));
+        this.DUCKDB_CONSUMER_DELAY = Math.min(5000,
+                Math.max(500, this.getInt("duckdb-consumer-delay", 2500)));
         this.DUCKDB_FILE = this.getString("duckdb-file", "database.duckdb");
         this.SQLITE_DATABASE = this.getString("sqlite-database");
         this.SQLITE_FILE = this.getStringAny("", "sqlite-file", "sqlite-database");

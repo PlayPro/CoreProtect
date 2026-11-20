@@ -31,6 +31,7 @@ import net.coreprotect.database.ConsumerEntitySpawnUpdates;
 import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.Database;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.database.logger.EntityInteractionLogger;
 import net.coreprotect.database.rollback.EntitySpawnRollbackHandler;
@@ -113,11 +114,18 @@ public class Process {
         if (backlog) {
             return 500;
         }
-        if (ConfigHandler.databaseType.isClickHouse()) {
-            return Math.max(500, Config.getGlobal().CLICKHOUSE_CONSUMER_DELAY);
+        DatabaseType databaseType = ConfigHandler.databaseType;
+        if (databaseType == null) {
+            return 500;
         }
-        if (ConfigHandler.databaseType.isDuckDB()) {
-            return Math.max(500, Config.getGlobal().DUCKDB_CONSUMER_DELAY);
+        Config global = Config.getGlobal();
+        if (databaseType.isClickHouse()) {
+            int delay = global != null ? global.CLICKHOUSE_CONSUMER_DELAY : 2500;
+            return Math.min(5000, Math.max(250, delay));
+        }
+        if (databaseType.isDuckDB()) {
+            int delay = global != null ? global.DUCKDB_CONSUMER_DELAY : 2500;
+            return Math.min(5000, Math.max(500, delay));
         }
         return 500;
     }

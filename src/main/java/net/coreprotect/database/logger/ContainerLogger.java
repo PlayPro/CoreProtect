@@ -169,8 +169,12 @@ public class ContainerLogger {
             logTransaction(containerBatch, batchCount, user, type, faceData, added, ItemTransactionActions.ADD, location, preparedTime, clearHopper);
         }
         else {
-            ItemLogger.logTransaction(itemBatch, batchCount, 0, user, location, removed, ItemTransactionActions.REMOVE_ENDER, preparedTime);
-            ItemLogger.logTransaction(itemBatch, batchCount, 0, user, location, added, ItemTransactionActions.ADD_ENDER, preparedTime);
+            String containerKey = Material.ENDER_CHEST.getKey().toString();
+            if (ConfigHandler.isBlacklisted(user, containerKey)) {
+                return;
+            }
+            ItemLogger.logTransaction(itemBatch, batchCount, 0, user, location, removed, ItemTransactionActions.REMOVE_ENDER, preparedTime, containerKey);
+            ItemLogger.logTransaction(itemBatch, batchCount, 0, user, location, added, ItemTransactionActions.ADD_ENDER, preparedTime, containerKey);
         }
     }
 
@@ -232,18 +236,25 @@ public class ContainerLogger {
 
     private static void logTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, Material type, String faceData, ItemStack[] items, int action, Location location, Integer preparedTime, boolean clearHopper) {
         try {
-            if (ConfigHandler.isBlacklisted(user)) {
+            String containerKey = type == null ? null : type.getKey().toString();
+            if (items == null || (containerKey == null ? ConfigHandler.isBlacklisted(user) : ConfigHandler.isBlacklisted(user, containerKey))) {
                 return;
             }
             boolean success = false;
             for (int slot = 0; slot < items.length; slot++) {
                 ItemStack item = items[slot];
-                if (item == null || item.getAmount() <= 0 || BlockUtils.isAir(item.getType()) || ConfigHandler.isFilterBlacklisted(user, item.getType().getKey().toString())) {
+                Material itemType = item == null ? null : item.getType();
+                if (item == null || item.getAmount() <= 0 || itemType == null || BlockUtils.isAir(itemType)) {
+                    continue;
+                }
+                String itemKey = itemType.getKey().toString();
+                if (ConfigHandler.isBlacklisted(user, itemKey)) {
                     continue;
                 }
 
-                CoreProtectPreLogEvent event = LoggerPreLog.fire(user, location, CoreProtectPreLogEvent.Action.CONTAINER_TRANSACTION, action, item.getType(), null, null);
-                if (event == null || ConfigHandler.isFilterBlacklisted(event.getUser(), item.getType().getKey().toString())) {
+                CoreProtectPreLogEvent event = LoggerPreLog.fire(user, location, CoreProtectPreLogEvent.Action.CONTAINER_TRANSACTION, action, itemType, null, null);
+                if (event == null || (containerKey != null && ConfigHandler.isFilterBlacklisted(event.getUser(), containerKey))
+                        || ConfigHandler.isFilterBlacklisted(event.getUser(), itemKey)) {
                     continue;
                 }
 
@@ -258,12 +269,12 @@ public class ContainerLogger {
                 int x = eventLocation.getBlockX();
                 int y = eventLocation.getBlockY();
                 int z = eventLocation.getBlockZ();
-                int typeId = MaterialUtils.getBlockId(item.getType().name(), true);
+                int typeId = MaterialUtils.getBlockId(itemType.name(), true);
                 ContainerStatement.insert(preparedStmt, batchCount, time, userId, wid, x, y, z, typeId, 0, item.getAmount(), metadata, action, 0);
                 success = true;
             }
 
-            if (clearHopper && success && user.equals("#hopper")) {
+            if (clearHopper && success && "#hopper".equals(user)) {
                 String hopperPush = HopperTransactionUtils.getHopperPushId(location);
                 ConfigHandler.hopperSuccess.remove(hopperPush);
                 ConfigHandler.hopperAbort.remove(hopperPush);
@@ -275,14 +286,22 @@ public class ContainerLogger {
     }
 
     private static void logEntityTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, EntitySpawnIdentity identity, Location currentLocation, ItemStack[] items, int action) throws Exception {
+        if (items == null) {
+            return;
+        }
         for (int slot = 0; slot < items.length; slot++) {
             ItemStack item = items[slot];
-            if (item == null || item.getAmount() <= 0 || BlockUtils.isAir(item.getType()) || ConfigHandler.isFilterBlacklisted(user, item.getType().getKey().toString())) {
+            Material itemType = item == null ? null : item.getType();
+            if (item == null || item.getAmount() <= 0 || itemType == null || BlockUtils.isAir(itemType)) {
+                continue;
+            }
+            String itemKey = itemType.getKey().toString();
+            if (ConfigHandler.isBlacklisted(user, itemKey)) {
                 continue;
             }
 
-            CoreProtectPreLogEvent event = LoggerPreLog.fire(user, currentLocation, CoreProtectPreLogEvent.Action.CONTAINER_TRANSACTION, action, item.getType(), null, null);
-            if (event == null || ConfigHandler.isFilterBlacklisted(event.getUser(), item.getType().getKey().toString())) {
+            CoreProtectPreLogEvent event = LoggerPreLog.fire(user, currentLocation, CoreProtectPreLogEvent.Action.CONTAINER_TRANSACTION, action, itemType, null, null);
+            if (event == null || ConfigHandler.isFilterBlacklisted(event.getUser(), itemKey)) {
                 continue;
             }
 
@@ -304,7 +323,7 @@ public class ContainerLogger {
 
             int userId = UserStatement.getId(preparedStmt, event.getUser(), true);
             int time = (int) (System.currentTimeMillis() / 1000L);
-            int typeId = MaterialUtils.getBlockId(item.getType().name(), true);
+            int typeId = MaterialUtils.getBlockId(itemType.name(), true);
             ContainerStatement.insertEntity(preparedStmt, batchCount, time, userId, identity.getRowId(), wid, x, y, z, typeId, 0, item.getAmount(), metadata, action, 0);
         }
     }

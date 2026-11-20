@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.inventory.ItemStack;
 
@@ -122,20 +123,30 @@ public class ItemLogger {
     }
 
     protected static void logTransaction(ConsumerWriteBatch preparedStmt, int batchCount, int offset, String user, Location location, ItemStack[] items, int action) {
-        logTransaction(preparedStmt, batchCount, offset, user, location, items, action, null);
+        logTransaction(preparedStmt, batchCount, offset, user, location, items, action, null, null);
     }
 
     protected static void logTransaction(ConsumerWriteBatch preparedStmt, int batchCount, int offset, String user, Location location, ItemStack[] items, int action, Integer preparedTime) {
+        logTransaction(preparedStmt, batchCount, offset, user, location, items, action, preparedTime, null);
+    }
+
+    protected static void logTransaction(ConsumerWriteBatch preparedStmt, int batchCount, int offset, String user, Location location, ItemStack[] items, int action, Integer preparedTime, String containerKey) {
         try {
+            if (items == null || (containerKey != null && ConfigHandler.isBlacklisted(user, containerKey))) {
+                return;
+            }
             for (ItemStack item : items) {
-                if (item != null && item.getAmount() > 0 && !BlockUtils.isAir(item.getType())) {
+                Material itemType = item == null ? null : item.getType();
+                if (item != null && item.getAmount() > 0 && itemType != null && !BlockUtils.isAir(itemType)) {
+                    String itemKey = itemType.getKey().toString();
                     // Object[] metadata = new Object[] { slot, item.getItemMeta() };
-                    if (ConfigHandler.isFilterBlacklisted(user, item.getType().getKey().toString())){
+                    if (ConfigHandler.isBlacklisted(user, itemKey)) {
                         continue;
                     }
 
-                    CoreProtectPreLogEvent event = LoggerPreLog.fire(user, location, CoreProtectPreLogEvent.Action.ITEM_TRANSACTION, action, item.getType(), null, null);
-                    if (event == null || ConfigHandler.isFilterBlacklisted(event.getUser(), item.getType().getKey().toString())) {
+                    CoreProtectPreLogEvent event = LoggerPreLog.fire(user, location, CoreProtectPreLogEvent.Action.ITEM_TRANSACTION, action, itemType, null, null);
+                    if (event == null || (containerKey != null && ConfigHandler.isFilterBlacklisted(event.getUser(), containerKey))
+                            || ConfigHandler.isFilterBlacklisted(event.getUser(), itemKey)) {
                         continue;
                     }
 
@@ -151,7 +162,7 @@ public class ItemLogger {
                     int x = eventLocation.getBlockX();
                     int y = eventLocation.getBlockY();
                     int z = eventLocation.getBlockZ();
-                    int typeId = MaterialUtils.getBlockId(item.getType().name(), true);
+                    int typeId = MaterialUtils.getBlockId(itemType.name(), true);
                     int amount = item.getAmount();
                     ItemStatement.insert(preparedStmt, batchCount, time, userId, wid, x, y, z, typeId, data, amount, action);
                 }

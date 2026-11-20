@@ -34,6 +34,7 @@ public class Config {
     private static final Map<String, String> DEFAULT_VALUES = new LinkedHashMap<>();
     private static final Set<String> HIDDEN_KEYS = Set.of(
             "enable-ssl",
+            "mysql-allow-public-key-retrieval",
             "disable-wal",
             "hover-events",
             "database-lock",
@@ -82,6 +83,7 @@ public class Config {
     public String AUTO_PURGE;
     public String AUTO_PURGE_TIME;
     public boolean ENABLE_SSL;
+    public boolean MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL;
     public boolean CLICKHOUSE_TLS;
     public boolean DISABLE_WAL;
     public boolean HOVER_EVENTS;
@@ -264,6 +266,7 @@ public class Config {
 
     private void readValues() {
         this.ENABLE_SSL = this.getBoolean("enable-ssl", false);
+        this.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL = this.getBoolean("mysql-allow-public-key-retrieval", false);
         this.DISABLE_WAL = this.getBoolean("disable-wal", false);
         this.HOVER_EVENTS = this.getBoolean("hover-events", true);
         this.DATABASE_LOCK = this.getBoolean("database-lock", true);

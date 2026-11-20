@@ -2354,6 +2354,7 @@ public final class CoreProtectRuntime {
         if (type.isMySQL()) {
             return previous.maximumPoolSize() == next.maximumPoolSize()
                     && previous.mysqlUseSsl() == next.mysqlUseSsl()
+                    && previous.mysqlAllowPublicKeyRetrieval() == next.mysqlAllowPublicKeyRetrieval()
                     && Objects.equals(previous.mysqlUsername(), next.mysqlUsername())
                     && Objects.equals(previous.mysqlPassword(), next.mysqlPassword());
         }

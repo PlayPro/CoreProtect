@@ -859,11 +859,13 @@ public class ConfigHandler {
     }
 
     public static Properties mysqlConnectionProperties() {
+        Config global = Config.getGlobal();
         Properties properties = new Properties();
         properties.setProperty("characterEncoding", "UTF-8");
         properties.setProperty("connectTimeout", "10000");
-        properties.setProperty("allowPublicKeyRetrieval", "true");
-        properties.setProperty("useSSL", Boolean.toString(Config.getGlobal().ENABLE_SSL));
+        properties.setProperty("allowPublicKeyRetrieval",
+                Boolean.toString(global != null && global.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL));
+        properties.setProperty("useSSL", Boolean.toString(global != null && global.ENABLE_SSL));
         return properties;
     }
 
@@ -1546,6 +1548,7 @@ public class ConfigHandler {
         private final String mysqlUsername;
         private final String mysqlPassword;
         private final boolean mysqlUseSsl;
+        private final boolean mysqlAllowPublicKeyRetrieval;
         private final int maximumPoolSize;
         private final String tablePrefix;
         private final boolean disableWal;
@@ -1555,11 +1558,18 @@ public class ConfigHandler {
         public ReloadSnapshot(DatabaseType databaseType, String sqliteFile, String duckdbFile, String duckdbMemoryLimit, int duckdbThreads, String duckdbMaxTempDirectorySize, String clickhouseHost, int clickhousePort, String clickhouseDatabase, boolean clickhouseTls, String tablePrefix, boolean disableWal) {
             this(databaseType, sqliteFile, duckdbFile, duckdbMemoryLimit, duckdbThreads, duckdbMaxTempDirectorySize, 2500,
                     clickhouseHost, clickhousePort, clickhouseDatabase, "", "", clickhouseTls, 500,
-                    "127.0.0.1", 3306, "database", "root", "", false, 10,
+                    "127.0.0.1", 3306, "database", "root", "", false, false, 10,
                     tablePrefix, disableWal, true, 0);
         }
 
         public ReloadSnapshot(DatabaseType databaseType, String sqliteFile, String duckdbFile, String duckdbMemoryLimit, int duckdbThreads, String duckdbMaxTempDirectorySize, int duckdbConsumerDelayMillis, String clickhouseHost, int clickhousePort, String clickhouseDatabase, String clickhouseUsername, String clickhousePassword, boolean clickhouseTls, int clickhouseConsumerDelayMillis, String mysqlHost, int mysqlPort, String mysqlDatabase, String mysqlUsername, String mysqlPassword, boolean mysqlUseSsl, int maximumPoolSize, String tablePrefix, boolean disableWal, boolean databaseLockEnabled, int sqliteCheckpointIntervalSeconds) {
+            this(databaseType, sqliteFile, duckdbFile, duckdbMemoryLimit, duckdbThreads, duckdbMaxTempDirectorySize, duckdbConsumerDelayMillis,
+                    clickhouseHost, clickhousePort, clickhouseDatabase, clickhouseUsername, clickhousePassword, clickhouseTls, clickhouseConsumerDelayMillis,
+                    mysqlHost, mysqlPort, mysqlDatabase, mysqlUsername, mysqlPassword, mysqlUseSsl, false, maximumPoolSize,
+                    tablePrefix, disableWal, databaseLockEnabled, sqliteCheckpointIntervalSeconds);
+        }
+
+        public ReloadSnapshot(DatabaseType databaseType, String sqliteFile, String duckdbFile, String duckdbMemoryLimit, int duckdbThreads, String duckdbMaxTempDirectorySize, int duckdbConsumerDelayMillis, String clickhouseHost, int clickhousePort, String clickhouseDatabase, String clickhouseUsername, String clickhousePassword, boolean clickhouseTls, int clickhouseConsumerDelayMillis, String mysqlHost, int mysqlPort, String mysqlDatabase, String mysqlUsername, String mysqlPassword, boolean mysqlUseSsl, boolean mysqlAllowPublicKeyRetrieval, int maximumPoolSize, String tablePrefix, boolean disableWal, boolean databaseLockEnabled, int sqliteCheckpointIntervalSeconds) {
             this.databaseType = databaseType;
             this.sqliteFile = sqliteFile;
             this.duckdbFile = duckdbFile;
@@ -1580,6 +1590,7 @@ public class ConfigHandler {
             this.mysqlUsername = mysqlUsername;
             this.mysqlPassword = mysqlPassword;
             this.mysqlUseSsl = mysqlUseSsl;
+            this.mysqlAllowPublicKeyRetrieval = mysqlAllowPublicKeyRetrieval;
             this.maximumPoolSize = maximumPoolSize;
             this.tablePrefix = tablePrefix;
             this.disableWal = disableWal;
@@ -1667,6 +1678,10 @@ public class ConfigHandler {
             return mysqlUseSsl;
         }
 
+        public boolean mysqlAllowPublicKeyRetrieval() {
+            return mysqlAllowPublicKeyRetrieval;
+        }
+
         public int maximumPoolSize() {
             return maximumPoolSize;
         }
@@ -1711,6 +1726,7 @@ public class ConfigHandler {
                 ConfigHandler.username,
                 ConfigHandler.password,
                 global != null && global.ENABLE_SSL,
+                global != null && global.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL,
                 ConfigHandler.maximumPoolSize,
                 ConfigHandler.prefix,
                 global != null && global.DISABLE_WAL,

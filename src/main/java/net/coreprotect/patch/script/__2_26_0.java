@@ -1,9 +1,14 @@
 package net.coreprotect.patch.script;
 
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.SQLException;
 import java.sql.Statement;
 
+import net.coreprotect.CoreProtect;
 import net.coreprotect.config.Config;
+import net.coreprotect.config.ConfigCleanup;
+import net.coreprotect.config.ConfigFile;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.StringUtils;
@@ -11,11 +16,11 @@ import net.coreprotect.utility.StringUtils;
 public class __2_26_0 {
 
     protected static boolean patchClickHouse(Statement statement) {
-        return true;
+        return cleanupConfig();
     }
 
     protected static boolean patchDuckDB(Statement statement) {
-        return true;
+        return cleanupConfig();
     }
 
     protected static boolean patch(Statement statement) {
@@ -24,12 +29,37 @@ public class __2_26_0 {
                 widenMySQLUsernameColumn(statement, ConfigHandler.prefix + "user");
                 widenMySQLUsernameColumn(statement, ConfigHandler.prefix + "username_log");
             }
+            return cleanupConfig();
+        }
+        catch (Exception e) {
+            ErrorReporter.report(e);
+            return false;
+        }
+    }
+
+    private static boolean cleanupConfig() {
+        try {
+            Path dataDirectory = resolveDataDirectory();
+            if (dataDirectory != null) {
+                ConfigCleanup.cleanup(dataDirectory.resolve(ConfigFile.CONFIG), Config.usedKeys());
+            }
             return true;
         }
         catch (Exception e) {
             ErrorReporter.report(e);
             return false;
         }
+    }
+
+    private static Path resolveDataDirectory() {
+        CoreProtect plugin = CoreProtect.getInstance();
+        if (plugin != null && plugin.getDataFolder() != null) {
+            return plugin.getDataFolder().toPath();
+        }
+        if (ConfigHandler.path != null && !ConfigHandler.path.trim().isEmpty()) {
+            return Paths.get(ConfigHandler.path);
+        }
+        return null;
     }
 
     private static void widenMySQLUsernameColumn(Statement statement, String table) throws SQLException {

@@ -8,11 +8,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,6 +32,23 @@ public class Config {
 
     private static final Map<String, String[]> HEADERS = new HashMap<>();
     private static final Map<String, String> DEFAULT_VALUES = new LinkedHashMap<>();
+    private static final Set<String> HIDDEN_KEYS = Set.of(
+            "enable-ssl",
+            "disable-wal",
+            "hover-events",
+            "database-lock",
+            "log-cancelled-chat",
+            "hopper-filter-meta",
+            "duplicate-suppression",
+            "exclude-tnt",
+            "network-debug",
+            "unknown-logging",
+            "maximum-pool-size",
+            "clickhouse-consumer-delay",
+            "use-mysql",
+            "duckdb-consumer-delay",
+            "sqlite-database",
+            "auto-purge-time");
     private static final Map<String, Config> CONFIG_BY_WORLD_NAME = new ConcurrentHashMap<>();
     private static final String DEFAULT_FILE_HEADER = "# CoreProtect Config";
     public static final String LINE_SEPARATOR = "\n";
@@ -324,6 +344,17 @@ public class Config {
 
     public static Config getGlobal() {
         return global;
+    }
+
+    public static Set<String> usedKeys() {
+        final Set<String> keys = new LinkedHashSet<>(DEFAULT_VALUES.size() + HIDDEN_KEYS.size());
+        for (final String key : DEFAULT_VALUES.keySet()) {
+            keys.add(normalizeKey(key));
+        }
+        for (final String key : HIDDEN_KEYS) {
+            keys.add(normalizeKey(key));
+        }
+        return Collections.unmodifiableSet(keys);
     }
 
     private static String normalizeKey(final String key) {

@@ -130,6 +130,7 @@ public class ConfigHandler {
     public static String prefix = "co_";
     public static String prefixConfig = "co_";
     public static int maximumPoolSize = 10;
+    public static volatile int sqliteCheckpointIntervalSeconds = 30;
     public static DatabaseType databaseType = DatabaseType.SQLITE;
 
     public static String getDescendingEventOrder() {
@@ -725,8 +726,16 @@ public class ConfigHandler {
         }
         String duckdbFile = global.DUCKDB_FILE == null ? "" : global.DUCKDB_FILE.strip();
         ConfigHandler.duckdb = duckdbFile.isEmpty() ? DEFAULT_DUCKDB_DATABASE : validateDuckDbPath(duckdbFile);
+        ConfigHandler.sqliteCheckpointIntervalSeconds = effectiveSqliteCheckpointIntervalSeconds(global);
 
         ConfigHandler.loadBlacklist(); // Load the blacklist file if it exists.
+    }
+
+    public static int effectiveSqliteCheckpointIntervalSeconds(Config global) {
+        if (global == null || ConfigHandler.databaseType == null || !ConfigHandler.databaseType.isSQLite() || global.DISABLE_WAL) {
+            return 0;
+        }
+        return Math.max(0, global.SQLITE_CHECKPOINT_INTERVAL_SECONDS);
     }
 
     private static String validateSqliteDatabaseFilename(String sqliteDatabase) {
@@ -1706,7 +1715,7 @@ public class ConfigHandler {
                 ConfigHandler.prefix,
                 global != null && global.DISABLE_WAL,
                 global == null || global.DATABASE_LOCK,
-                0);
+                effectiveSqliteCheckpointIntervalSeconds(global));
     }
 
     public static List<String> configNotes(ReloadSnapshot previous, ReloadSnapshot next) {

@@ -143,6 +143,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         backgroundPurgePausesPersistence = false;
         CoreProtectRuntime.active().clearLegacyShutdownForInitialize();
         resetPreparationFailures();
+        resetSqliteCheckpointTimer();
         DuckDBRecovery.reset();
         Consumer.consumer.put(0, new ArrayList<>());
         Consumer.consumer.put(1, new ArrayList<>());
@@ -183,6 +184,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     }
 
     public static void notifyConfigReloaded() {
+        resetSqliteCheckpointTimer();
         synchronized (consumerDelayMonitor) {
             consumerDelayMonitor.notifyAll();
         }

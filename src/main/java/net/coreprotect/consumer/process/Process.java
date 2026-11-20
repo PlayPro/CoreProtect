@@ -2,6 +2,7 @@ package net.coreprotect.consumer.process;
 
 import java.sql.Connection;
 import java.sql.DataTruncation;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLNonTransientException;
@@ -18,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -91,6 +93,11 @@ public class Process {
     private static final int MAX_TRANSACTION_FAILURES = 3;
     private static final int DUCKDB_ENTITY_BATCH_SIZE = 1000;
     private static final int CLICKHOUSE_ACCESS_DENIED = 497;
+    private static final int SQLITE_ERROR_BUSY = 5;
+    private static final int SQLITE_ERROR_LOCKED = 6;
+    private static final Object SQLITE_CHECKPOINT_LOCK = new Object();
+    private static volatile long lastSqliteCheckpointNanos = 0L;
+    private static volatile boolean sqliteCheckpointTimerInitialized = false;
     private static final Map<Object[], Integer> eventFailures = new IdentityHashMap<>();
     private static final Map<Object[], Integer> transactionFailures = new IdentityHashMap<>();
 
@@ -108,6 +115,108 @@ public class Process {
     protected static void resetPreparationFailures() {
         eventFailures.clear();
         transactionFailures.clear();
+    }
+
+    public static void resetSqliteCheckpointTimer() {
+        synchronized (SQLITE_CHECKPOINT_LOCK) {
+            sqliteCheckpointTimerInitialized = false;
+            lastSqliteCheckpointNanos = 0L;
+        }
+    }
+
+    public static void maybeCheckpointSqliteWal(Statement statement, boolean lastRun) {
+        maybeCheckpointSqliteWal(statement, lastRun, System.nanoTime());
+    }
+
+    public static void maybeCheckpointSqliteWal(Statement statement, boolean lastRun, long nowNanos) {
+        if (lastRun || statement == null || ConfigHandler.databaseType == null || !ConfigHandler.databaseType.isSQLite()) {
+            return;
+        }
+        Config global = Config.getGlobal();
+        if (global == null || global.DISABLE_WAL) {
+            return;
+        }
+        int intervalSeconds = ConfigHandler.sqliteCheckpointIntervalSeconds;
+        if (intervalSeconds <= 0) {
+            return;
+        }
+        long intervalNanos = TimeUnit.SECONDS.toNanos(intervalSeconds);
+        synchronized (SQLITE_CHECKPOINT_LOCK) {
+            if (sqliteCheckpointTimerInitialized && (nowNanos - lastSqliteCheckpointNanos) < intervalNanos) {
+                return;
+            }
+            lastSqliteCheckpointNanos = nowNanos;
+            sqliteCheckpointTimerInitialized = true;
+        }
+
+        int previousBusyTimeout = 0;
+        boolean busyTimeoutZeroed = false;
+        try {
+            try (ResultSet resultSet = statement.executeQuery("PRAGMA busy_timeout")) {
+                if (resultSet != null && resultSet.next()) {
+                    previousBusyTimeout = Math.max(0, resultSet.getInt(1));
+                }
+            }
+            if (previousBusyTimeout > 0) {
+                statement.executeUpdate("PRAGMA busy_timeout = 0");
+                busyTimeoutZeroed = true;
+            }
+            Database.performCheckpoint(statement, ConfigHandler.databaseType);
+        }
+        catch (SQLException e) {
+            if (!isSqliteBusy(e)) {
+                ErrorReporter.report(e);
+            }
+        }
+        finally {
+            if (busyTimeoutZeroed) {
+                try {
+                    statement.executeUpdate("PRAGMA busy_timeout = " + previousBusyTimeout);
+                }
+                catch (SQLException restoreException) {
+                    if (!isSqliteBusy(restoreException)) {
+                        ErrorReporter.report(restoreException);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isSqliteBusy(Throwable failure) {
+        Set<Throwable> visited = new HashSet<>();
+        ArrayDeque<Throwable> pending = new ArrayDeque<>();
+        if (failure != null) {
+            pending.add(failure);
+        }
+        while (!pending.isEmpty()) {
+            Throwable current = pending.removeLast();
+            if (!visited.add(current)) {
+                continue;
+            }
+            if (current instanceof SQLException) {
+                SQLException sqlException = (SQLException) current;
+                int primaryCode = sqlException.getErrorCode() & 0xff;
+                if (primaryCode == SQLITE_ERROR_BUSY || primaryCode == SQLITE_ERROR_LOCKED) {
+                    return true;
+                }
+                String message = sqlException.getMessage();
+                if (message != null) {
+                    String lower = message.toLowerCase(Locale.ROOT);
+                    if (lower.contains("sqlite_busy") || lower.contains("sqlite_locked")
+                            || lower.contains("database is locked") || lower.contains("database is busy")) {
+                        return true;
+                    }
+                }
+                SQLException next = sqlException.getNextException();
+                if (next != null) {
+                    pending.add(next);
+                }
+            }
+            if (current.getCause() != null) {
+                pending.add(current.getCause());
+            }
+        }
+        return false;
     }
 
     public static int consumerDelay(boolean backlog) {
@@ -210,7 +319,7 @@ public class Process {
             }
 
             statement = connection.createStatement();
-            Database.performCheckpoint(statement, ConfigHandler.databaseType);
+            maybeCheckpointSqliteWal(statement, lastRun);
 
             users = Consumer.consumerUsers.get(processId);
             consumerObject = Consumer.consumerObjects.get(processId);

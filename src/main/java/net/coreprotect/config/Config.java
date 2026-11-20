@@ -50,6 +50,7 @@ public class Config {
             "duckdb-file",
             "sqlite-database",
             "sqlite-file",
+            "sqlite-checkpoint-interval-seconds",
             "auto-purge-time",
             "container-transactions",
             "player-usernames");
@@ -143,6 +144,7 @@ public class Config {
     public int DEFAULT_RADIUS;
     public int DUCKDB_THREADS;
     public int MAX_RADIUS;
+    public int SQLITE_CHECKPOINT_INTERVAL_SECONDS = 30;
 
     static {
         DEFAULT_VALUES.put("donation-key", "");
@@ -299,6 +301,8 @@ public class Config {
         this.DUCKDB_FILE = this.getString("duckdb-file", "database.duckdb");
         this.SQLITE_DATABASE = this.getString("sqlite-database");
         this.SQLITE_FILE = this.getStringAny("", "sqlite-file", "sqlite-database");
+        this.SQLITE_CHECKPOINT_INTERVAL_SECONDS = Math.max(0,
+                this.getInt("sqlite-checkpoint-interval-seconds", 30));
         this.LANGUAGE = this.getString("language");
         this.AUTO_PURGE = this.getString("auto-purge");
         this.AUTO_PURGE_TIME = this.getString("auto-purge-time");

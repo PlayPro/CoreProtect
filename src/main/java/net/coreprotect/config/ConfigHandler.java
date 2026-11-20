@@ -445,15 +445,50 @@ public class ConfigHandler {
         });
     }
 
-    private static String stripWhitespace(String value) {
+    private static String stripWhitespaceAndBom(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
         StringBuilder sb = new StringBuilder(value.length());
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
-            if (!Character.isWhitespace(c)) {
+            if (c != '\uFEFF' && !Character.isWhitespace(c)) {
                 sb.append(c);
             }
         }
         return sb.toString();
+    }
+
+    private static String normalizeBlacklistKey(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        return stripWhitespaceAndBom(value).toLowerCase(Locale.ROOT);
+    }
+
+    private static String extractCommandToken(String message) {
+        if (message == null || message.isEmpty()) {
+            return "";
+        }
+        int length = message.length();
+        int start = 0;
+        while (start < length && (message.charAt(start) == '\uFEFF' || Character.isWhitespace(message.charAt(start)))) {
+            start++;
+        }
+        if (start == length) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(length - start);
+        for (int i = start; i < length; i++) {
+            char c = message.charAt(i);
+            if (Character.isWhitespace(c)) {
+                break;
+            }
+            if (c != '\uFEFF') {
+                sb.append(c);
+            }
+        }
+        return sb.toString().toLowerCase(Locale.ROOT);
     }
 
     public static boolean isBlacklisted(String user) {
@@ -461,10 +496,8 @@ public class ConfigHandler {
     }
 
     private static boolean isBlacklisted(Map<String, Boolean> entries, String user) {
-        if (user == null || user.isEmpty()) {
-            return false;
-        }
-        return entries.containsKey(user.toLowerCase(Locale.ROOT));
+        String normalizedUser = normalizeBlacklistKey(user);
+        return !normalizedUser.isEmpty() && entries.containsKey(normalizedUser);
     }
 
     public static boolean isBlacklisted(String user, String object) {
@@ -474,18 +507,25 @@ public class ConfigHandler {
             direct = blacklist;
             filtered = FilteredBlacklist;
         }
-        return isBlacklisted(direct, user) || isObjectBlacklisted(direct, object) || isFilterBlacklisted(filtered, user, object);
-    }
-
-    private static boolean isObjectBlacklisted(Map<String, Boolean> entries, String object) {
-        if (object == null || object.isEmpty()) {
-            return false;
-        }
-        String normalized = object.toLowerCase(Locale.ROOT);
-        if (entries.containsKey(normalized)) {
+        String normalizedUser = normalizeBlacklistKey(user);
+        if (!normalizedUser.isEmpty() && direct.containsKey(normalizedUser)) {
             return true;
         }
-        String alias = objectAlias(normalized);
+        String normalizedObject = normalizeBlacklistKey(object);
+        if (normalizedObject.isEmpty()) {
+            return false;
+        }
+        return isObjectBlacklisted(direct, normalizedObject) || isNormalizedFilterBlacklisted(filtered, normalizedUser, normalizedObject);
+    }
+
+    private static boolean isObjectBlacklisted(Map<String, Boolean> entries, String normalizedObject) {
+        if (normalizedObject == null || normalizedObject.isEmpty()) {
+            return false;
+        }
+        if (entries.containsKey(normalizedObject)) {
+            return true;
+        }
+        String alias = objectAlias(normalizedObject);
         return alias != null && entries.containsKey(alias);
     }
 
@@ -494,11 +534,15 @@ public class ConfigHandler {
     }
 
     private static boolean isFilterBlacklisted(Map<String, HashSet<String>> entries, String user, String object) {
-        if (user == null || user.isEmpty() || object == null || object.isEmpty()) {
+        String normalizedUser = normalizeBlacklistKey(user);
+        String normalizedObject = normalizeBlacklistKey(object);
+        return isNormalizedFilterBlacklisted(entries, normalizedUser, normalizedObject);
+    }
+
+    private static boolean isNormalizedFilterBlacklisted(Map<String, HashSet<String>> entries, String normalizedUser, String normalizedObject) {
+        if (normalizedUser.isEmpty() || normalizedObject.isEmpty()) {
             return false;
         }
-        String normalizedUser = user.toLowerCase(Locale.ROOT);
-        String normalizedObject = object.toLowerCase(Locale.ROOT);
         if (containsFilteredUser(entries, normalizedObject, normalizedUser)) {
             return true;
         }
@@ -516,12 +560,17 @@ public class ConfigHandler {
             return null;
         }
         if (normalizedObject.startsWith("minecraft:")) {
-            return normalizedObject.substring("minecraft:".length());
+            String stripped = normalizedObject.substring("minecraft:".length());
+            return stripped.isEmpty() ? null : stripped;
         }
         if (!normalizedObject.contains(":")) {
             return "minecraft:" + normalizedObject;
         }
         return null;
+    }
+
+    public static boolean isCommandBlacklisted(String message) {
+        return isCommandBlacklisted(null, message);
     }
 
     public static boolean isCommandBlacklisted(String user, String message) {
@@ -531,22 +580,15 @@ public class ConfigHandler {
             direct = blacklist;
             filtered = FilteredBlacklist;
         }
-        if (isBlacklisted(direct, user)) {
+        String normalizedUser = normalizeBlacklistKey(user);
+        if (!normalizedUser.isEmpty() && direct.containsKey(normalizedUser)) {
             return true;
         }
-        if (message == null || message.isEmpty()) {
+        String token = extractCommandToken(message);
+        if (token.isEmpty()) {
             return false;
         }
-        String trimmed = message.trim();
-        if (trimmed.isEmpty()) {
-            return false;
-        }
-        int end = 0;
-        while (end < trimmed.length() && !Character.isWhitespace(trimmed.charAt(end))) {
-            end++;
-        }
-        String token = trimmed.substring(0, end).toLowerCase(Locale.ROOT);
-        if (isExactOrFilteredBlacklisted(direct, filtered, user, token)) {
+        if (isExactOrFilteredBlacklisted(direct, filtered, normalizedUser, token)) {
             return true;
         }
         int slashEnd = 0;
@@ -557,36 +599,36 @@ public class ConfigHandler {
             return false;
         }
         String bareWithNamespace = token.substring(slashEnd);
-        if (slashEnd != 1 && isExactOrFilteredBlacklisted(direct, filtered, user, "/" + bareWithNamespace)) {
+        if (slashEnd != 1 && isExactOrFilteredBlacklisted(direct, filtered, normalizedUser, "/" + bareWithNamespace)) {
             return true;
         }
-        if (slashEnd > 0 && isExactOrFilteredBlacklisted(direct, filtered, user, bareWithNamespace)) {
+        if (slashEnd > 0 && isExactOrFilteredBlacklisted(direct, filtered, normalizedUser, bareWithNamespace)) {
             return true;
         }
-        if (slashEnd == 0 && isExactOrFilteredBlacklisted(direct, filtered, user, "/" + bareWithNamespace)) {
+        if (slashEnd == 0 && isExactOrFilteredBlacklisted(direct, filtered, normalizedUser, "/" + bareWithNamespace)) {
             return true;
         }
         int colon = bareWithNamespace.indexOf(':');
         if (colon >= 0 && colon + 1 < bareWithNamespace.length()) {
             String bareCommand = bareWithNamespace.substring(colon + 1);
-            if (isExactOrFilteredBlacklisted(direct, filtered, user, "/" + bareCommand)
-                    || isExactOrFilteredBlacklisted(direct, filtered, user, bareCommand)
-                    || (slashEnd >= 2 && (isExactOrFilteredBlacklisted(direct, filtered, user, "//" + bareCommand)
-                            || (slashEnd > 2 && isExactOrFilteredBlacklisted(direct, filtered, user, token.substring(0, slashEnd) + bareCommand))))) {
+            if (isExactOrFilteredBlacklisted(direct, filtered, normalizedUser, "/" + bareCommand)
+                    || isExactOrFilteredBlacklisted(direct, filtered, normalizedUser, bareCommand)
+                    || (slashEnd >= 2 && (isExactOrFilteredBlacklisted(direct, filtered, normalizedUser, "//" + bareCommand)
+                            || (slashEnd > 2 && isExactOrFilteredBlacklisted(direct, filtered, normalizedUser, token.substring(0, slashEnd) + bareCommand))))) {
                 return true;
             }
         }
         return false;
     }
 
-    private static boolean isExactOrFilteredBlacklisted(Map<String, Boolean> direct, Map<String, HashSet<String>> filtered, String user, String key) {
+    private static boolean isExactOrFilteredBlacklisted(Map<String, Boolean> direct, Map<String, HashSet<String>> filtered, String normalizedUser, String key) {
         if (direct.containsKey(key)) {
             return true;
         }
-        if (user == null || user.isEmpty()) {
+        if (normalizedUser.isEmpty()) {
             return false;
         }
-        return containsFilteredUser(filtered, key, user.toLowerCase(Locale.ROOT));
+        return containsFilteredUser(filtered, key, normalizedUser);
     }
 
     private static void loadBlacklist() {
@@ -596,20 +638,13 @@ public class ConfigHandler {
             File file = new File(ConfigHandler.path, BLACKLIST_FILENAME);
             if (file.exists() && file.length() > 0) {
                 try (BufferedReader blfile = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8)) {
-                    boolean firstLine = true;
                     String blLine;
                     while ((blLine = blfile.readLine()) != null) {
-                        if (firstLine) {
-                            firstLine = false;
-                            if (!blLine.isEmpty() && blLine.charAt(0) == '\uFEFF') {
-                                blLine = blLine.substring(1);
-                            }
-                        }
                         int commentIndex = blLine.indexOf(BLACKLIST_COMMENT_SEPARATOR);
                         if (commentIndex >= 0) {
                             blLine = blLine.substring(0, commentIndex);
                         }
-                        blLine = stripWhitespace(blLine).toLowerCase(Locale.ROOT);
+                        blLine = normalizeBlacklistKey(blLine);
                         if (blLine.isEmpty()) {
                             continue;
                         }

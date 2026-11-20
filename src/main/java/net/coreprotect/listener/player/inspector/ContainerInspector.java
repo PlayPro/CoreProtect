@@ -4,8 +4,10 @@ import java.util.List;
 import java.util.UUID;
 
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
 
+import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.lookup.ChestTransactionLookup;
 import net.coreprotect.database.statement.EntitySpawnStatement;
@@ -26,17 +28,19 @@ public class ContainerInspector extends BaseInspector {
     }
 
     private void performLocationLookup(Player player, Location location, boolean hanging) {
+        int rows = lookupRows(player, location);
         startInspection(player, () -> {
             String name = player.getName();
             LookupThrottle.publish(name, () -> ConfigHandler.lookupEntityContainer.remove(name));
             withStatement(player, (connection, statement) -> {
-                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, 7, hanging);
+                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, hanging);
                 Chat.sendLookupComponents(player, results);
             });
         });
     }
 
     public void performEntityContainerLookup(Player player, UUID entityUuid, Location location) {
+        int rows = lookupRows(player, location);
         startInspection(player, () -> {
             String name = player.getName();
             LookupThrottle.publish(name, () -> {
@@ -55,9 +59,25 @@ public class ContainerInspector extends BaseInspector {
                     return;
                 }
 
-                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, 7, false, entitySpawnRowId);
+                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, false, entitySpawnRowId);
                 Chat.sendLookupComponents(player, results);
             });
         });
+    }
+
+    private static int lookupRows(Player player, Location location) {
+        World world = null;
+        if (location != null) {
+            try {
+                world = location.getWorld();
+            }
+            catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (world == null && player != null) {
+            world = player.getWorld();
+        }
+        int rows = Config.lookupRows(world);
+        return rows > 0 ? rows : Config.DEFAULT_LOOKUP_ROWS;
     }
 }

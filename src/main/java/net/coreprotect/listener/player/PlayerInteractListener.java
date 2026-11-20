@@ -235,7 +235,7 @@ public final class PlayerInteractListener implements Listener {
                         }
                         event.setCancelled(true);
                     }
-                    else if (isContainerBlock && Config.getConfig(world).ITEM_TRANSACTIONS) {
+                    else if (isContainerBlock && Config.getConfig(world).CONTAINER_TRANSACTIONS) {
                         Location location = null;
                         if (type.equals(Material.CHEST) || type.equals(Material.TRAPPED_CHEST) || BukkitAdapter.ADAPTER.isCopperChest(type)) {
                             Chest chest = (Chest) clickedBlock.getState();
@@ -451,7 +451,7 @@ public final class PlayerInteractListener implements Listener {
                                 if (config.PLAYER_INTERACTIONS) {
                                     Queue.queuePlayerInteraction(user, location, type, blockState.getBlockData().getAsString());
                                 }
-                                if (config.ITEM_TRANSACTIONS) {
+                                if (config.CONTAINER_TRANSACTIONS) {
                                     ItemStack before = ejecting ? record.clone() : new ItemStack(Material.AIR);
                                     ItemStack after = inserting ? hand.clone() : new ItemStack(Material.AIR);
                                     if (inserting) {
@@ -463,7 +463,7 @@ public final class PlayerInteractListener implements Listener {
                             }
                         }
                     }
-                    else if (type == Material.LECTERN && Config.getConfig(world).ITEM_TRANSACTIONS && event.useItemInHand() != Event.Result.DENY) {
+                    else if (type == Material.LECTERN && Config.getConfig(world).CONTAINER_TRANSACTIONS && event.useItemInHand() != Event.Result.DENY) {
                         BlockState blockState = block.getState();
                         if (blockState instanceof InventoryHolder) {
                             InventoryHolder inventoryHolder = (InventoryHolder) blockState;

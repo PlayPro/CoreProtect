@@ -23,6 +23,13 @@
         <directory>src/main/resources</directory>
         <filtering>true</filtering>
       </resource>
+      <resource>
+        <directory>lang</directory>
+        <targetPath>lang</targetPath>
+        <includes>
+          <include>*.yml</include>
+        </includes>
+      </resource>
     </resources>
     <plugins>
       <plugin>

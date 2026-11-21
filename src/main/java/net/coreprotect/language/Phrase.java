@@ -25,6 +25,7 @@ public enum Phrase {
     CHECK_CONFIG,
     COMMAND_CONSOLE,
     COMMAND_NOT_FOUND,
+    COMMAND_PLAYERS,
     COMMAND_THROTTLED,
     CONSUMER_ERROR,
     CONSUMER_TOGGLED,
@@ -59,7 +60,9 @@ public enum Phrase {
     GLOBAL_ROLLBACK,
     HELP_ACTION_1,
     HELP_ACTION_2,
+    HELP_AVAILABLE_COMMANDS,
     HELP_COMMAND,
+    HELP_CONSUMER_COMMAND,
     HELP_COORDINATES,
     HELP_EXCLUDE_1,
     HELP_EXCLUDE_2,
@@ -108,6 +111,8 @@ public enum Phrase {
     HELP_TELEPORT,
     HELP_TIME_1,
     HELP_TIME_2,
+    HELP_TIP,
+    HELP_UNDO_COMMAND,
     HELP_USER_1,
     HELP_USER_2,
     INCOMPATIBLE_ACTION,
@@ -129,8 +134,10 @@ public enum Phrase {
     INVALID_ITEM_ID,
     INVALID_RADIUS,
     INVALID_SELECTION,
+    INVALID_TIME_RANGE,
     INVALID_USERNAME,
     INVALID_WORLD,
+    INVENTORY_FULL,
     LATEST_VERSION,
     LINK_DISCORD,
     LINK_DOWNLOAD,
@@ -141,11 +148,13 @@ public enum Phrase {
     LOGGING_TIME_LIMIT,
     LOOKUP_BLOCK,
     LOOKUP_CONTAINER,
+    LOOKUP_FAILED,
     LOOKUP_HEADER,
     LOOKUP_INTERACTION,
     LOOKUP_ITEM,
     LOOKUP_LOGIN,
     LOOKUP_PAGE,
+    LOOKUP_PREVIOUS_MISSING,
     LOOKUP_PROJECTILE,
     LOOKUP_ROWS_FOUND,
     LOOKUP_SEARCHING,
@@ -163,6 +172,7 @@ public enum Phrase {
     MISSING_ROLLBACK_USER,
     MYSQL_UNAVAILABLE,
     NETWORK_CONNECTION,
+    NETWORK_DEBUG_UNAVAILABLE,
     NETWORK_TEST,
     NO_DATA,
     NO_DATA_LOCATION,
@@ -187,6 +197,7 @@ public enum Phrase {
     PREVIEW_TRANSACTION,
     PRIMARY_THREAD_ERROR,
     PURGE_ABORTED,
+    PURGE_COMMIT_UNKNOWN,
     PURGE_ERROR,
     PURGE_FAILED,
     PURGE_INCOMPLETE,
@@ -197,6 +208,7 @@ public enum Phrase {
     PURGE_NOTICE_2,
     PURGE_OPTIMIZING,
     PURGE_PROCESSING,
+    PURGE_REOPEN_REQUIRED,
     PURGE_REPAIRING,
     PURGE_ROWS,
     PURGE_STARTED,
@@ -211,13 +223,22 @@ public enum Phrase {
     ROLLBACK_CHUNKS_MODIFIED,
     ROLLBACK_COMPLETED,
     ROLLBACK_EXCLUDED_USERS,
+    ROLLBACK_FAILED,
+    ROLLBACK_FINALIZE_FAILED,
     ROLLBACK_INCLUDE,
     ROLLBACK_IN_PROGRESS,
     ROLLBACK_LENGTH,
+    ROLLBACK_MARKERS_PENDING,
     ROLLBACK_MODIFIED,
+    ROLLBACK_PROCESSED_CHUNKS,
     ROLLBACK_RADIUS,
     ROLLBACK_SELECTION,
+    ROLLBACK_SKIPPED_CHUNKS,
+    ROLLBACK_SKIPPED_SUFFIX,
+    ROLLBACK_SKIPPED_WORLDS,
     ROLLBACK_STARTED,
+    ROLLBACK_STARTED_SIMPLE,
+    ROLLBACK_SUMMARY,
     ROLLBACK_TIME,
     ROLLBACK_WORLD_ACTION,
     SERVER_NOT_READY,
@@ -396,6 +417,9 @@ public enum Phrase {
     }
 
     public static String getPhraseSelector(Phrase phrase, String selector) {
+        if (phrase == null || selector == null) {
+            return "";
+        }
         String translatedPhrase = phrase.getTranslatedPhrase();
         if (translatedPhrase == null) {
             translatedPhrase = phrase.getPhrase();
@@ -407,8 +431,11 @@ public enum Phrase {
         Matcher patternMatch = PHRASE_SELECTOR_PATTERN.matcher(translatedPhrase);
         String match = "";
         if (patternMatch.find()) {
-            match = patternMatch.group(1);
-            match = Selector.processSelection(match, selector, "");
+            String rawMatch = patternMatch.group(1);
+            String selected = Selector.processSelection(rawMatch, selector, "");
+            if (!rawMatch.equals(selected)) {
+                match = selected;
+            }
         }
 
         return match;

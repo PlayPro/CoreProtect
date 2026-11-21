@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -74,7 +75,7 @@ public class ConfigFile {
     public void load(final InputStream in, String fileName, boolean isCache) throws IOException {
         // if we fail reading, we will not corrupt our current config.
         final Map<String, String> newConfig = new LinkedHashMap<>(this.lang.size());
-        ConfigFile.load(in, newConfig, true);
+        ConfigFile.load(in, newConfig, true, isCache);
 
         this.lang.clear();
         this.lang.putAll(newConfig);
@@ -83,7 +84,7 @@ public class ConfigFile {
             for (final Entry<String, String> entry : this.lang.entrySet()) {
                 String key = entry.getKey();
                 String value = entry.getValue();
-                if (DEFAULT_VALUES.containsKey(key) && value.length() > 0 && (!isCache || DEFAULT_VALUES.get(key).equals(USER_VALUES.get(key)))) {
+                if (DEFAULT_VALUES.containsKey(key) && value.length() > 0 && (!isCache || Objects.equals(DEFAULT_VALUES.get(key), USER_VALUES.get(key)))) {
                     Phrase phrase = Phrase.valueOf(key);
                     if (!isCache) {
                         Language.setUserPhrase(phrase, value);
@@ -97,8 +98,14 @@ public class ConfigFile {
 
     // this function will close in
     public static void load(final InputStream in, final Map<String, String> config, boolean forceCase) throws IOException {
+        load(in, config, forceCase, false);
+    }
+
+    private static void load(final InputStream in, final Map<String, String> config, boolean forceCase, boolean strictUtf8) throws IOException {
         try (final InputStream in0 = in) {
-            BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+            BufferedReader reader = new BufferedReader(strictUtf8
+                    ? new InputStreamReader(in, StandardCharsets.UTF_8.newDecoder())
+                    : new InputStreamReader(in, StandardCharsets.UTF_8));
             boolean firstLine = true;
             for (String line = reader.readLine(); line != null; line = reader.readLine()) {
                 if (firstLine) {
@@ -323,8 +330,12 @@ public class ConfigFile {
         synchronized (LANGUAGE_LOCK) {
             LANGUAGE_EPOCH.incrementAndGet();
             Path file = resolvedDirectory.resolve(cacheName);
-            if (Files.isRegularFile(file) && Files.size(file) > 0) {
-                DatabaseConfigWriter.writeAtomically(file, new byte[0]);
+            if (Files.isDirectory(file)) {
+                return;
+            }
+            boolean hadNonEmptyCache = Files.isRegularFile(file) && Files.size(file) > 0;
+            if (Files.deleteIfExists(file) && hadNonEmptyCache && fileName != null) {
+                Language.loadPhrases();
                 init(resolvedDirectory, fileName);
             }
         }

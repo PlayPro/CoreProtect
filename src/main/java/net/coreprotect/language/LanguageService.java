@@ -1,5 +1,6 @@
 package net.coreprotect.language;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URLEncoder;
@@ -13,13 +14,11 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.stream.Stream;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
@@ -61,7 +60,15 @@ public final class LanguageService {
                 }
                 String pluginVersion = VersionUtils.getPluginVersion();
                 if (isValidCache(dataDirectory, pluginVersion, languageCode)) {
-                    ConfigFile.init(dataDirectory, ConfigFile.LANGUAGE_CACHE);
+                    try {
+                        ConfigFile.init(dataDirectory, ConfigFile.LANGUAGE_CACHE);
+                    }
+                    catch (IOException e) {
+                        ErrorReporter.report(e);
+                        if (logger != null) {
+                            logger.log(Level.WARNING, "Unable to load CoreProtect language cache.", e);
+                        }
+                    }
                 }
             }
             catch (Exception e) {
@@ -104,6 +111,9 @@ public final class LanguageService {
                     return;
                 }
                 if (isValidCache(normalizedDir, pluginVersion, languageCode)) {
+                    return;
+                }
+                if (isAborted(abortCheck)) {
                     return;
                 }
                 TranslationRequest request = new TranslationRequest(normalizedDir, languageCode, ConfigFile.getLanguageEpoch());
@@ -162,32 +172,35 @@ public final class LanguageService {
     }
 
     static boolean isValidCache(Path dataDirectory, String pluginVersion, String languageCode) throws IOException {
+        if (dataDirectory == null || pluginVersion == null || pluginVersion.isEmpty() || languageCode == null || languageCode.isEmpty()) {
+            return false;
+        }
         Path languagePath = dataDirectory.resolve(ConfigFile.LANGUAGE);
         Path languageCachePath = dataDirectory.resolve(ConfigFile.LANGUAGE_CACHE);
-        if (!Files.isReadable(languagePath) || !Files.isReadable(languageCachePath)) {
+        if (!Files.isRegularFile(languagePath) || !Files.isReadable(languagePath)
+                || !Files.isRegularFile(languageCachePath) || !Files.isReadable(languageCachePath)) {
             return false;
         }
-        String headerString;
-        try (Stream<String> stream = Files.lines(languageCachePath, StandardCharsets.UTF_8)) {
-            Optional<String> languageHeader = stream.findFirst();
-            if (languageHeader.isEmpty()) {
+        try {
+            String headerString;
+            try (BufferedReader reader = Files.newBufferedReader(languageCachePath, StandardCharsets.UTF_8)) {
+                headerString = reader.readLine();
+            }
+            if (headerString == null) {
                 return false;
             }
-            headerString = languageHeader.get();
+            if (!headerString.isEmpty() && headerString.charAt(0) == '\uFEFF') {
+                headerString = headerString.substring(1);
+            }
+            String expectedHeader = "# CoreProtect v" + pluginVersion + " Language Cache (" + languageCode + ")";
+            if (!expectedHeader.equals(headerString)) {
+                return false;
+            }
+            return Files.getLastModifiedTime(languagePath).toMillis() < Files.getLastModifiedTime(languageCachePath).toMillis();
         }
-        if (!headerString.startsWith("# CoreProtect")) {
+        catch (IOException e) {
             return false;
         }
-        String[] split = headerString.split(" ");
-        if (split.length != 6 || split[2].length() <= 2 || split[5].length() <= 2) {
-            return false;
-        }
-        String cacheVersion = split[2].substring(1);
-        String cacheLanguage = split[5].substring(1, split[5].length() - 1);
-        if (!cacheVersion.equals(pluginVersion) || !cacheLanguage.equals(languageCode)) {
-            return false;
-        }
-        return Files.getLastModifiedTime(languagePath).toMillis() < Files.getLastModifiedTime(languageCachePath).toMillis();
     }
 
     private static void writeCache(Path cachePath, String pluginVersion, String languageCode, Map<Phrase, String> translated) throws IOException {

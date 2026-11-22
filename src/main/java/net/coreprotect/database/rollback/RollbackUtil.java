@@ -40,6 +40,7 @@ import net.coreprotect.consumer.Queue;
 import net.coreprotect.database.Lookup;
 import net.coreprotect.database.statement.BlockStatement;
 import net.coreprotect.model.BlockGroup;
+import net.coreprotect.model.item.ItemTransactionActions;
 import net.coreprotect.utility.AttributeUtils;
 import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.ItemUtils;
@@ -156,7 +157,7 @@ public class RollbackUtil extends Lookup {
     }
 
     public static ContainerReplayResult replayContainerItems(Material type, Object container, int slot, ItemStack item, int action) {
-        if (container == null || ItemUtils.isEmptyContainerSlot(item) || action < 0 || action > 1) {
+        if (container == null || ItemUtils.isEmptyContainerSlot(item) || action < ItemTransactionActions.REMOVE || action > ItemTransactionActions.ADD) {
             return ContainerReplayResult.REJECTED;
         }
         try {
@@ -183,7 +184,7 @@ public class RollbackUtil extends Lookup {
             }
             if (container instanceof Inventory) {
                 Inventory inventory = (Inventory) container;
-                return action == 1 ? restoreInventoryItems(type, inventory, item) : removeInventoryItems(inventory, item);
+                return action == ItemTransactionActions.ADD ? restoreInventoryItems(type, inventory, item) : removeInventoryItems(inventory, item);
             }
         }
         catch (RuntimeException e) {
@@ -224,10 +225,10 @@ public class RollbackUtil extends Lookup {
         if (item.getAmount() != 1 || (!empty && (current.getAmount() != 1 || !current.isSimilar(item)))) {
             return ContainerReplayResult.REJECTED;
         }
-        if ((action == 0 && empty) || (action == 1 && !empty)) {
+        if ((action == ItemTransactionActions.REMOVE && empty) || (action == ItemTransactionActions.ADD && !empty)) {
             return ContainerReplayResult.UNCHANGED;
         }
-        ItemStack replacement = action == 1 ? copyWithAmount(item, 1) : null;
+        ItemStack replacement = action == ItemTransactionActions.ADD ? copyWithAmount(item, 1) : null;
         return update.test(replacement) ? new ContainerReplayResult(true, 1, -1) : ContainerReplayResult.REJECTED;
     }
 

@@ -447,7 +447,7 @@ public class RollbackProcessor extends Queue {
                 int rowAction = (Integer) row[8];
                 int rowAmount = (Integer) row[11];
                 Material material = MaterialUtils.getType((Integer) row[6]);
-                if (material == null || rowAmount <= 0 || rowAction < 0 || rowAction > 1 || MaterialUtils.rolledBack((Integer) row[9], false) != rollbackType) {
+                if (material == null || rowAmount <= 0 || rowAction < ItemTransactionActions.REMOVE || rowAction > ItemTransactionActions.ADD || MaterialUtils.rolledBack((Integer) row[9], false) != rollbackType) {
                     continue;
                 }
                 if (inspectedBlock == null) {
@@ -468,7 +468,7 @@ public class RollbackProcessor extends Queue {
                     previousItem = item;
                 }
                 if (target != null) {
-                    int action = rowAction == rollbackType ? 1 : 0;
+                    int action = rowAction == rollbackType ? ItemTransactionActions.ADD : ItemTransactionActions.REMOVE;
                     ContainerReplayResult result = RollbackUtil.replayContainerItems(target.type(), target.container(), item.slot(), item.stack(), action);
                     if (result.applied()) {
                         applied.add(row);
@@ -561,17 +561,17 @@ public class RollbackProcessor extends Queue {
         }
 
         Inventory ender = player.getEnderChest();
-        Inventory source = action == 1 ? ender : inventory;
-        Inventory destination = action == 1 ? inventory : ender;
+        Inventory source = action == ItemTransactionActions.ADD ? ender : inventory;
+        Inventory destination = action == ItemTransactionActions.ADD ? inventory : ender;
         ItemStack[] sourceContents = ItemUtils.getContainerState(source instanceof PlayerInventory ? source.getContents() : source.getStorageContents());
-        ContainerReplayResult removed = RollbackUtil.replayContainerItems(null, source, item.slot(), item.stack(), 0);
+        ContainerReplayResult removed = RollbackUtil.replayContainerItems(null, source, item.slot(), item.stack(), ItemTransactionActions.REMOVE);
         if (!removed.applied() || removed.modifiedAmount() == 0) {
             return null;
         }
 
         ContainerReplayResult added = null;
         try {
-            added = RollbackUtil.replayContainerItems(null, destination, item.slot(), item.stack(), 1);
+            added = RollbackUtil.replayContainerItems(null, destination, item.slot(), item.stack(), ItemTransactionActions.ADD);
             return added;
         }
         finally {

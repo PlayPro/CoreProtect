@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -32,6 +33,11 @@ public final class RelationalDatabaseLock implements AutoCloseable {
     @FunctionalInterface
     public interface ConnectionFactory {
         Connection open() throws SQLException;
+    }
+
+    @FunctionalInterface
+    public interface SchemaChangeWork<T> {
+        T execute(Connection connection) throws SQLException;
     }
 
     public static final class DatabaseLockOwnershipException extends IllegalStateException {
@@ -234,6 +240,223 @@ public final class RelationalDatabaseLock implements AutoCloseable {
         if (!isOwned()) {
             throw new DatabaseLockOwnershipException(refreshFailure);
         }
+    }
+
+    public void revalidate() {
+        boolean notifyLost = false;
+        boolean failed = false;
+        SQLException failureCause = null;
+
+        synchronized (this) {
+            long now = epochSeconds.getAsLong();
+            if (closed || !owned || isExpired(now)) {
+                notifyLost = markLostLocked();
+                failed = true;
+                failureCause = refreshFailure;
+            }
+            else {
+                try {
+                    int updated = executeRevalidateUpdateWithRetry(now);
+                    if (updated == 1) {
+                        long renewedTime = epochSeconds.getAsLong();
+                        ownedTime = now;
+                        refreshFailure = null;
+                        Process.lastLockUpdate = (int) now;
+                        if (isExpired(renewedTime)) {
+                            notifyLost = markLostLocked();
+                            failed = true;
+                        }
+                    }
+                    else {
+                        notifyLost = markLostLocked();
+                        failed = true;
+                        failureCause = refreshFailure;
+                    }
+                }
+                catch (SQLException exception) {
+                    refreshFailure = exception;
+                    failureCause = exception;
+                    failed = true;
+                    if (isExpired(epochSeconds.getAsLong())) {
+                        notifyLost = markLostLocked();
+                    }
+                }
+            }
+        }
+
+        notifyLockLost(notifyLost);
+        if (failed) {
+            throw ownershipLostException(failureCause);
+        }
+    }
+
+    public <T> T runSqliteSchemaChange(Connection schemaConnection, SchemaChangeWork<T> work) throws SQLException {
+        Objects.requireNonNull(work, "work");
+        if (schemaConnection == null) {
+            throw new IllegalArgumentException("SQLite schema connection cannot be null");
+        }
+        if (schemaConnection.isReadOnly()) {
+            throw new IllegalArgumentException("SQLite schema connection cannot be read-only");
+        }
+        if (!schemaConnection.getAutoCommit()) {
+            throw new IllegalStateException("SQLite schema changes must own their transaction");
+        }
+
+        boolean notifyLost = false;
+        try {
+            synchronized (this) {
+                long now = epochSeconds.getAsLong();
+                if (closed || !owned || isExpired(now)) {
+                    notifyLost = markLostLocked();
+                    throw ownershipLostException(refreshFailure);
+                }
+
+                long expectedTime = ownedTime;
+                int expectedStatus = ownedStatus;
+                boolean restoreAutoCommit = false;
+                Throwable primaryFailure = null;
+                try {
+                    schemaConnection.setAutoCommit(false);
+                    restoreAutoCommit = true;
+
+                    if (isExpired(epochSeconds.getAsLong())
+                            || executeOwnedUpdate(schemaConnection, expectedStatus, expectedTime, expectedStatus, expectedTime) != 1
+                            || isExpired(epochSeconds.getAsLong())) {
+                        notifyLost = markLostLocked();
+                        throw ownershipLostException(refreshFailure);
+                    }
+
+                    T result = work.execute(schemaConnection);
+
+                    long renewedTime = epochSeconds.getAsLong();
+                    if (executeOwnedUpdate(schemaConnection, expectedStatus, renewedTime, expectedStatus, expectedTime) != 1) {
+                        notifyLost = markLostLocked();
+                        throw ownershipLostException(null);
+                    }
+
+                    schemaConnection.commit();
+                    ownedTime = renewedTime;
+                    refreshFailure = null;
+                    Process.lastLockUpdate = (int) renewedTime;
+                    return result;
+                }
+                catch (Throwable failure) {
+                    primaryFailure = failure;
+                    try {
+                        schemaConnection.rollback();
+                    }
+                    catch (Throwable rollbackFailure) {
+                        failure.addSuppressed(rollbackFailure);
+                    }
+                    if (failure instanceof SQLException) {
+                        throw (SQLException) failure;
+                    }
+                    if (failure instanceof RuntimeException) {
+                        throw (RuntimeException) failure;
+                    }
+                    if (failure instanceof Error) {
+                        throw (Error) failure;
+                    }
+                    throw new SQLException("SQLite schema change failed", failure);
+                }
+                finally {
+                    if (restoreAutoCommit) {
+                        try {
+                            schemaConnection.setAutoCommit(true);
+                        }
+                        catch (Throwable restoreFailure) {
+                            if (primaryFailure != null) {
+                                primaryFailure.addSuppressed(restoreFailure);
+                            }
+                            else if (restoreFailure instanceof SQLException) {
+                                throw (SQLException) restoreFailure;
+                            }
+                            else if (restoreFailure instanceof RuntimeException) {
+                                throw (RuntimeException) restoreFailure;
+                            }
+                            else if (restoreFailure instanceof Error) {
+                                throw (Error) restoreFailure;
+                            }
+                            else {
+                                throw new SQLException("Unable to restore auto-commit after SQLite schema change", restoreFailure);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        finally {
+            notifyLockLost(notifyLost);
+        }
+    }
+
+    private int executeRevalidateUpdateWithRetry(long now) throws SQLException {
+        if (connection == null) {
+            openLeaseConnection();
+        }
+        try {
+            return executeOwnedUpdate(connection, ownedStatus, now, ownedStatus, ownedTime);
+        }
+        catch (SQLException exception) {
+            if (!isConnectionError(exception)) {
+                throw exception;
+            }
+            Connection broken = connection;
+            connection = null;
+            closeQuietly(broken, exception);
+            if (factory == null) {
+                throw exception;
+            }
+            try {
+                openLeaseConnection();
+                return executeOwnedUpdate(connection, ownedStatus, now, ownedStatus, ownedTime);
+            }
+            catch (SQLException retryException) {
+                retryException.addSuppressed(exception);
+                if (isConnectionError(retryException)) {
+                    Connection retryBroken = connection;
+                    connection = null;
+                    closeQuietly(retryBroken, retryException);
+                }
+                throw retryException;
+            }
+        }
+    }
+
+    private void openLeaseConnection() throws SQLException {
+        if (factory == null) {
+            throw new SQLException("Unable to reopen the CoreProtect database lock connection");
+        }
+        connection = factory.open();
+        if (connection == null) {
+            throw new SQLException("Unable to reopen the CoreProtect database lock connection");
+        }
+    }
+
+    private boolean isExpired(long now) {
+        return (now - ownedTime) > EXPIRY_SECONDS;
+    }
+
+    private boolean markLostLocked() {
+        owned = false;
+        heartbeat.shutdown();
+        if (!lockLostNotified) {
+            lockLostNotified = true;
+            return true;
+        }
+        return false;
+    }
+
+    private void notifyLockLost(boolean notifyLost) {
+        if (notifyLost && onLockLost != null) {
+            onLockLost.run();
+        }
+    }
+
+    private static DatabaseLockOwnershipException ownershipLostException(SQLException cause) {
+        return cause != null
+                ? new DatabaseLockOwnershipException(cause)
+                : new DatabaseLockOwnershipException("The CoreProtect database lock lease is no longer owned");
     }
 
     void heartbeat() {

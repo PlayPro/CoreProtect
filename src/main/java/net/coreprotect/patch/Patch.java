@@ -249,18 +249,38 @@ public class Patch {
                 Class<?> patchClass = Class.forName("net.coreprotect.patch.script.__" + patchData.replace('.', '_'));
                 Method patchMethod = getPatchMethod(patchClass);
                 patchMethod.setAccessible(true);
-                success = (Boolean) patchMethod.invoke(null, statement);
+                Database.revalidateRelationalDatabaseLock();
+                if (Database.hasActiveRelationalLock()) {
+                    Database.runSchemaChange(statement.getConnection(), connection -> {
+                        if (!invokePatchMethod(patchMethod, statement)) {
+                            throw new PatchStepFailedException();
+                        }
+                    });
+                    success = true;
+                }
+                else {
+                    success = invokePatchMethod(patchMethod, statement);
+                }
+            }
+            catch (PatchStepFailedException ignored) {
+                success = false;
             }
             catch (Exception e) {
+                if (Database.isLockOwnershipFailure(e)) {
+                    throw e;
+                }
                 ErrorReporter.report(e);
             }
+            Database.revalidateRelationalDatabaseLock();
 
             if (!continuePatch()) {
                 return -1;
             }
             if (!success) {
                 if (patched) { // actually performed a patch
+                    Database.revalidateRelationalDatabaseLock();
                     Database.recordDatabaseVersion(statement, VersionUtils.formatInternalVersion(newVersion));
+                    Database.revalidateRelationalDatabaseLock();
                 }
                 return -1;
             }
@@ -271,7 +291,9 @@ public class Patch {
         if (!continuePatch()) {
             return -1;
         }
+        Database.revalidateRelationalDatabaseLock();
         Database.recordDatabaseVersion(statement, VersionUtils.formatInternalVersion(version));
+        Database.revalidateRelationalDatabaseLock();
         return patched ? 1 : 0;
     }
 
@@ -280,6 +302,7 @@ public class Patch {
             return false;
         }
         try {
+            Database.revalidateRelationalDatabaseLock();
             Integer[] currentVersion = VersionUtils.getInternalPluginVersion();
             Integer[] lastVersion;
             try (Connection connection = Database.getConnection(true, 0)) {
@@ -290,9 +313,11 @@ public class Patch {
                 lastVersion = getDatabaseVersion(connection, true);
                 firstVersion = oldestVersion;
                 if (lastVersion[0] == 0) {
+                    Database.revalidateRelationalDatabaseLock();
                     try (Statement statement = connection.createStatement()) {
                         Database.recordDatabaseVersion(statement, VersionUtils.formatInternalVersion(currentVersion));
                     }
+                    Database.revalidateRelationalDatabaseLock();
                     return true;
                 }
             }
@@ -311,6 +336,7 @@ public class Patch {
                 Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + Phrase.build(Phrase.VERSION_REQUIRED, "CoreProtect", "v" + formatDisplayVersion(lastVersion)));
                 return false;
             }
+            Database.revalidateRelationalDatabaseLock();
         }
         catch (Exception e) {
             ErrorReporter.report(e);
@@ -407,5 +433,29 @@ public class Patch {
         String methodName = ConfigHandler.databaseType.isClickHouse() ? "patchClickHouse"
                 : ConfigHandler.databaseType.isDuckDB() ? "patchDuckDB" : "patch";
         return patchClass.getDeclaredMethod(methodName, Statement.class);
+    }
+
+    private static boolean invokePatchMethod(Method patchMethod, Statement statement) throws SQLException {
+        try {
+            return Boolean.TRUE.equals(patchMethod.invoke(null, statement));
+        }
+        catch (ReflectiveOperationException exception) {
+            Throwable cause = exception.getCause();
+            if (cause instanceof SQLException) {
+                throw (SQLException) cause;
+            }
+            if (cause instanceof RuntimeException) {
+                throw (RuntimeException) cause;
+            }
+            if (cause instanceof Error) {
+                throw (Error) cause;
+            }
+            throw new IllegalStateException("Unable to execute database patch method", exception);
+        }
+    }
+
+    private static final class PatchStepFailedException extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
     }
 }

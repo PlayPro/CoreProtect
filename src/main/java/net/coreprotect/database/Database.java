@@ -762,6 +762,30 @@ public class Database extends Queue {
         return Config.getGlobal().DATABASE_LOCK && lock != null && !lock.isOwned();
     }
 
+    public static void revalidateRelationalDatabaseLock() {
+        RelationalDatabaseLock lock = activeRelationalLock;
+        if (lock != null) {
+            lock.revalidate();
+        }
+    }
+
+    public static void runSchemaChange(Connection connection, SchemaChangeAction work) throws SQLException {
+        Objects.requireNonNull(work, "work");
+        runSchemaChange(connection, target -> {
+            work.execute(target);
+            return null;
+        });
+    }
+
+    public static <T> T runSchemaChange(Connection connection, RelationalDatabaseLock.SchemaChangeWork<T> work) throws SQLException {
+        Objects.requireNonNull(work, "work");
+        RelationalDatabaseLock lock = activeRelationalLock;
+        if (lock != null && resolveDatabaseType(connection).isSQLite()) {
+            return lock.runSqliteSchemaChange(connection, work);
+        }
+        return work.execute(connection);
+    }
+
     public static void suspendRelationalLock() {
         releaseRelationalLock(false);
     }
@@ -935,12 +959,14 @@ public class Database extends Queue {
             return;
         }
         int timestamp = (int) (System.currentTimeMillis() / 1000L);
-        try (PreparedStatement insert = statement.getConnection().prepareStatement(
-                "INSERT INTO " + ConfigHandler.prefix + "version (time,version) VALUES (?,?)")) {
-            insert.setInt(1, timestamp);
-            insert.setString(2, version);
-            insert.executeUpdate();
-        }
+        runSchemaChange(statement.getConnection(), connection -> {
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO " + ConfigHandler.prefix + "version (time,version) VALUES (?,?)")) {
+                insert.setInt(1, timestamp);
+                insert.setString(2, version);
+                insert.executeUpdate();
+            }
+        });
     }
 
     public static long purgeClickHouse(long startTime, long endTime, int worldId, List<Integer> blockTypes, boolean optimize) throws SQLException {
@@ -1837,6 +1863,12 @@ public class Database extends Queue {
         if (!indexData.containsKey(scopedName)) {
             statement.executeUpdate("CREATE " + (unique ? "UNIQUE " : "") + "INDEX IF NOT EXISTS " + attachDatabase + scopedName + " ON " + indexColumns + ";");
         }
+    }
+
+    @FunctionalInterface
+    public interface SchemaChangeAction {
+
+        void execute(Connection connection) throws SQLException;
     }
 
     @FunctionalInterface

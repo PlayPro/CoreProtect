@@ -1795,6 +1795,9 @@ public class ConfigHandler {
                 throw claimException;
             }
         }
+        if (lockManagedByRelationalLease) {
+            Database.revalidateRelationalDatabaseLock();
+        }
         return true;
     }
 

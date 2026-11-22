@@ -7,10 +7,12 @@ import java.util.UUID;
 public final class ClickHouseIdentityAllocator implements ClickHouseRowIdAllocator {
 
     private final UUID datasetId;
+    private final UUID producerId;
     private final ClickHouseIdentityReservation reservation;
 
-    ClickHouseIdentityAllocator(UUID datasetId, ClickHouseIdentityReservation reservation, ClickHouseHighWaterMarks highWaterMarks) {
+    ClickHouseIdentityAllocator(UUID datasetId, UUID producerId, ClickHouseIdentityReservation reservation, ClickHouseHighWaterMarks highWaterMarks) {
         this.datasetId = Objects.requireNonNull(datasetId, "datasetId");
+        this.producerId = Objects.requireNonNull(producerId, "producerId");
         this.reservation = Objects.requireNonNull(reservation, "reservation");
         Objects.requireNonNull(highWaterMarks, "highWaterMarks");
         if (highWaterMarks.getBatchSequence() > 0) {
@@ -24,9 +26,17 @@ public final class ClickHouseIdentityAllocator implements ClickHouseRowIdAllocat
         }
     }
 
+    ClickHouseIdentityAllocator(UUID datasetId, ClickHouseIdentityReservation reservation, ClickHouseHighWaterMarks highWaterMarks) {
+        this(datasetId, ClickHouseStorageIdentity.producerIdFor(Objects.requireNonNull(datasetId, "datasetId")), reservation, highWaterMarks);
+    }
+
+    UUID getProducerId() {
+        return producerId;
+    }
+
     public ClickHouseBatchIdentity nextBatchIdentity() throws SQLException {
         long sequence = reservation.next(ClickHouseIdentityReservation.BATCH_SEQUENCE);
-        return ClickHouseBatchIdentity.create(datasetId, sequence);
+        return ClickHouseBatchIdentity.create(datasetId, producerId, sequence);
     }
 
     @Override

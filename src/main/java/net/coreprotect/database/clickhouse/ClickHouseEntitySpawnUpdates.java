@@ -43,6 +43,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
     private final ClickHouseConsumerWriteBatch owner;
     private final String eventTable;
     private final UUID datasetId;
+    private final UUID producerId;
     private final Map<Integer, ClickHouseEntityState> states = new LinkedHashMap<>();
     private final Set<Integer> loadedTrackingRowIds = new HashSet<>();
     private final Set<UUID> loadedUuids = new HashSet<>();
@@ -54,6 +55,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
         this.owner = Objects.requireNonNull(owner, "owner");
         this.eventTable = Objects.requireNonNull(eventTable, "eventTable");
         datasetId = owner.database().getDatasetId();
+        producerId = datasetId == null ? null : ClickHouseStorageIdentity.producerIdFor(datasetId);
     }
 
     void beginBatch() {
@@ -561,7 +563,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
         catch (IllegalStateException exception) {
             throw new SQLDataException("Invalid ClickHouse entity spawn row ID", exception);
         }
-        ClickHouseEventPointer pointer = new ClickHouseEventPointer(datasetId, ClickHouseFamily.ENTITY_SPAWN, resultSet.getLong("batch_sequence"), resultSet.getInt("batch_ordinal"), rowId, (int) resultSet.getLong("time"), resultSet.getInt("wid"), resultSet.getInt("key_x"), resultSet.getInt("key_z"));
+        ClickHouseEventPointer pointer = new ClickHouseEventPointer(datasetId, ClickHouseFamily.ENTITY_SPAWN, producerId, resultSet.getLong("batch_sequence"), resultSet.getInt("batch_ordinal"), rowId, (int) resultSet.getLong("time"), resultSet.getInt("wid"), resultSet.getInt("key_x"), resultSet.getInt("key_z"));
         byte[] data = DatabaseUtils.getBytes(resultSet, "data");
         return new ClickHouseEntityState(pointer, nullableLong(resultSet, "block_rowid"), nullableInteger(resultSet, "kill_rowid"), UUID.fromString(resultSet.getString("uuid")), resultSet.getInt("current_wid"), resultSet.getDouble("current_x"), resultSet.getDouble("current_y"), resultSet.getDouble("current_z"), resultSet.getFloat("yaw"), resultSet.getFloat("pitch"), data, resultSet.getInt("removed") == 1);
     }

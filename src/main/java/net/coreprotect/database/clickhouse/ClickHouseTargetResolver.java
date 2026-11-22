@@ -23,12 +23,18 @@ final class ClickHouseTargetResolver {
     private final ClickHouseJdbc jdbc;
     private final String eventTable;
     private final UUID datasetId;
+    private final UUID producerId;
 
-    ClickHouseTargetResolver(ClickHouseJdbc jdbc, String database, String prefix, UUID datasetId) {
+    ClickHouseTargetResolver(ClickHouseJdbc jdbc, String database, String prefix, UUID datasetId, UUID producerId) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
         String validatedPrefix = ClickHouseIdentifiers.requirePrefix(prefix);
         eventTable = ClickHouseIdentifiers.qualified(database, validatedPrefix, "event_data");
         this.datasetId = Objects.requireNonNull(datasetId, "datasetId");
+        this.producerId = Objects.requireNonNull(producerId, "producerId");
+    }
+
+    ClickHouseTargetResolver(ClickHouseJdbc jdbc, String database, String prefix, UUID datasetId) {
+        this(jdbc, database, prefix, datasetId, ClickHouseStorageIdentity.producerIdFor(Objects.requireNonNull(datasetId, "datasetId")));
     }
 
     Map<Long, ClickHouseEventPointer> resolve(ClickHouseFamily family, List<Long> requestedRowIds) throws SQLException {
@@ -84,7 +90,7 @@ final class ClickHouseTargetResolver {
                     long rowId = resultSet.getLong(1);
                     ClickHouseEventPointer pointer;
                     try {
-                        pointer = new ClickHouseEventPointer(datasetId, family, resultSet.getLong(2), resultSet.getInt(3), rowId, resultSet.getInt(4), resultSet.getInt(5), resultSet.getInt(6), resultSet.getInt(7));
+                        pointer = new ClickHouseEventPointer(datasetId, family, producerId, resultSet.getLong(2), resultSet.getInt(3), rowId, resultSet.getInt(4), resultSet.getInt(5), resultSet.getInt(6), resultSet.getInt(7));
                     }
                     catch (IllegalArgumentException exception) {
                         throw new SQLDataException("Invalid ClickHouse " + family.getTableName() + " event pointer for row " + rowId, exception);

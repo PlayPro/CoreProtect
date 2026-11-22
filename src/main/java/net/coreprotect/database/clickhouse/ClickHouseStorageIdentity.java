@@ -1,17 +1,25 @@
 package net.coreprotect.database.clickhouse;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Objects;
 import java.util.UUID;
 
 final class ClickHouseStorageIdentity {
 
     private final UUID datasetId;
+    private final UUID producerId;
 
-    private ClickHouseStorageIdentity(UUID datasetId) {
-        this.datasetId = datasetId;
+    private ClickHouseStorageIdentity(UUID datasetId, UUID producerId) {
+        this.datasetId = Objects.requireNonNull(datasetId, "datasetId");
+        this.producerId = Objects.requireNonNull(producerId, "producerId");
+    }
+
+    public static UUID producerIdFor(UUID datasetId) {
+        return UUID.nameUUIDFromBytes(("coreprotect-clickhouse-producer-v1:" + Objects.requireNonNull(datasetId, "datasetId")).getBytes(StandardCharsets.UTF_8));
     }
 
     static ClickHouseStorageIdentity loadOrCreate(Connection connection, String database, String prefix) throws SQLException {
@@ -37,6 +45,10 @@ final class ClickHouseStorageIdentity {
         return datasetId;
     }
 
+    UUID getProducerId() {
+        return producerId;
+    }
+
     private static ClickHouseStorageIdentity read(Connection connection, String table) throws SQLException {
         String sql = "SELECT dataset_id,schema_version FROM " + table
                 + " GROUP BY dataset_id,schema_version LIMIT 2";
@@ -52,7 +64,7 @@ final class ClickHouseStorageIdentity {
             if (schemaVersion != ClickHouseSchema.VERSION) {
                 throw new SQLException("Unsupported ClickHouse schema version " + schemaVersion + " (expected " + ClickHouseSchema.VERSION + ")");
             }
-            return new ClickHouseStorageIdentity(datasetId);
+            return new ClickHouseStorageIdentity(datasetId, producerIdFor(datasetId));
         }
     }
 

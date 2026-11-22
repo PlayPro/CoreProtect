@@ -136,19 +136,22 @@ public class Queue {
                 user[0] = StringUtils.normalizeUsername(user[0]);
             }
             data[0] = consumerId;
+            Object payload = detail == null ? object : new QueuePayload(object, detail);
             Consumer.consumerUsers.get(currentConsumer).put(consumerId, user);
-            Consumer.consumerObjects.get(currentConsumer).put(consumerId, detail == null ? object : new QueuePayload(object, detail));
+            Consumer.consumerObjects.get(currentConsumer).put(consumerId, payload);
             if (first) {
                 Consumer.consumer.get(currentConsumer).add(0, data);
             }
             else {
                 Consumer.consumer.get(currentConsumer).add(data);
             }
+            Consumer.registerConsumerRecord(currentConsumer, consumerId, data, user, payload, first);
             published = true;
         }
         finally {
             try {
                 if (!published) {
+                    Consumer.unregisterConsumerRecord(currentConsumer, data);
                     Consumer.consumer.get(currentConsumer).remove(data);
                     Consumer.consumerUsers.get(currentConsumer).remove(consumerId);
                     Consumer.consumerObjects.get(currentConsumer).remove(consumerId);
@@ -625,6 +628,7 @@ public class Queue {
         }
 
         List<Object[]> records = new ArrayList<>(updateCount);
+        List<ConsumerRecord> tokenRecords = new ArrayList<>(updateCount);
         long reservation = Consumer.reserveConsumers(updateCount);
         int rollbackPublicationCount = containerRetries.size();
         for (EntitySpawnData update : spawnRetries) {
@@ -640,17 +644,24 @@ public class Queue {
             int updateIndex = 0;
             for (EntityContainerRollbackUpdate update : containerRetries) {
                 int consumerId = firstConsumerId + updateIndex++;
-                records.add(new Object[] { consumerId, Process.ENTITY_CONTAINER_TRANSITION_UPDATE, null, 0, null, 0, 0, null });
-                Consumer.consumerUsers.get(currentConsumer).put(consumerId, new String[] { StringUtils.normalizeUsername(update.getUser()), null });
+                Object[] row = new Object[] { consumerId, Process.ENTITY_CONTAINER_TRANSITION_UPDATE, null, 0, null, 0, 0, null };
+                String[] userRow = new String[] { StringUtils.normalizeUsername(update.getUser()), null };
+                records.add(row);
+                Consumer.consumerUsers.get(currentConsumer).put(consumerId, userRow);
                 Consumer.consumerObjects.get(currentConsumer).put(consumerId, update);
+                tokenRecords.add(new ConsumerRecord(consumerId, row, userRow, update));
             }
             for (EntitySpawnData update : spawnRetries) {
                 int consumerId = firstConsumerId + updateIndex++;
-                records.add(new Object[] { consumerId, Process.ENTITY_SPAWN_UPDATE, null, 0, null, 0, 0, null });
-                Consumer.consumerUsers.get(currentConsumer).put(consumerId, new String[] { null, null });
+                Object[] row = new Object[] { consumerId, Process.ENTITY_SPAWN_UPDATE, null, 0, null, 0, 0, null };
+                String[] userRow = new String[] { null, null };
+                records.add(row);
+                Consumer.consumerUsers.get(currentConsumer).put(consumerId, userRow);
                 Consumer.consumerObjects.get(currentConsumer).put(consumerId, update);
+                tokenRecords.add(new ConsumerRecord(consumerId, row, userRow, update));
             }
             Consumer.consumer.get(currentConsumer).addAll(0, records);
+            Consumer.registerConsumerRecordsFirst(currentConsumer, tokenRecords);
             published = true;
         }
         finally {
@@ -658,6 +669,9 @@ public class Queue {
                 if (!published) {
                     int currentConsumer = (int) (reservation >>> 32);
                     int firstConsumerId = (int) reservation;
+                    for (Object[] record : records) {
+                        Consumer.unregisterConsumerRecord(currentConsumer, record);
+                    }
                     Consumer.consumer.get(currentConsumer).removeAll(records);
                     for (int index = 0; index < updateCount; index++) {
                         int consumerId = firstConsumerId + index;
@@ -683,6 +697,7 @@ public class Queue {
         int currentConsumer = (int) (reservation >>> 32);
         int firstConsumerId = (int) reservation;
         List<Object[]> records = new ArrayList<>(recordCount);
+        List<ConsumerRecord> tokenRecords = new ArrayList<>(recordCount);
         boolean registered = false;
         boolean published = false;
         try {
@@ -696,17 +711,24 @@ public class Queue {
                 int fromIndex = recordIndex * MAX_ROLLBACK_ROWS_PER_RECORD;
                 int toIndex = Math.min(fromIndex + MAX_ROLLBACK_ROWS_PER_RECORD, rows.size());
                 int consumerId = firstConsumerId + recordIndex;
-                records.add(new Object[] { consumerId, table, null, inventoryRollback ? 1 : 0, null, 0, action, null });
-                Consumer.consumerUsers.get(currentConsumer).put(consumerId, new String[] { normalizedUser, null });
+                Object[] record = new Object[] { consumerId, table, null, inventoryRollback ? 1 : 0, null, 0, action, null };
+                String[] userRow = new String[] { normalizedUser, null };
+                records.add(record);
+                Consumer.consumerUsers.get(currentConsumer).put(consumerId, userRow);
                 QueuePayload payload = new QueuePayload(location, new ArrayList<>(rows.subList(fromIndex, toIndex)));
                 Consumer.consumerObjects.get(currentConsumer).put(consumerId, payload);
+                tokenRecords.add(new ConsumerRecord(consumerId, record, userRow, payload));
             }
             Consumer.consumer.get(currentConsumer).addAll(records);
+            Consumer.registerConsumerRecords(currentConsumer, tokenRecords);
             published = true;
         }
         finally {
             try {
                 if (!published) {
+                    for (Object[] record : records) {
+                        Consumer.unregisterConsumerRecord(currentConsumer, record);
+                    }
                     Consumer.consumer.get(currentConsumer).removeAll(records);
                     for (int recordIndex = 0; recordIndex < recordCount; recordIndex++) {
                         int consumerId = firstConsumerId + recordIndex;

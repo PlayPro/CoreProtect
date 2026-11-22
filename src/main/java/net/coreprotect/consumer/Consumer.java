@@ -1,10 +1,18 @@
 package net.coreprotect.consumer;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLTransientException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -17,9 +25,11 @@ import org.bukkit.Bukkit;
 import net.coreprotect.CoreProtect;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.process.Process;
+import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.model.rollback.RollbackUpdateTargets;
 import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
@@ -57,6 +67,15 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     public static volatile boolean interrupt = false;
     protected static volatile boolean pausedSuccess = false;
     private static volatile boolean persistenceHalted = false;
+
+    private static final int ROLLBACK_UPDATE_BATCH_SIZE = 1000;
+    private static final Object rollbackQueueAdmissionLock = new Object();
+    private static final ConcurrentHashMap<Integer, InMemoryBatchQueue<ConsumerRecord>> consumerQueues = new ConcurrentHashMap<>(4, 0.75f, 2);
+    private static final ConcurrentHashMap<IdentityKey, ConsumerRecord> consumerRecordTokens = new ConcurrentHashMap<>();
+    private static final Set<RollbackUpdateEntry> registeredTypedRollbackEntries = Collections.newSetFromMap(new IdentityHashMap<RollbackUpdateEntry, Boolean>());
+    private static volatile boolean consumerStopped = false;
+    private static volatile InMemoryRollbackUpdateQueue rollbackUpdateQueue = new InMemoryRollbackUpdateQueue();
+    private static volatile ConsumerBatch<RollbackUpdateEntry> rollbackUpdateBatch = createRollbackUpdateBatch(rollbackUpdateQueue);
 
     public static ConcurrentHashMap<Integer, ArrayList<Object[]>> consumer = new ConcurrentHashMap<>(4, 0.75f, 2);
     // public static ConcurrentHashMap<Integer, Integer[]> consumer_id = new ConcurrentHashMap<>();
@@ -108,6 +127,254 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         }
     }
 
+    public static InMemoryBatchQueue<ConsumerRecord> consumerQueue(int id) {
+        if (id != 0 && id != 1) {
+            return null;
+        }
+        return consumerQueues.get(id);
+    }
+
+    public static ConsumerRecord registerConsumerRecord(int processId, int id, Object[] data, String[] user, Object object, boolean first) {
+        Objects.requireNonNull(data, "data");
+        synchronized (Queue.class) {
+            ConsumerRecord record = new ConsumerRecord(id, data, user, object);
+            consumerRecordTokens.put(new IdentityKey(data), record);
+            InMemoryBatchQueue<ConsumerRecord> queue = consumerQueues.computeIfAbsent(processId, ignored -> new InMemoryBatchQueue<ConsumerRecord>());
+            if (first) {
+                queue.prepend(Collections.singletonList(record));
+            }
+            else {
+                queue.enqueue(record);
+            }
+            return record;
+        }
+    }
+
+    public static void registerConsumerRecordsFirst(int processId, List<ConsumerRecord> records) {
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        synchronized (Queue.class) {
+            for (ConsumerRecord record : records) {
+                if (record != null && record.data() != null) {
+                    consumerRecordTokens.put(new IdentityKey(record.data()), record);
+                }
+            }
+            consumerQueues.computeIfAbsent(processId, ignored -> new InMemoryBatchQueue<ConsumerRecord>()).prepend(records);
+        }
+    }
+
+    public static void registerConsumerRecords(int processId, List<ConsumerRecord> records) {
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        synchronized (Queue.class) {
+            InMemoryBatchQueue<ConsumerRecord> queue = consumerQueues.computeIfAbsent(processId, ignored -> new InMemoryBatchQueue<ConsumerRecord>());
+            for (ConsumerRecord record : records) {
+                if (record != null) {
+                    if (record.data() != null) {
+                        consumerRecordTokens.put(new IdentityKey(record.data()), record);
+                    }
+                    queue.enqueue(record);
+                }
+            }
+        }
+    }
+
+    public static void unregisterConsumerRecord(int processId, Object[] data) {
+        if (data == null) {
+            return;
+        }
+        synchronized (Queue.class) {
+            consumerRecordTokens.remove(new IdentityKey(data));
+            removeConsumerRecordFromQueue(processId, data);
+        }
+    }
+
+    public static ConsumerRecord getConsumerRecord(Object[] data) {
+        if (data == null) {
+            return null;
+        }
+        return consumerRecordTokens.get(new IdentityKey(data));
+    }
+
+    public static UUID getStorageToken(Object[] data) {
+        ConsumerRecord record = getConsumerRecord(data);
+        return record != null ? record.storageToken() : null;
+    }
+
+    public static UUID releaseStorageToken(Object[] data) {
+        if (data == null) {
+            return null;
+        }
+        ConsumerRecord removed = consumerRecordTokens.remove(new IdentityKey(data));
+        return removed != null ? removed.storageToken() : null;
+    }
+
+    public static void pruneReleasedConsumerQueue(int processId) {
+        synchronized (Queue.class) {
+            InMemoryBatchQueue<ConsumerRecord> queue = consumerQueues.get(processId);
+            if (queue == null || queue.size() <= 0) {
+                return;
+            }
+            ArrayList<Object[]> legacyData = consumer.get(processId);
+            if (legacyData != null && legacyData.isEmpty()) {
+                List<ConsumerRecord> drained = new ArrayList<>();
+                queue.drainUpTo(drained, Integer.MAX_VALUE);
+                for (ConsumerRecord record : drained) {
+                    if (record.data() != null) {
+                        consumerRecordTokens.remove(new IdentityKey(record.data()), record);
+                    }
+                }
+                return;
+            }
+            List<ConsumerRecord> retained = new ArrayList<>();
+            List<ConsumerRecord> drained = new ArrayList<>();
+            queue.drainUpTo(drained, Integer.MAX_VALUE);
+            for (ConsumerRecord record : drained) {
+                if (record.data() != null && consumerRecordTokens.containsKey(new IdentityKey(record.data()))) {
+                    retained.add(record);
+                }
+            }
+            if (!retained.isEmpty()) {
+                queue.prepend(retained);
+            }
+        }
+    }
+
+    public static void removeConsumerRecordFromQueue(int processId, Object[] data) {
+        if (data == null) {
+            return;
+        }
+        synchronized (Queue.class) {
+            consumerRecordTokens.remove(new IdentityKey(data));
+            InMemoryBatchQueue<ConsumerRecord> queue = consumerQueues.get(processId);
+            if (queue == null || queue.size() <= 0) {
+                return;
+            }
+            List<ConsumerRecord> drained = new ArrayList<>();
+            queue.drainUpTo(drained, Integer.MAX_VALUE);
+            List<ConsumerRecord> retained = new ArrayList<>(drained.size());
+            for (ConsumerRecord record : drained) {
+                if (record.data() != data && (record.data() == null || consumerRecordTokens.containsKey(new IdentityKey(record.data())))) {
+                    retained.add(record);
+                }
+            }
+            if (!retained.isEmpty()) {
+                queue.prepend(retained);
+            }
+        }
+    }
+
+    public static int getPendingRollbackUpdateCount() {
+        return rollbackUpdateQueue.size();
+    }
+
+    static InMemoryRollbackUpdateQueue rollbackUpdateQueue() {
+        return rollbackUpdateQueue;
+    }
+
+    public static CompletableFuture<Void> queueRollbackUpdate(int table, List<Long> rowIds, int rolledBack) {
+        return queueRollbackUpdate(table, rolledBack, rowIds, rolledBack);
+    }
+
+    public static CompletableFuture<Void> queueRollbackUpdate(int table, int action, List<Long> rowIds, int rolledBack) {
+        if (rowIds == null || rowIds.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return queueRollbackUpdate(new RollbackUpdateEntry(table, action, rowIds, rolledBack));
+    }
+
+    public static CompletableFuture<Void> queueRollbackUpdate(RollbackUpdateEntry entry) {
+        Objects.requireNonNull(entry, "entry");
+        if (entry.rowIds().isEmpty()) {
+            entry.complete();
+            return entry.completionFuture();
+        }
+        boolean rejectedUnavailable = false;
+        synchronized (rollbackQueueAdmissionLock) {
+            if (isPersistenceHalted() || isShutdownDrainStopped() || consumerStopped) {
+                entry.markTerminal();
+                rejectedUnavailable = true;
+            }
+            else if (!entry.isTerminal() && !rollbackUpdateQueue.isOutstanding(entry)) {
+                if (registeredTypedRollbackEntries.add(entry)) {
+                    registerRollbackPublications(1);
+                    try {
+                        if (!rollbackUpdateQueue.enqueueIfAbsent(entry)) {
+                            releaseTypedRollbackEntryLocked(entry);
+                        }
+                    }
+                    catch (RuntimeException | Error failure) {
+                        releaseTypedRollbackEntryLocked(entry);
+                        throw failure;
+                    }
+                }
+            }
+        }
+        if (rejectedUnavailable) {
+            entry.completeExceptionally(new RollbackUpdateQueue.PersistencePendingException(
+                    new IllegalStateException("CoreProtect persistence is unavailable")));
+        }
+        return entry.completionFuture();
+    }
+
+    public static void failPendingPublications(Throwable reason) {
+        List<RollbackUpdateEntry> toFail;
+        synchronized (rollbackQueueAdmissionLock) {
+            toFail = drainPendingPublicationsLocked();
+        }
+        if (!toFail.isEmpty()) {
+            Throwable failure = InMemoryRollbackUpdateQueue.failureOrDefault(reason);
+            for (RollbackUpdateEntry entry : toFail) {
+                entry.completeExceptionally(failure);
+            }
+        }
+    }
+
+    private static List<RollbackUpdateEntry> drainPendingPublicationsLocked() {
+        InMemoryRollbackUpdateQueue queue = rollbackUpdateQueue;
+        List<RollbackUpdateEntry> toFail = queue != null ? queue.drainPendingForFailure() : Collections.emptyList();
+        int released = registeredTypedRollbackEntries.size();
+        registeredTypedRollbackEntries.clear();
+        if (released > 0) {
+            completeRollbackPublications(released);
+        }
+        return toFail;
+    }
+
+    private static void releaseTypedRollbackEntry(RollbackUpdateEntry entry) {
+        if (entry == null) {
+            return;
+        }
+        synchronized (rollbackQueueAdmissionLock) {
+            releaseTypedRollbackEntryLocked(entry);
+        }
+    }
+
+    private static void releaseTypedRollbackEntries(List<RollbackUpdateEntry> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        synchronized (rollbackQueueAdmissionLock) {
+            int released = 0;
+            for (RollbackUpdateEntry entry : entries) {
+                if (entry != null && registeredTypedRollbackEntries.remove(entry)) {
+                    released++;
+                }
+            }
+            if (released > 0) {
+                completeRollbackPublications(released);
+            }
+        }
+    }
+
+    private static void releaseTypedRollbackEntryLocked(RollbackUpdateEntry entry) {
+        if (registeredTypedRollbackEntries.remove(entry)) {
+            completeRollbackPublications(1);
+        }
+    }
+
     public static boolean hasPendingConsumerData() {
         synchronized (Queue.class) {
             synchronized (consumer_id) {
@@ -119,7 +386,8 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                     }
                 }
             }
-            return false;
+            InMemoryRollbackUpdateQueue queue = rollbackUpdateQueue;
+            return queue != null && (queue.size() > 0 || queue.hasOutstandingUpdates());
         }
     }
 
@@ -145,14 +413,27 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         resetPreparationFailures();
         resetSqliteCheckpointTimer();
         DuckDBRecovery.reset();
-        Consumer.consumer.put(0, new ArrayList<>());
-        Consumer.consumer.put(1, new ArrayList<>());
-        Consumer.consumer_id.put(0, new Integer[] { 0, 0 });
-        Consumer.consumer_id.put(1, new Integer[] { 0, 0 });
-        Consumer.consumerUsers.put(0, new HashMap<>());
-        Consumer.consumerUsers.put(1, new HashMap<>());
-        Consumer.consumerObjects.put(0, new HashMap<>());
-        Consumer.consumerObjects.put(1, new HashMap<>());
+        synchronized (Queue.class) {
+            Consumer.consumer.put(0, new ArrayList<>());
+            Consumer.consumer.put(1, new ArrayList<>());
+            synchronized (Consumer.consumer_id) {
+                Consumer.consumer_id.put(0, new Integer[] { 0, 0 });
+                Consumer.consumer_id.put(1, new Integer[] { 0, 0 });
+            }
+            Consumer.consumerUsers.put(0, Collections.synchronizedMap(new HashMap<>()));
+            Consumer.consumerUsers.put(1, Collections.synchronizedMap(new HashMap<>()));
+            Consumer.consumerObjects.put(0, Collections.synchronizedMap(new HashMap<>()));
+            Consumer.consumerObjects.put(1, Collections.synchronizedMap(new HashMap<>()));
+            synchronized (rollbackQueueAdmissionLock) {
+                consumerStopped = false;
+                consumerQueues.put(0, new InMemoryBatchQueue<ConsumerRecord>());
+                consumerQueues.put(1, new InMemoryBatchQueue<ConsumerRecord>());
+                consumerRecordTokens.clear();
+                registeredTypedRollbackEntries.clear();
+                rollbackUpdateQueue = new InMemoryRollbackUpdateQueue();
+                rollbackUpdateBatch = createRollbackUpdateBatch(rollbackUpdateQueue);
+            }
+        }
     }
 
     public static boolean isConsumerThread() {
@@ -409,14 +690,17 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         }
     }
 
-    public static synchronized void haltPersistence() {
+    public static void haltPersistence() {
         synchronized (rollbackPurgeGate) {
             if (persistenceHalted) {
                 return;
             }
             persistenceHalted = true;
             CoreProtectRuntime.active().haltPersistence();
+            rollbackPurgeGate.notifyAll();
         }
+        failPendingPublications(new RollbackUpdateQueue.PersistencePendingException(
+                new IllegalStateException("Database persistence halted before confirming rollback persistence")));
         ConfigHandler.databaseReachable = false;
         Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + Phrase.build(Phrase.DATABASE_PERSISTENCE_HALTED));
         Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + Phrase.build(Phrase.DATABASE_QUEUE_LOSS));
@@ -634,11 +918,233 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 return;
             }
             Process.processConsumer(processId, lastRun);
+            if (!databaseReloadPaused && !isPaused && !isPersistenceHalted() && !isShutdownDrainStopped()) {
+                flushRollbackUpdatesOnce();
+            }
         }
         finally {
             if (databaseLock != null) {
                 databaseLock.unlock();
             }
+        }
+    }
+
+    public static int flushRollbackUpdatesOnce() {
+        return flushRollbackUpdatesOnce(ROLLBACK_UPDATE_BATCH_SIZE, 0L);
+    }
+
+    public static int flushRollbackUpdatesOnce(int maxBatchSize, long shutdownDeadlineMillis) {
+        if (maxBatchSize <= 0 || isPersistenceHalted() || isShutdownDrainStopped() || databaseReloadPaused || isPaused) {
+            return 0;
+        }
+        ConsumerBatch<RollbackUpdateEntry> batch = rollbackUpdateBatch;
+        if (batch == null) {
+            return 0;
+        }
+        return batch.flush(new ArrayList<RollbackUpdateEntry>(), maxBatchSize, shutdownDeadlineMillis, () -> isPersistenceHalted() || isShutdownDrainStopped());
+    }
+
+    private static ConsumerBatch<RollbackUpdateEntry> createRollbackUpdateBatch(RollbackUpdateQueue queue) {
+        return new ConsumerBatch<>(
+                queue,
+                () -> ConfigHandler.databaseType,
+                entries -> processRollbackUpdateEntries(queue, entries),
+                (entry, failure) -> rejectRollbackUpdateEntry(queue, entry, failure),
+                Consumer::reportRollbackUpdateFailure,
+                failure -> !(failure instanceof CommitBusyExhaustedException)
+                        && ConfigHandler.databaseType != null
+                        && ConfigHandler.databaseType.isSQLite()
+                        && Process.isSqliteBusy(failure),
+                Database::isLockOwnershipFailure,
+                DuckDBRecovery::request,
+                DuckDBRecovery::isPending,
+                Consumer::isPersistenceHalted,
+                Thread::sleep);
+    }
+
+    private static void processRollbackUpdateEntries(RollbackUpdateQueue queue, List<RollbackUpdateEntry> entries) throws Exception {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        if (Database.isRelationalLockLost() || Database.isClickHouseLockLost()) {
+            haltPersistence();
+            throw new SQLException("Database lock ownership lost");
+        }
+        boolean pauseClaimed = tryClaimConsumerPause();
+        if (!pauseClaimed) {
+            throw new TransientPauseException();
+        }
+        Connection connection = null;
+        Statement statement = null;
+        ConsumerWriteBatch writeBatch = null;
+        boolean committed = false;
+        boolean handledAmbiguous = false;
+        try {
+            connection = Database.getConnection(false, 500);
+            if (connection == null) {
+                throw new SQLException("Database connection is unavailable");
+            }
+            statement = connection.createStatement();
+            Process.maybeCheckpointSqliteWal(statement, !ConfigHandler.serverRunning && !ConfigHandler.converterRunning);
+            writeBatch = Database.openConsumerWriteBatch(connection);
+            writeBatch.begin();
+            for (RollbackUpdateEntry entry : entries) {
+                if (entry == null || entry.rowIds().isEmpty()) {
+                    continue;
+                }
+                try {
+                    int target = resolveRollbackTarget(entry.table());
+                    writeBatch.updateRolledBack(target, entry.rolledBack(), entry.rowIds());
+                }
+                catch (Exception e) {
+                    throw new EventPreparationException(entry, e);
+                }
+            }
+            boolean batchCommitted = writeBatch.commit();
+            if (batchCommitted) {
+                committed = true;
+                completeRollbackUpdateEntries(queue, entries);
+                if (!hasPendingConsumerData() && !DuckDBRecovery.isPending() && !DuckDBRecovery.isHalted() && !DuckDBRecovery.hasPendingWork()) {
+                    DuckDBRecovery.markHealthy();
+                }
+                return;
+            }
+            Throwable failure = writeBatch.getCommitFailure();
+            if (Database.isLockOwnershipFailure(failure)) {
+                haltPersistence();
+            }
+            if (failure == null) {
+                failure = new SQLException("Rollback update transaction commit failed");
+            }
+            if (writeBatch.wasCommitAttempted() && !writeBatch.wasCommitDefinitelyRejected()) {
+                handledAmbiguous = true;
+                for (RollbackUpdateEntry entry : new ArrayList<>(entries)) {
+                    rejectRollbackUpdateEntry(queue, entry, failure);
+                }
+                entries.clear();
+                reportRollbackUpdateFailure(failure);
+                return;
+            }
+            if (writeBatch.wasCommitAttempted()
+                    && ConfigHandler.databaseType != null
+                    && ConfigHandler.databaseType.isSQLite()
+                    && Process.isSqliteBusy(failure)) {
+                throw new CommitBusyExhaustedException(failure);
+            }
+            if (failure instanceof Exception) {
+                throw (Exception) failure;
+            }
+            throw new SQLException("Rollback update transaction commit failed", failure);
+        }
+        catch (Exception e) {
+            if (!committed && !handledAmbiguous && writeBatch != null && transacting) {
+                writeBatch.rollback();
+            }
+            if (Database.isLockOwnershipFailure(e)) {
+                haltPersistence();
+            }
+            throw e;
+        }
+        finally {
+            if (statement != null) {
+                try {
+                    statement.close();
+                }
+                catch (Exception e) {
+                    Database.reportDatabaseFailure(e);
+                }
+            }
+            if (writeBatch != null) {
+                try {
+                    writeBatch.close();
+                }
+                catch (Exception e) {
+                    Database.reportDatabaseFailure(e);
+                }
+            }
+            if (connection != null) {
+                try {
+                    connection.close();
+                }
+                catch (Exception e) {
+                    Database.reportDatabaseFailure(e);
+                }
+            }
+            if (pauseClaimed) {
+                releaseOperationPause();
+            }
+        }
+    }
+
+    private static void completeRollbackUpdateEntries(RollbackUpdateQueue queue, List<RollbackUpdateEntry> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        if (queue instanceof InMemoryRollbackUpdateQueue) {
+            List<RollbackUpdateEntry> toComplete = ((InMemoryRollbackUpdateQueue) queue).markCompleted(entries);
+            releaseTypedRollbackEntries(entries);
+            for (RollbackUpdateEntry entry : toComplete) {
+                entry.complete();
+            }
+            return;
+        }
+        releaseTypedRollbackEntries(entries);
+        if (queue != null) {
+            queue.complete(entries);
+        }
+    }
+
+    private static void rejectRollbackUpdateEntry(RollbackUpdateQueue queue, RollbackUpdateEntry entry, Throwable failure) {
+        if (entry == null) {
+            return;
+        }
+        Throwable effectiveFailure = InMemoryRollbackUpdateQueue.failureOrDefault(failure);
+        if (queue instanceof InMemoryRollbackUpdateQueue) {
+            boolean shouldFail = ((InMemoryRollbackUpdateQueue) queue).markRejected(entry);
+            releaseTypedRollbackEntry(entry);
+            if (shouldFail) {
+                entry.completeExceptionally(effectiveFailure);
+            }
+            return;
+        }
+        releaseTypedRollbackEntry(entry);
+        if (queue != null) {
+            queue.reject(entry, effectiveFailure);
+        }
+    }
+
+    private static void reportRollbackUpdateFailure(Throwable failure) {
+        if (failure != null && !(failure instanceof TransientPauseException)) {
+            Database.reportDatabaseFailure(failure);
+        }
+    }
+
+    static int resolveRollbackTarget(int table) {
+        switch (table) {
+            case RollbackUpdateTargets.BLOCK:
+            case RollbackUpdateTargets.CONTAINER:
+            case RollbackUpdateTargets.INVENTORY_ITEM:
+            case RollbackUpdateTargets.INVENTORY_CONTAINER:
+            case RollbackUpdateTargets.BLOCK_INVENTORY:
+            case RollbackUpdateTargets.ENTITY_CONTAINER:
+            case RollbackUpdateTargets.SIGN:
+                return table;
+            case Process.ROLLBACK_UPDATE:
+                return RollbackUpdateTargets.BLOCK;
+            case Process.CONTAINER_ROLLBACK_UPDATE:
+                return RollbackUpdateTargets.CONTAINER;
+            case Process.INVENTORY_ROLLBACK_UPDATE:
+                return RollbackUpdateTargets.INVENTORY_ITEM;
+            case Process.INVENTORY_CONTAINER_ROLLBACK_UPDATE:
+                return RollbackUpdateTargets.INVENTORY_CONTAINER;
+            case Process.BLOCK_INVENTORY_ROLLBACK_UPDATE:
+                return RollbackUpdateTargets.BLOCK_INVENTORY;
+            case Process.ENTITY_CONTAINER_ROLLBACK_UPDATE:
+                return RollbackUpdateTargets.ENTITY_CONTAINER;
+            case Process.SIGN_ROLLBACK_UPDATE:
+                return RollbackUpdateTargets.SIGN;
+            default:
+                throw new IllegalArgumentException("Unsupported rollback update target: " + table);
         }
     }
 
@@ -648,79 +1154,155 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         boolean[] drained = { true, true };
         boolean[] stalled = { false, false };
 
-        while (!isShutdownDrainStopped()
-                && (ConfigHandler.serverRunning || ConfigHandler.converterRunning || !lastRun || hasPendingConsumerData())) {
-            if (!ConfigHandler.serverRunning && !ConfigHandler.converterRunning) {
-                lastRun = true;
+        synchronized (rollbackQueueAdmissionLock) {
+            if (!isPersistenceHalted() && !isShutdownDrainStopped()) {
+                consumerStopped = false;
             }
-            if (persistenceHalted) {
-                if (lastRun) {
-                    break;
+        }
+
+        try {
+            while (!isShutdownDrainStopped()
+                    && (ConfigHandler.serverRunning || ConfigHandler.converterRunning || !lastRun || hasPendingConsumerData())) {
+                if (!ConfigHandler.serverRunning && !ConfigHandler.converterRunning) {
+                    lastRun = true;
                 }
-                if (databaseReloadBlockedForShutdown) {
-                    LockSupport.parkNanos(100_000_000L);
-                }
-                else {
-                    errorDelay();
-                }
-                continue;
-            }
-            try {
-                if (DuckDBRecovery.isPending()) {
-                    DuckDBRecovery.recoverIfRequested();
-                    if (DuckDBRecovery.isPending()) {
-                        Thread.sleep(500L);
-                        continue;
+                if (persistenceHalted) {
+                    if (lastRun) {
+                        break;
                     }
-                }
-                int process_id = 0;
-                synchronized (Consumer.consumer_id) {
-                    if (currentConsumer == 0) {
-                        currentConsumer = 1;
+                    if (databaseReloadBlockedForShutdown) {
+                        LockSupport.parkNanos(100_000_000L);
                     }
                     else {
-                        process_id = 1;
-                        currentConsumer = 0;
+                        errorDelay();
                     }
+                    continue;
                 }
-                boolean hasBacklog = lastRun || !drained[0] || !drained[1] || hasPendingConsumerData();
-                long delayMillis = consumerDelay(hasBacklog, stalled[0] || stalled[1]);
-                if (delayMillis > 0L) {
-                    synchronized (consumerDelayMonitor) {
-                        if (!isShutdownDrainStopped() && !DuckDBRecovery.isPending()) {
-                            consumerDelayMonitor.wait(delayMillis);
+                try {
+                    if (DuckDBRecovery.isPending()) {
+                        DuckDBRecovery.recoverIfRequested();
+                        if (DuckDBRecovery.isPending()) {
+                            Thread.sleep(500L);
+                            continue;
+                        }
+                    }
+                    int process_id = 0;
+                    synchronized (Consumer.consumer_id) {
+                        if (currentConsumer == 0) {
+                            currentConsumer = 1;
+                        }
+                        else {
+                            process_id = 1;
+                            currentConsumer = 0;
+                        }
+                    }
+                    boolean hasBacklog = lastRun || !drained[0] || !drained[1] || hasPendingConsumerData();
+                    long delayMillis = consumerDelay(hasBacklog, stalled[0] || stalled[1]);
+                    if (delayMillis > 0L) {
+                        synchronized (consumerDelayMonitor) {
+                            if (!isShutdownDrainStopped() && !DuckDBRecovery.isPending()) {
+                                consumerDelayMonitor.wait(delayMillis);
+                            }
+                        }
+                    }
+                    if (!pauseConsumer(process_id)) {
+                        continue;
+                    }
+                    int beforeSize = getConsumerSize(process_id);
+                    int beforeRollbackSize = rollbackUpdateQueue.size();
+                    try {
+                        processConsumerBatch(process_id, lastRun);
+                    }
+                    finally {
+                        int afterSize = getConsumerSize(process_id);
+                        int afterRollbackSize = rollbackUpdateQueue.size();
+                        drained[process_id] = afterSize == 0 && afterRollbackSize == 0;
+                        boolean madeProgress = (beforeSize > 0 && afterSize < beforeSize)
+                                || (beforeRollbackSize > 0 && afterRollbackSize < beforeRollbackSize);
+                        if (madeProgress) {
+                            stalled[0] = false;
+                            stalled[1] = false;
+                        }
+                        else {
+                            stalled[process_id] = (beforeSize > 0 && afterSize >= beforeSize)
+                                    || (beforeRollbackSize > 0 && afterRollbackSize >= beforeRollbackSize);
                         }
                     }
                 }
-                if (!pauseConsumer(process_id)) {
-                    continue;
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
                 }
-                int beforeSize = getConsumerSize(process_id);
-                try {
-                    processConsumerBatch(process_id, lastRun);
-                }
-                finally {
-                    int afterSize = getConsumerSize(process_id);
-                    drained[process_id] = afterSize == 0;
-                    if (beforeSize > 0 && afterSize < beforeSize) {
-                        stalled[0] = false;
-                        stalled[1] = false;
-                    }
-                    else {
-                        stalled[process_id] = beforeSize > 0 && afterSize >= beforeSize;
+                catch (Exception e) {
+                    ErrorReporter.report(e);
+                    if (ConfigHandler.serverRunning || ConfigHandler.converterRunning) {
+                        errorDelay();
                     }
                 }
             }
-            catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-            catch (Exception e) {
-                ErrorReporter.report(e);
-                if (ConfigHandler.serverRunning || ConfigHandler.converterRunning) {
-                    errorDelay();
+        }
+        finally {
+            List<RollbackUpdateEntry> toFail = Collections.emptyList();
+            synchronized (rollbackQueueAdmissionLock) {
+                consumerStopped = true;
+                InMemoryRollbackUpdateQueue queue = rollbackUpdateQueue;
+                if ((queue != null && (queue.size() > 0 || queue.hasOutstandingUpdates()))
+                        || !registeredTypedRollbackEntries.isEmpty()) {
+                    toFail = drainPendingPublicationsLocked();
                 }
             }
+            if (!toFail.isEmpty()) {
+                Throwable failure = new RollbackUpdateQueue.PersistencePendingException(
+                        new IllegalStateException("CoreProtect stopped before confirming rollback persistence"));
+                for (RollbackUpdateEntry entry : toFail) {
+                    entry.completeExceptionally(failure);
+                }
+            }
+        }
+    }
+
+    private static final class TransientPauseException extends SQLTransientException {
+
+        private static final long serialVersionUID = 1L;
+
+        private TransientPauseException() {
+            super("Consumer paused while flushing rollback updates");
+        }
+    }
+
+    private static final class CommitBusyExhaustedException extends SQLException {
+
+        private static final long serialVersionUID = 1L;
+
+        private CommitBusyExhaustedException(Throwable cause) {
+            super("SQLite busy retry budget exhausted at commit", cause);
+        }
+    }
+
+    private static final class IdentityKey {
+
+        private final Object[] array;
+        private final int hashCode;
+
+        private IdentityKey(Object[] array) {
+            this.array = array;
+            this.hashCode = System.identityHashCode(array);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof IdentityKey)) {
+                return false;
+            }
+            return this.array == ((IdentityKey) other).array;
+        }
+
+        @Override
+        public int hashCode() {
+            return hashCode;
         }
     }
 
@@ -736,6 +1318,9 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
 
     public static void startConsumer() {
         if (!isRunning()) {
+            synchronized (rollbackQueueAdmissionLock) {
+                consumerStopped = false;
+            }
             consumerThread = new Thread(new Consumer());
             consumerThread.setUncaughtExceptionHandler(new Consumer());
             consumerThread.start();

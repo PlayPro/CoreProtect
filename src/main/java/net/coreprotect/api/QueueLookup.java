@@ -110,15 +110,18 @@ public class QueueLookup {
                     Map<Integer, String[]> users = Consumer.consumerUsers.get(buffer);
                     Map<Integer, Object> objects = Consumer.consumerObjects.get(buffer);
                     for (Object[] row : rows) {
+                        if (row == null || row.length < 2 || !(row[0] instanceof Integer) || !(row[1] instanceof Integer)) {
+                            continue;
+                        }
                         int action = (int) row[1];
                         if (action != Process.BLOCK_BREAK && action != Process.BLOCK_PLACE && action != Process.NATURAL_BLOCK_BREAK
                                 && action != Process.STRUCTURE_GROWTH && action != Process.PLAYER_INTERACTION) {
                             continue;
                         }
                         int id = (int) row[0];
-                        String[] user = users.get(id);
-                        Object object = objects.get(id);
-                        if (user != null && object != null) {
+                        String[] user = users == null ? null : users.get(id);
+                        Object object = objects == null ? null : objects.get(id);
+                        if (user != null && user.length > 0 && object != null) {
                             actions.add(new PendingAction(row, user[0], object));
                         }
                     }

@@ -14,15 +14,22 @@ import org.bukkit.Material;
 import org.bukkit.entity.EntityType;
 
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_11_0 {
+public class __2_11_0 implements PatchScript {
 
     private static final List<String> LEGACY_ART_BY_ID = List.of("kebab", "aztec", "alban", "aztec2", "bomb", "plant", "wasteland", "pool",
             "courbet", "sea", "sunset", "creebet", "wanderer", "graham", "match", "bust", "stage", "void", "skull_and_roses", "wither",
             "fighters", "pointer", "pigscene", "burning_skull", "skeleton", "donkey_kong");
 
-    protected static boolean patch(Statement statement) {
+    @Override
+    public String version() {
+        return "2.11.0";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
             LegacyPatchTransaction.run(statement, () -> {
                 populate(statement, "art_map", "art", __2_11_0::legacyArt);
@@ -35,6 +42,10 @@ public class __2_11_0 {
             ErrorReporter.report(e);
             return false;
         }
+    }
+
+    protected static boolean patch(Statement statement) {
+        return new __2_11_0().apply(statement);
     }
 
     private static void populate(Statement statement, String table, String column, Supplier<Map<Integer, String>> legacyValues) throws SQLException {

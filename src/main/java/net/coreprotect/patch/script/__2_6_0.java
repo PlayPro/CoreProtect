@@ -4,14 +4,21 @@ import java.sql.Statement;
 import java.util.List;
 
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_6_0 {
+public class __2_6_0 implements PatchScript {
 
-    protected static boolean patch(Statement statement) {
+    @Override
+    public String version() {
+        return "2.6.0";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
             String table = ConfigHandler.prefix + "version";
-            if (ConfigHandler.databaseType.isMySQL()) {
+            if (databaseType != null && databaseType.isMySQL()) {
                 List<String> primaryKey = LegacyPatchSchema.mysqlIndexColumns(statement, table, "PRIMARY");
                 String changeKey = "";
                 if (!primaryKey.equals(List.of("rowid"))) {
@@ -36,6 +43,10 @@ public class __2_6_0 {
             ErrorReporter.report(e);
             return false;
         }
+    }
+
+    protected static boolean patch(Statement statement) {
+        return new __2_6_0().apply(statement);
     }
 
 }

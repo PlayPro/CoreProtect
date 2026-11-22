@@ -10,15 +10,23 @@ import java.util.Map;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.Database;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.patch.Patch;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_16_0 {
+public class __2_16_0 implements PatchScript {
 
-    protected static boolean patch(Statement statement) {
+    @Override
+    public String version() {
+        return "2.16.0";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
             String prefix = ConfigHandler.prefix;
-            updateSkulls(statement, prefix + "skull");
+            boolean mysql = databaseType != null && databaseType.isMySQL();
+            updateSkulls(statement, prefix + "skull", mysql);
             if (!Patch.continuePatch()) {
                 return false;
             }
@@ -36,7 +44,11 @@ public class __2_16_0 {
         }
     }
 
-    private static void updateSkulls(Statement statement, String table) throws SQLException {
+    protected static boolean patch(Statement statement) {
+        return new __2_16_0().apply(statement);
+    }
+
+    private static void updateSkulls(Statement statement, String table, boolean mysql) throws SQLException {
         Map<String, String> columns = LegacyPatchSchema.columns(statement, table);
         List<String> obsolete = new ArrayList<>();
         for (String column : List.of("type", "data", "rotation")) {
@@ -44,7 +56,7 @@ public class __2_16_0 {
                 obsolete.add(column);
             }
         }
-        if (ConfigHandler.databaseType.isMySQL()) {
+        if (mysql) {
             List<String> changes = new ArrayList<>();
             if (!obsolete.isEmpty()) {
                 changes.add("MODIFY owner VARCHAR(64)");

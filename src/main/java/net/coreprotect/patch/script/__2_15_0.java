@@ -6,13 +6,21 @@ import java.sql.Statement;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_15_0 {
+public class __2_15_0 implements PatchScript {
 
-    protected static boolean patch(Statement statement) {
+    @Override
+    public String version() {
+        return "2.15.0";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
-            if (Config.getGlobal().MYSQL) {
+            boolean mysql = databaseType != null && databaseType.isMySQL();
+            if (mysql) {
                 statement.executeUpdate("ALTER TABLE " + ConfigHandler.prefix + "chat MODIFY message VARCHAR(1000)");
                 statement.executeUpdate("ALTER TABLE " + ConfigHandler.prefix + "command MODIFY message VARCHAR(1000)");
                 statement.executeUpdate("ALTER TABLE " + ConfigHandler.prefix + "user MODIFY user VARCHAR(100)");
@@ -36,7 +44,7 @@ public class __2_15_0 {
             });
 
             String block = ConfigHandler.prefix + "block";
-            if (Config.getGlobal().MYSQL && !LegacyPatchSchema.columns(statement, block).getOrDefault("rowid", "").startsWith("bigint")) {
+            if (mysql && !LegacyPatchSchema.columns(statement, block).getOrDefault("rowid", "").startsWith("bigint")) {
                 statement.executeUpdate("ALTER TABLE " + block + " MODIFY COLUMN rowid BIGINT NOT NULL AUTO_INCREMENT");
             }
             LegacyPatchSchema.ensureColumn(statement, block, "blockdata", "BLOB");
@@ -46,6 +54,14 @@ public class __2_15_0 {
             ErrorReporter.report(e);
             return false;
         }
+    }
+
+    protected static boolean patch(Statement statement) {
+        DatabaseType databaseType = ConfigHandler.databaseType;
+        if (Config.getGlobal().MYSQL && (databaseType == null || databaseType.isSQLite())) {
+            databaseType = DatabaseType.MYSQL;
+        }
+        return new __2_15_0().apply(statement, databaseType);
     }
 
 }

@@ -2,6 +2,9 @@ package net.coreprotect.config;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -890,18 +893,79 @@ public class ConfigHandler {
     }
 
     public static String mysqlJdbcUrl() {
-        return "jdbc:mysql://" + host + ":" + port + "/" + database;
+        return mysqlJdbcUrl(host, port, database);
+    }
+
+    public static String mysqlJdbcUrl(String host, int port, String database) {
+        if (host == null || host.isBlank()) {
+            throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
+        }
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("MySQL port must be between 1 and 65535");
+        }
+        if (database == null || database.isBlank() || database.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("MySQL database must be nonempty and cannot contain NUL characters");
+        }
+        try {
+            URI endpoint = new URI("mysql", null, host, port, null, null, null);
+            if (endpoint.getPort() != port || !(host.equals(endpoint.getHost()) || ("[" + host + "]").equals(endpoint.getHost()))) {
+                throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
+            }
+            String encodedDatabase = URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
+            return "jdbc:" + endpoint.toASCIIString() + "/" + encodedDatabase;
+        }
+        catch (URISyntaxException exception) {
+            throw new IllegalArgumentException("MySQL host must be a hostname or IP address", exception);
+        }
     }
 
     public static Properties mysqlConnectionProperties() {
         Config global = Config.getGlobal();
         Properties properties = new Properties();
         properties.setProperty("characterEncoding", "UTF-8");
+        properties.setProperty("connectionCollation", "utf8mb4_unicode_ci");
         properties.setProperty("connectTimeout", "10000");
         properties.setProperty("allowPublicKeyRetrieval",
                 Boolean.toString(global != null && global.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL));
         properties.setProperty("useSSL", Boolean.toString(global != null && global.ENABLE_SSL));
         return properties;
+    }
+
+    public static HikariConfig createMysqlHikariConfig() {
+        HikariConfig config = new HikariConfig();
+        try {
+            Class.forName("com.mysql.cj.jdbc.Driver");
+            config.setDriverClassName("com.mysql.cj.jdbc.Driver");
+        }
+        catch (Exception e) {
+            config.setDriverClassName("com.mysql.jdbc.Driver");
+        }
+
+        config.setPoolName("CoreProtect-MySQL");
+        config.setJdbcUrl(mysqlJdbcUrl());
+        config.setUsername(ConfigHandler.username);
+        config.setPassword(ConfigHandler.password);
+        config.setMaximumPoolSize(ConfigHandler.maximumPoolSize);
+        config.setConnectionTimeout(10000);
+        // Keep connection age below short limits used by some managed MySQL hosts.
+        config.setMaxLifetime(60000);
+        config.setKeepaliveTime(0);
+        config.setConnectionTestQuery("SELECT 1");
+        config.setDataSourceProperties(mysqlConnectionProperties());
+        /* https://github.com/brettwooldridge/HikariCP/wiki/MySQL-Configuration */
+        /*
+         * https://cdn.oreillystatic.com/en/assets/1/event/21/Connector_J%20Performance%
+         * 20Gems%20Presentation.pdf
+         */
+        config.addDataSourceProperty("cachePrepStmts", "true");
+        config.addDataSourceProperty("prepStmtCacheSize", "250");
+        config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
+        config.addDataSourceProperty("useServerPrepStmts", "true");
+        config.addDataSourceProperty("useLocalSessionState", "true");
+        config.addDataSourceProperty("rewriteBatchedStatements", "true");
+        config.addDataSourceProperty("cacheServerConfiguration", "true");
+        config.addDataSourceProperty("maintainTimeStats", "false");
+        return config;
     }
 
     private static boolean initializeDatabase(boolean startup) throws SQLException {
@@ -946,38 +1010,7 @@ public class ConfigHandler {
             }
         }
         else {
-            HikariConfig config = new HikariConfig();
-            try {
-                Class.forName("com.mysql.cj.jdbc.Driver");
-                config.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            }
-            catch (Exception e) {
-                config.setDriverClassName("com.mysql.jdbc.Driver");
-            }
-
-            config.setJdbcUrl(mysqlJdbcUrl());
-            config.setUsername(ConfigHandler.username);
-            config.setPassword(ConfigHandler.password);
-            config.setMaximumPoolSize(ConfigHandler.maximumPoolSize);
-            config.setConnectionTimeout(10000);
-            // Keep connection age below short limits used by some managed MySQL hosts.
-            config.setMaxLifetime(60000);
-            config.setKeepaliveTime(0);
-            config.setDataSourceProperties(mysqlConnectionProperties());
-            /* https://github.com/brettwooldridge/HikariCP/wiki/MySQL-Configuration */
-            /*
-             * https://cdn.oreillystatic.com/en/assets/1/event/21/Connector_J%20Performance%
-             * 20Gems%20Presentation.pdf
-             */
-            config.addDataSourceProperty("cachePrepStmts", "true");
-            config.addDataSourceProperty("prepStmtCacheSize", "250");
-            config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
-            config.addDataSourceProperty("useServerPrepStmts", "true");
-            config.addDataSourceProperty("useLocalSessionState", "true");
-            config.addDataSourceProperty("rewriteBatchedStatements", "true");
-            config.addDataSourceProperty("cacheServerConfiguration", "true");
-            config.addDataSourceProperty("maintainTimeStats", "false");
-            ConfigHandler.hikariDataSource = new HikariDataSource(config);
+            ConfigHandler.hikariDataSource = new HikariDataSource(createMysqlHikariConfig());
         }
 
         return initializeSchema(startup);

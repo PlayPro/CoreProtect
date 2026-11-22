@@ -48,6 +48,7 @@ import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.HopperTransactionUtils;
 import net.coreprotect.utility.StringUtils;
+import net.coreprotect.utility.Throwables;
 
 public class Process {
 
@@ -184,41 +185,26 @@ public class Process {
         }
     }
 
-    private static boolean isSqliteBusy(Throwable failure) {
-        Set<Throwable> visited = new HashSet<>();
-        ArrayDeque<Throwable> pending = new ArrayDeque<>();
-        if (failure != null) {
-            pending.add(failure);
+    public static boolean isSqliteBusy(Throwable failure) {
+        return Throwables.anyMatch(failure, Process::isSqliteBusyException);
+    }
+
+    public static boolean isSqliteBusyException(Throwable failure) {
+        if (!(failure instanceof SQLException)) {
+            return false;
         }
-        while (!pending.isEmpty()) {
-            Throwable current = pending.removeLast();
-            if (!visited.add(current)) {
-                continue;
-            }
-            if (current instanceof SQLException) {
-                SQLException sqlException = (SQLException) current;
-                int primaryCode = sqlException.getErrorCode() & 0xff;
-                if (primaryCode == SQLITE_ERROR_BUSY || primaryCode == SQLITE_ERROR_LOCKED) {
-                    return true;
-                }
-                String message = sqlException.getMessage();
-                if (message != null) {
-                    String lower = message.toLowerCase(Locale.ROOT);
-                    if (lower.contains("sqlite_busy") || lower.contains("sqlite_locked")
-                            || lower.contains("database is locked") || lower.contains("database is busy")) {
-                        return true;
-                    }
-                }
-                SQLException next = sqlException.getNextException();
-                if (next != null) {
-                    pending.add(next);
-                }
-            }
-            if (current.getCause() != null) {
-                pending.add(current.getCause());
-            }
+        SQLException sqlException = (SQLException) failure;
+        int primaryCode = sqlException.getErrorCode() & 0xff;
+        if (primaryCode == SQLITE_ERROR_BUSY || primaryCode == SQLITE_ERROR_LOCKED) {
+            return true;
         }
-        return false;
+        String message = sqlException.getMessage();
+        if (message == null) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("sqlite_busy") || lower.contains("sqlite_locked")
+                || lower.contains("database is locked") || lower.contains("database is busy");
     }
 
     public static int consumerDelay(boolean backlog) {

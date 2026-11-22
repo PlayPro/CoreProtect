@@ -8,27 +8,27 @@ import net.coreprotect.database.PurgePolicy;
 
 public enum ClickHouseFamily {
 
-    ART_MAP("art_map"),
-    BLOCK("block"),
-    CHAT("chat"),
-    COMMAND("command"),
-    CONTAINER("container"),
-    ENTITY_CONTAINER("entity_container"),
-    ENTITY_INTERACTION("entity_interaction"),
-    ITEM("item"),
-    DATABASE_LOCK("database_lock"),
-    ENTITY("entity"),
-    ENTITY_SPAWN("entity_spawn"),
-    ENTITY_MAP("entity_map"),
-    MATERIAL_MAP("material_map"),
-    BLOCKDATA_MAP("blockdata_map"),
-    SESSION("session"),
-    SIGN("sign"),
-    SKULL("skull"),
-    USER("user"),
-    USERNAME_LOG("username_log"),
-    VERSION("version"),
-    WORLD("world");
+    ART_MAP("art_map", false),
+    BLOCK("block", true),
+    CHAT("chat", true),
+    COMMAND("command", true),
+    CONTAINER("container", true),
+    ENTITY_CONTAINER("entity_container", true),
+    ENTITY_INTERACTION("entity_interaction", true),
+    ITEM("item", true),
+    DATABASE_LOCK("database_lock", false),
+    ENTITY("entity", false),
+    ENTITY_SPAWN("entity_spawn", false),
+    ENTITY_MAP("entity_map", false),
+    MATERIAL_MAP("material_map", false),
+    BLOCKDATA_MAP("blockdata_map", false),
+    SESSION("session", true),
+    SIGN("sign", true),
+    SKULL("skull", false),
+    USER("user", false),
+    USERNAME_LOG("username_log", true),
+    VERSION("version", false),
+    WORLD("world", false);
 
     private static final Map<String, ClickHouseFamily> BY_TABLE_NAME;
 
@@ -41,13 +41,19 @@ public enum ClickHouseFamily {
     }
 
     private final String tableName;
+    private final boolean longIds;
 
-    ClickHouseFamily(String tableName) {
+    ClickHouseFamily(String tableName, boolean longIds) {
         this.tableName = tableName;
+        this.longIds = longIds;
     }
 
     public String getTableName() {
         return tableName;
+    }
+
+    public boolean hasLongIds() {
+        return longIds;
     }
 
     boolean isPurgeable() {

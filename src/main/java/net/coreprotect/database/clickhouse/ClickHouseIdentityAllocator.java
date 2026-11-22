@@ -48,7 +48,7 @@ public final class ClickHouseIdentityAllocator implements ClickHouseRowIdAllocat
         if (rowId < 1) {
             throw new IllegalArgumentException("ClickHouse compatibility row IDs must be positive");
         }
-        if (family != ClickHouseFamily.BLOCK && rowId > Integer.MAX_VALUE) {
+        if (!family.hasLongIds() && rowId > Integer.MAX_VALUE) {
             throw new IllegalStateException("ClickHouse " + family.getTableName() + " row IDs exceed CoreProtect's signed 32-bit compatibility range");
         }
     }

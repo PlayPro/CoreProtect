@@ -48,17 +48,24 @@ public class Patch {
                 result = VersionUtils.getPluginVersion();
             }
             else {
-                StringBuilder builder = new StringBuilder();
-                for (int i = 1; i < firstVersion.length; i++) {
-                    if (i > 1) {
-                        builder.append('.');
-                    }
-                    builder.append(firstVersion[i] != null ? firstVersion[i] : 0);
-                }
-                result = builder.toString();
+                result = formatDisplayVersion(firstVersion);
             }
         }
         return result;
+    }
+
+    static String formatDisplayVersion(Integer[] version) {
+        if (version == null) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (int i = 1; i < version.length; i++) {
+            if (i > 1) {
+                builder.append('.');
+            }
+            builder.append(version[i] != null ? version[i] : 0);
+        }
+        return builder.toString();
     }
 
     public static Integer[] getDatabaseVersion(Connection connection, boolean lastVersion) throws SQLException {
@@ -283,12 +290,8 @@ public class Patch {
                 lastVersion = getDatabaseVersion(connection, true);
                 firstVersion = oldestVersion;
                 if (lastVersion[0] == 0) {
-                    Integer[] initialVersion = currentVersion.clone();
-                    if (ConfigHandler.EDITION_BRANCH.contains("-dev") && initialVersion.length > 1) {
-                        initialVersion[1] = initialVersion[1] - 1;
-                    }
                     try (Statement statement = connection.createStatement()) {
-                        Database.recordDatabaseVersion(statement, VersionUtils.formatInternalVersion(initialVersion));
+                        Database.recordDatabaseVersion(statement, VersionUtils.formatInternalVersion(currentVersion));
                     }
                     return true;
                 }
@@ -302,20 +305,11 @@ public class Patch {
                     return false;
                 }
 
-                if (ConfigHandler.EDITION_BRANCH.contains("-dev")) {
-                    Chat.sendConsoleMessage("§e[CoreProtect] " + Phrase.build(Phrase.DEVELOPMENT_BRANCH));
-                    return true;
-                }
-
                 return startPatch(lastVersion, currentVersion, startup);
             }
-            else {
-                Integer[] comparableCurrent = new Integer[] { currentVersion[0], currentVersion[1], 0 };
-                Integer[] comparableLast = new Integer[] { lastVersion[0], lastVersion[1], 0 };
-                if (VersionUtils.newVersion(comparableCurrent, comparableLast)) {
-                    Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + Phrase.build(Phrase.VERSION_REQUIRED, "CoreProtect", "v" + lastVersion[1] + "." + lastVersion[2]));
-                    return false;
-                }
+            else if (VersionUtils.newVersion(currentVersion, lastVersion)) {
+                Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + Phrase.build(Phrase.VERSION_REQUIRED, "CoreProtect", "v" + formatDisplayVersion(lastVersion)));
+                return false;
             }
         }
         catch (Exception e) {

@@ -22,6 +22,8 @@ import java.util.TreeMap;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
+import org.sqlite.Function;
+import org.sqlite.SQLiteConnection;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
@@ -474,6 +476,20 @@ public class Database extends Queue {
                 Properties properties = new Properties();
                 properties.setProperty("busy_timeout", "5000");
                 connection = DriverManager.getConnection("jdbc:sqlite:" + ConfigHandler.path + ConfigHandler.sqlite, properties);
+                if (connection != null) {
+                    try {
+                        registerSqliteFunctions(connection);
+                    }
+                    catch (SQLException | RuntimeException | Error exception) {
+                        try {
+                            connection.close();
+                        }
+                        catch (SQLException closeFailure) {
+                            exception.addSuppressed(closeFailure);
+                        }
+                        throw exception;
+                    }
+                }
             }
             if (connection != null) {
                 registerConnection(connection);
@@ -486,6 +502,35 @@ public class Database extends Queue {
         finally {
             Consumer.unlockDatabaseAccess();
         }
+    }
+
+    public static void registerSqliteFunctions(Connection connection) throws SQLException {
+        if (connection == null) {
+            return;
+        }
+        SQLiteConnection sqliteConnection = null;
+        if (connection instanceof SQLiteConnection) {
+            sqliteConnection = (SQLiteConnection) connection;
+        }
+        else if (connection.isWrapperFor(SQLiteConnection.class)) {
+            sqliteConnection = connection.unwrap(SQLiteConnection.class);
+        }
+        if (sqliteConnection == null) {
+            return;
+        }
+
+        Function.create(sqliteConnection, MessageFilterSql.SQLITE_LOWER_FUNCTION, new Function() {
+            @Override
+            protected void xFunc() throws SQLException {
+                String value = value_text(0);
+                if (value == null) {
+                    result();
+                }
+                else {
+                    result(MessageFilterSql.lower(value));
+                }
+            }
+        }, 1, Function.FLAG_DETERMINISTIC);
     }
 
     public static boolean awaitConnectionDrain(long timeoutMillis) throws InterruptedException {

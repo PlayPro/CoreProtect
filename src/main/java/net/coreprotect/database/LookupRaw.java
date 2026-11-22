@@ -1661,9 +1661,11 @@ public class LookupRaw extends Queue {
     }
 
     public static String appendMessageFilters(String baseQuery, List<String> included, List<String> excluded, String table, List<String> bindings) {
+        List<String> safeIncluded = included == null ? Collections.emptyList() : included;
+        List<String> safeExcluded = excluded == null ? Collections.emptyList() : excluded;
         boolean sign = table.equals("sign");
-        String query = sign ? appendSignMessagePrefixes(baseQuery, included, bindings) : appendMessagePrefixes(baseQuery, included, table, bindings);
-        return appendMessageExclusions(query, excluded, sign, bindings);
+        String query = sign ? appendSignMessagePrefixes(baseQuery, safeIncluded, bindings) : appendMessagePrefixes(baseQuery, safeIncluded, table, bindings);
+        return appendMessageExclusions(query, safeExcluded, sign, bindings);
     }
 
     private static String appendMessagePrefixes(String baseQuery, List<String> messageFilters, String table, List<String> bindings) {
@@ -1680,6 +1682,24 @@ public class LookupRaw extends Queue {
                 }
                 query.append(match);
                 String filter = messageFilters.get(index) == null ? "" : messageFilters.get(index);
+                bindings.add(escapeLike(filter) + "%");
+            }
+            return query.append(')').toString();
+        }
+
+        if (ConfigHandler.databaseType.isSQLite() && MessageFilterSql.anyHasUnicodeCase(messageFilters)) {
+            StringBuilder query = new StringBuilder(baseQuery).append(" AND (");
+            for (int index = 0; index < messageFilters.size(); index++) {
+                if (index > 0) {
+                    query.append(" OR ");
+                }
+                String filter = messageFilters.get(index) == null ? "" : messageFilters.get(index);
+                if (MessageFilterSql.hasUnicodeCase(filter)) {
+                    query.append(MessageFilterSql.sqliteLike("message"));
+                }
+                else {
+                    query.append("message LIKE ? ESCAPE '~'");
+                }
                 bindings.add(escapeLike(filter) + "%");
             }
             return query.append(')').toString();
@@ -1737,11 +1757,34 @@ public class LookupRaw extends Queue {
             return query.append(')').toString();
         }
 
+        if (ConfigHandler.databaseType.isSQLite() && MessageFilterSql.anyHasUnicodeCase(messageFilters)) {
+            StringBuilder query = new StringBuilder(baseQuery).append(" AND (");
+            for (int filterIndex = 0; filterIndex < messageFilters.size(); filterIndex++) {
+                if (filterIndex > 0) {
+                    query.append(" OR ");
+                }
+                String filter = messageFilters.get(filterIndex) == null ? "" : messageFilters.get(filterIndex);
+                boolean unicodeCase = MessageFilterSql.hasUnicodeCase(filter);
+                query.append("((").append(SignLookupText.frontFace("face")).append(" AND (");
+                appendSqliteSignLines(query, 1, 4, unicodeCase);
+                query.append(")) OR (face<>0 AND (");
+                appendSqliteSignLines(query, 5, 8, unicodeCase);
+                query.append(")))");
+
+                String message = escapeLike(filter) + "%";
+                for (int line = 1; line <= 8; line++) {
+                    bindings.add(message);
+                }
+            }
+            return query.append(')').toString();
+        }
+
         String alias = "signFilterRows";
         String match = " LIKE ? ESCAPE '~'";
         StringBuilder query = new StringBuilder(baseQuery).append(" AND rowid IN (");
         boolean union = false;
-        for (String filter : messageFilters) {
+        for (String rawFilter : messageFilters) {
+            String filter = rawFilter == null ? "" : rawFilter;
             String prefix = escapeLike(firstCodePoints(filter, 16)) + "%";
             String message = escapeLike(filter) + "%";
             for (int line = 1; line <= 8; line++) {
@@ -1771,33 +1814,47 @@ public class LookupRaw extends Queue {
 
         String match = (ConfigHandler.databaseType.isColumnar() ? " NOT ILIKE ?" : " NOT LIKE ?")
                 + (ConfigHandler.databaseType.isClickHouse() ? "" : " ESCAPE '~'");
+        boolean sqlite = ConfigHandler.databaseType.isSQLite();
         StringBuilder query = new StringBuilder(baseQuery);
-        for (String filter : excluded) {
+        for (String rawFilter : excluded) {
+            String filter = rawFilter == null ? "" : rawFilter;
             String pattern = escapeLike(filter) + "%";
+            boolean sqliteUnicode = sqlite && MessageFilterSql.hasUnicodeCase(filter);
             if (sign) {
                 query.append(" AND ((").append(SignLookupText.frontFace("face")).append(" AND (");
-                appendExcludedSignLines(query, 1, 4, match);
+                appendExcludedSignLines(query, 1, 4, match, sqliteUnicode);
                 query.append(")) OR (face<>0 AND (");
-                appendExcludedSignLines(query, 5, 8, match);
+                appendExcludedSignLines(query, 5, 8, match, sqliteUnicode);
                 query.append(")))");
                 for (int line = 1; line <= 8; line++) {
                     bindings.add(pattern);
                 }
             }
             else {
-                query.append(" AND (message IS NULL OR message").append(match).append(')');
+                if (sqliteUnicode) {
+                    query.append(" AND (message IS NULL OR ").append(MessageFilterSql.sqliteNotLike("message")).append(')');
+                }
+                else {
+                    query.append(" AND (message IS NULL OR message").append(match).append(')');
+                }
                 bindings.add(pattern);
             }
         }
         return query.toString();
     }
 
-    private static void appendExcludedSignLines(StringBuilder query, int firstLine, int lastLine, String match) {
+    private static void appendExcludedSignLines(StringBuilder query, int firstLine, int lastLine, String match, boolean sqliteUnicode) {
         for (int line = firstLine; line <= lastLine; line++) {
             if (line > firstLine) {
                 query.append(" AND ");
             }
-            query.append("(line_").append(line).append(" IS NULL OR line_").append(line).append(match).append(')');
+            String column = "line_" + line;
+            if (sqliteUnicode) {
+                query.append('(').append(column).append(" IS NULL OR ").append(MessageFilterSql.sqliteNotLike(column)).append(')');
+            }
+            else {
+                query.append('(').append(column).append(" IS NULL OR ").append(column).append(match).append(')');
+            }
         }
     }
 
@@ -1807,6 +1864,21 @@ public class LookupRaw extends Queue {
                 query.append(" OR ");
             }
             query.append("line_").append(line).append(match);
+        }
+    }
+
+    private static void appendSqliteSignLines(StringBuilder query, int firstLine, int lastLine, boolean unicodeCase) {
+        for (int line = firstLine; line <= lastLine; line++) {
+            if (line > firstLine) {
+                query.append(" OR ");
+            }
+            String column = "line_" + line;
+            if (unicodeCase) {
+                query.append(MessageFilterSql.sqliteLike(column));
+            }
+            else {
+                query.append(column).append(" LIKE ? ESCAPE '~'");
+            }
         }
     }
 

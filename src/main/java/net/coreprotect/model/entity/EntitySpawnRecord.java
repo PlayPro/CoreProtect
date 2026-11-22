@@ -91,6 +91,14 @@ public final class EntitySpawnRecord {
         return z;
     }
 
+    public float getYaw() {
+        return yaw;
+    }
+
+    public float getPitch() {
+        return pitch;
+    }
+
     public boolean isRemoved() {
         return removed;
     }

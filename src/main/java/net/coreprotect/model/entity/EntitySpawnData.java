@@ -7,7 +7,7 @@ import org.bukkit.entity.EntityType;
 
 public final class EntitySpawnData {
 
-    private static final int MAX_PERSISTENCE_ATTEMPTS = 3;
+    public static final int MAX_PERSISTENCE_ATTEMPTS = 3;
 
     public enum Operation {
         VERIFY,
@@ -174,6 +174,10 @@ public final class EntitySpawnData {
 
     public int getRemovalTime() {
         return removalTime;
+    }
+
+    public int getPersistenceAttempts() {
+        return persistenceAttempts;
     }
 
     public EntitySpawnData retryLog() {

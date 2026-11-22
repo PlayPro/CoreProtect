@@ -695,7 +695,7 @@ public final class DuckDBSpatialIndex {
     }
 
     private static boolean hasTable(Connection connection, String table) throws SQLException {
-        String sql = "SELECT 1 FROM duckdb_tables() WHERE schema_name = current_schema() AND table_name = ? LIMIT 1";
+        String sql = "SELECT 1 FROM duckdb_tables() WHERE database_name = current_database() AND schema_name = current_schema() AND lower(table_name) = lower(?) LIMIT 1";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, table);
             try (ResultSet resultSet = statement.executeQuery()) {

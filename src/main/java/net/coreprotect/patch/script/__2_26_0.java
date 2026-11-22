@@ -10,10 +10,40 @@ import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigCleanup;
 import net.coreprotect.config.ConfigFile;
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.StringUtils;
 
-public class __2_26_0 {
+public class __2_26_0 implements PatchScript {
+
+    @Override
+    public String version() {
+        return "2.26.0";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
+        if (databaseType == null) {
+            return true;
+        }
+        if (databaseType.isClickHouse()) {
+            return patchClickHouse(statement);
+        }
+        if (databaseType.isDuckDB()) {
+            return patchDuckDB(statement);
+        }
+        try {
+            if (databaseType.isMySQL()) {
+                widenMySQLUsernameColumn(statement, ConfigHandler.prefix + "user");
+                widenMySQLUsernameColumn(statement, ConfigHandler.prefix + "username_log");
+            }
+            return cleanupConfig();
+        }
+        catch (Exception e) {
+            ErrorReporter.report(e);
+            return false;
+        }
+    }
 
     protected static boolean patchClickHouse(Statement statement) {
         return cleanupConfig();
@@ -24,17 +54,7 @@ public class __2_26_0 {
     }
 
     protected static boolean patch(Statement statement) {
-        try {
-            if (Config.getGlobal().MYSQL) {
-                widenMySQLUsernameColumn(statement, ConfigHandler.prefix + "user");
-                widenMySQLUsernameColumn(statement, ConfigHandler.prefix + "username_log");
-            }
-            return cleanupConfig();
-        }
-        catch (Exception e) {
-            ErrorReporter.report(e);
-            return false;
-        }
+        return new __2_26_0().apply(statement, Config.getGlobal().MYSQL ? DatabaseType.MYSQL : DatabaseType.SQLITE);
     }
 
     private static boolean cleanupConfig() {

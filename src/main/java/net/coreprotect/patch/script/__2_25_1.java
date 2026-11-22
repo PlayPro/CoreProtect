@@ -20,11 +20,42 @@ import net.coreprotect.database.clickhouse.ClickHouseSchema;
 import net.coreprotect.database.clickhouse.ClickHouseLookupIndex;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_25_1 {
+public class __2_25_1 implements PatchScript {
 
     private static final String COPY_READ_SETTINGS = "max_threads=1,read_overflow_mode='throw',group_by_overflow_mode='throw',"
             + "sort_overflow_mode='throw',result_overflow_mode='throw',timeout_overflow_mode='throw'";
     private static final String MIGRATION_CLAIM = "coreprotect-25.1";
+
+    @Override
+    public String version() {
+        return "2.25.1";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
+        if (databaseType == null) {
+            return true;
+        }
+        if (databaseType.isClickHouse()) {
+            return patchClickHouse(statement);
+        }
+        if (databaseType.isDuckDB()) {
+            return patchDuckDB(statement);
+        }
+        try {
+            if (databaseType.isMySQL()) {
+                widenMySQLSignText(statement);
+                MySqlColumnPatch.widenBlob(statement, ConfigHandler.prefix + "block", "meta");
+                widenMySQLArt(statement);
+            }
+            addSignRollbackColumn(statement, databaseType);
+            return true;
+        }
+        catch (Exception e) {
+            ErrorReporter.report(e);
+            return false;
+        }
+    }
 
     protected static boolean patchClickHouse(Statement statement) {
         try {
@@ -444,19 +475,7 @@ public class __2_25_1 {
     }
 
     protected static boolean patch(Statement statement) {
-        try {
-            if (Config.getGlobal().MYSQL) {
-                widenMySQLSignText(statement);
-                MySqlColumnPatch.widenBlob(statement, ConfigHandler.prefix + "block", "meta");
-                widenMySQLArt(statement);
-            }
-            addSignRollbackColumn(statement, Config.getGlobal().MYSQL ? DatabaseType.MYSQL : DatabaseType.SQLITE);
-            return true;
-        }
-        catch (Exception e) {
-            ErrorReporter.report(e);
-            return false;
-        }
+        return new __2_25_1().apply(statement, Config.getGlobal().MYSQL ? DatabaseType.MYSQL : DatabaseType.SQLITE);
     }
 
 }

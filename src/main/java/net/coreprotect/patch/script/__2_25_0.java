@@ -6,25 +6,33 @@ import java.sql.Statement;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.patch.Patch;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_25_0 {
+public class __2_25_0 implements PatchScript {
 
     private static final int MYSQL_DUPLICATE_KEY_NAME = 1061;
     private static final String SAVEPOINT_NAME = "patch_2_25_0";
 
-    protected static boolean patchClickHouse(Statement statement) {
-        return true;
+    @Override
+    public String version() {
+        return "2.25.0";
     }
 
-    protected static boolean patchDuckDB(Statement statement) {
-        return true;
-    }
-
-    protected static boolean patch(Statement statement) {
-        if (Config.getGlobal().MYSQL) {
-            if (!createEntityInteractionTable(statement)
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
+        if (databaseType == null) {
+            return true;
+        }
+        if (databaseType.isClickHouse()) {
+            return patchClickHouse(statement);
+        }
+        if (databaseType.isDuckDB()) {
+            return patchDuckDB(statement);
+        }
+        if (databaseType.isMySQL()) {
+            if (!createEntityInteractionTable(statement, true)
                     || !createMySQLPrefixIndex(statement, ConfigHandler.prefix + "chat", "message_prefix_index", "message(16)")
                     || !createMySQLPrefixIndex(statement, ConfigHandler.prefix + "command", "message_prefix_index", "message(16)")) {
                 return false;
@@ -50,7 +58,7 @@ public class __2_25_0 {
                 statement.execute("SAVEPOINT " + SAVEPOINT_NAME);
                 savepointCreated = true;
             }
-            if (!createEntityInteractionTable(statement)) {
+            if (!createEntityInteractionTable(statement, false)) {
                 rollbackSqlite(connection, statement, autoCommit, savepointCreated, null);
                 return false;
             }
@@ -87,10 +95,29 @@ public class __2_25_0 {
         }
     }
 
-    private static boolean createEntityInteractionTable(Statement statement) {
+    protected static boolean patchClickHouse(Statement statement) {
+        return true;
+    }
+
+    protected static boolean patchDuckDB(Statement statement) {
+        return true;
+    }
+
+    protected static boolean patch(Statement statement) {
+        DatabaseType databaseType = ConfigHandler.databaseType;
+        if (Config.getGlobal().MYSQL && (databaseType == null || databaseType.isSQLite())) {
+            databaseType = DatabaseType.MYSQL;
+        }
+        else if (databaseType == null) {
+            databaseType = DatabaseType.SQLITE;
+        }
+        return new __2_25_0().apply(statement, databaseType);
+    }
+
+    private static boolean createEntityInteractionTable(Statement statement, boolean mysql) {
         String table = ConfigHandler.prefix + "entity_interaction";
         try {
-            if (Config.getGlobal().MYSQL) {
+            if (mysql) {
                 String indexes = ", INDEX(wid,x,z,time), INDEX(entity_spawn_rowid,time), INDEX(user,time), INDEX(type,time), INDEX(action,time)";
                 statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + table + "(rowid int NOT NULL AUTO_INCREMENT,PRIMARY KEY(rowid), time int, user int, entity_spawn_rowid int NOT NULL, wid int, x int, y int, z int, type int, action tinyint, metadata mediumblob, rolled_back tinyint" + indexes + ") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4");
             }

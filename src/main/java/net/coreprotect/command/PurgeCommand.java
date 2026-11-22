@@ -34,6 +34,7 @@ import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.database.Database;
+import net.coreprotect.database.DuckDBSpatialIndex;
 import net.coreprotect.database.PurgeFilter;
 import net.coreprotect.database.PurgePolicy;
 import net.coreprotect.language.Phrase;
@@ -632,6 +633,8 @@ public class PurgeCommand {
                     throw new SQLException("Unable to commit DuckDB purge transaction");
                 }
                 duckTransaction = false;
+                duckCommitAttempted.set(true);
+                DuckDBSpatialIndex.invalidate(connection, ConfigHandler.prefix);
                 duckPurgeStarted = false;
                 duckCommitAttempted.set(false);
                 requirePurgeNotCancelled();
@@ -697,6 +700,7 @@ public class PurgeCommand {
                 duckRollbackSucceeded = Database.rollbackTransaction(transactionStatement, ConfigHandler.databaseType);
             }
             if (ConfigHandler.databaseType.isDuckDB() && requiresDuckDatabaseReload(duckPurgeStarted, duckCommitAttempted.get(), duckRollbackSucceeded)) {
+                DuckDBSpatialIndex.reset();
                 Consumer.requireDatabaseReload();
                 ConfigHandler.databaseReachable = false;
                 resumePersistence = false;

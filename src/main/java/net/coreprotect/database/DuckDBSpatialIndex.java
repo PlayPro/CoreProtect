@@ -16,6 +16,7 @@ import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.duckdb.DuckDBConnection;
@@ -362,11 +363,61 @@ public final class DuckDBSpatialIndex {
         return index < rowIds.length && rowIds[index] <= segment.endRowId;
     }
 
+    public static void rebuild(Connection connection, String prefix) throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        Objects.requireNonNull(prefix, "prefix");
+        DuckDBConnection duckDBConnection = requireDuckDBConnection(connection);
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DELETE FROM " + prefix + "duckdb_spatial_index");
+        }
+        reset();
+        WriterState state = new WriterState();
+        boolean autoCommit = connection.getAutoCommit();
+        try (Connection duplicatedScanConnection = autoCommit ? duckDBConnection.duplicate() : null;
+                Connection committedMetadataConnection = autoCommit ? duckDBConnection.duplicate() : null) {
+            Connection scanConnection = duplicatedScanConnection == null ? connection : duplicatedScanConnection;
+            Connection metadataConnection = committedMetadataConnection == null ? connection : committedMetadataConnection;
+            if (duplicatedScanConnection != null) {
+                duplicatedScanConnection.setAutoCommit(false);
+                try (Statement statement = duplicatedScanConnection.createStatement()) {
+                    statement.execute("SET jdbc_stream_results=false");
+                }
+            }
+            if (committedMetadataConnection != null) {
+                committedMetadataConnection.setAutoCommit(false);
+            }
+            boolean commitMetadata = committedMetadataConnection != null;
+            boolean checkpointMetadata = commitMetadata;
+            for (Source source : Source.values()) {
+                state.accumulator(source).coveredThrough = 0L;
+                long highWater = sourceHighWater(scanConnection, prefix, source);
+                if (highWater > 0L) {
+                    scanSource(scanConnection, metadataConnection, prefix, source, 0L, highWater, commitMetadata, checkpointMetadata, state, null, -1L);
+                }
+            }
+        }
+        reset();
+    }
+
     public static void reset() {
         synchronized (STATE_LOCK) {
             runtimeKey = null;
             runtimeState = null;
             invalidateCache(null);
+            runtimeGeneration++;
+        }
+    }
+
+    public static void invalidate(Connection connection, String prefix) throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        Objects.requireNonNull(prefix, "prefix");
+        String key = databaseKey(connection, prefix);
+        synchronized (STATE_LOCK) {
+            if (key.equals(runtimeKey)) {
+                runtimeKey = null;
+                runtimeState = null;
+            }
+            invalidateCache(key);
             runtimeGeneration++;
         }
     }
@@ -382,7 +433,7 @@ public final class DuckDBSpatialIndex {
     }
 
     private static void publishCommittedSegments(String key, List<PendingSegment> committedSegments) {
-        if (committedSegments.isEmpty()) {
+        if (key == null || committedSegments == null || committedSegments.isEmpty()) {
             return;
         }
         if (activeLoad != null && key.equals(activeLoad.key)) {
@@ -413,7 +464,7 @@ public final class DuckDBSpatialIndex {
                 state.accumulator(source).coveredThrough = indexedThrough;
                 long highWater = sourceHighWater(scanConnection, prefix, source);
                 if (highWater > indexedThrough) {
-                    scanSource(scanConnection, metadataConnection, prefix, source, indexedThrough, highWater, state, key, observedGeneration);
+                    scanSource(scanConnection, metadataConnection, prefix, source, indexedThrough, highWater, true, true, state, key, observedGeneration);
                 }
             }
         }
@@ -435,7 +486,7 @@ public final class DuckDBSpatialIndex {
     }
 
     private static void scanSource(Connection connection, Connection metadataConnection, String prefix, Source source,
-            long indexedThrough, long highWater, WriterState state, String key, long observedGeneration) throws SQLException {
+            long indexedThrough, long highWater, boolean commitMetadata, boolean checkpointMetadata, WriterState state, String key, long observedGeneration) throws SQLException {
         String sql = "SELECT rowid,wid,x,z" + (source.entityRows ? ",entity_spawn_rowid" : "") + " FROM " + prefix + source.table
                 + " WHERE rowid>? AND rowid<=? ORDER BY rowid";
         String nextSql = "SELECT min(rowid) FROM " + prefix + source.table + " WHERE rowid>? AND rowid<=?";
@@ -459,8 +510,8 @@ public final class DuckDBSpatialIndex {
                         int completedCount = accumulator.completed.size();
                         Integer entitySpawnRowId = source.entityRows ? resultSet.getInt("entity_spawn_rowid") : null;
                         accumulator.add(rowId, resultSet.getInt("wid"), resultSet.getInt("x"), resultSet.getInt("z"), entitySpawnRowId);
-                        if (accumulator.completed.size() != completedCount && state.completedCount() >= INDEX_CHECKPOINT_SEGMENTS) {
-                            writeCompleted(metadataConnection, prefix, state, key, observedGeneration);
+                        if (checkpointMetadata && accumulator.completed.size() != completedCount && state.completedCount() >= INDEX_CHECKPOINT_SEGMENTS) {
+                            writeCompleted(metadataConnection, prefix, state, commitMetadata, key, observedGeneration);
                         }
                     }
                 }
@@ -485,30 +536,34 @@ public final class DuckDBSpatialIndex {
             throw new SQLException("DuckDB spatial index scan ended before its high water mark for " + source.table);
         }
         accumulator.finish();
-        writeCompleted(metadataConnection, prefix, state, key, observedGeneration);
+        writeCompleted(metadataConnection, prefix, state, commitMetadata, key, observedGeneration);
     }
 
-    private static void writeCompleted(Connection connection, String prefix, WriterState state, String key, long observedGeneration) throws SQLException {
+    private static void writeCompleted(Connection connection, String prefix, WriterState state, boolean commitMetadata, String key, long observedGeneration) throws SQLException {
         try {
-            List<PendingSegment> committedSegments = new ArrayList<>();
-            if (state.writeCompleted(connection, prefix, committedSegments)) {
+            List<PendingSegment> committedSegments = commitMetadata && key != null ? new ArrayList<>() : null;
+            if (state.writeCompleted(connection, prefix, committedSegments) && commitMetadata) {
                 connection.commit();
-                synchronized (STATE_LOCK) {
-                    if (observedGeneration == runtimeGeneration) {
-                        publishCommittedSegments(key, committedSegments);
-                    }
-                    else {
-                        invalidateCache(key);
+                if (key != null) {
+                    synchronized (STATE_LOCK) {
+                        if (observedGeneration == runtimeGeneration) {
+                            publishCommittedSegments(key, committedSegments);
+                        }
+                        else {
+                            invalidateCache(key);
+                        }
                     }
                 }
             }
         }
         catch (SQLException | RuntimeException | Error exception) {
-            try {
-                connection.rollback();
-            }
-            catch (SQLException rollbackFailure) {
-                exception.addSuppressed(rollbackFailure);
+            if (commitMetadata) {
+                try {
+                    connection.rollback();
+                }
+                catch (SQLException rollbackFailure) {
+                    exception.addSuppressed(rollbackFailure);
+                }
             }
             throw exception;
         }
@@ -571,11 +626,20 @@ public final class DuckDBSpatialIndex {
     }
 
     private static DuckDBConnection requireDuckDBConnection(Connection connection) throws SQLException {
-        DuckDBConnection duckDBConnection = connection.unwrap(DuckDBConnection.class);
-        if (duckDBConnection == null) {
-            throw new SQLException("DuckDB connection required");
+        if (connection instanceof DuckDBConnection) {
+            return (DuckDBConnection) connection;
         }
-        return duckDBConnection;
+        if (connection.isWrapperFor(DuckDBConnection.class)) {
+            try {
+                DuckDBConnection duckDBConnection = connection.unwrap(DuckDBConnection.class);
+                if (duckDBConnection != null) {
+                    return duckDBConnection;
+                }
+            }
+            catch (ClassCastException ignored) {
+            }
+        }
+        throw new SQLException("DuckDB connection required");
     }
 
     private static Map<Source, IndexSnapshot> loadSnapshots(Connection connection, String prefix) throws SQLException {
@@ -1143,15 +1207,7 @@ public final class DuckDBSpatialIndex {
     }
 
     private static void invalidateExternalWrite(Connection connection, String prefix) throws SQLException {
-        String key = databaseKey(connection, prefix);
-        synchronized (STATE_LOCK) {
-            if (key.equals(runtimeKey)) {
-                runtimeKey = null;
-                runtimeState = null;
-            }
-            invalidateCache(key);
-            runtimeGeneration++;
-        }
+        invalidate(connection, prefix);
     }
 
     private static long sequenceValue(Connection connection, String prefix, String table) throws SQLException {

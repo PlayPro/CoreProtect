@@ -15,7 +15,7 @@ public final class ClickHouseLookupIndex {
 
     public static final String FAMILIES = "'block','container','entity_container','item','entity_interaction'";
     public static final String METADATA_COLUMNS = "rowid,time,user_id,wid,x,y,z,wid_present,x_present,z_present,type,data,action,rolled_back,amount,entity_spawn_rowid";
-    private static final String[] RETAINED_COLUMNS = ("batch_sequence,batch_ordinal,write_version," + METADATA_COLUMNS).split(",");
+    private static final String[] RETAINED_COLUMNS = ("batch_sequence,write_version," + METADATA_COLUMNS).split(",");
     private static final UUID ZERO_UUID = new UUID(0, 0);
     private static final String LOOKUP_GATE = "family='_batch_receipt' AND wid=0 AND x=0 AND z=-1 AND rowid=1 AND lookup_kind=3";
 
@@ -39,10 +39,10 @@ public final class ClickHouseLookupIndex {
                 + "transform(x,[1,2,3,4,5,17,18,19,20],['block','container','entity_container','item','entity_interaction','block','container','entity_container','item'],''),family)";
     }
 
-    static int commitIndexedRow(ClickHouseRowBinaryBuffer rows, ClickHouseFamily family, int partition, boolean state) throws SQLException {
+    static int commitIndexedRow(ClickHouseRowBinaryBuffer rows, ClickHouseFamily family, int partition, int nextOrdinal, boolean state) throws SQLException {
         int start = rows.commitRow(family.getTableName() + (state ? " state update" : " event"), partition);
         try {
-            return append(rows, family, partition, state) ? 2 : 1;
+            return append(rows, family, partition, nextOrdinal, state) ? 2 : 1;
         }
         catch (SQLException | RuntimeException exception) {
             rows.restore(start);
@@ -50,12 +50,13 @@ public final class ClickHouseLookupIndex {
         }
     }
 
-    static boolean append(ClickHouseRowBinaryBuffer rows, ClickHouseFamily family, int partition, boolean state) throws SQLException {
+    static boolean append(ClickHouseRowBinaryBuffer rows, ClickHouseFamily family, int partition, int ordinal, boolean state) throws SQLException {
         int code = familyCode(family.getTableName());
         if (code == 0) {
             return false;
         }
         rows.beginRow(RETAINED_COLUMNS);
+        rows.set("batch_ordinal", ordinal);
         rows.set("lookup_kind", state ? 2 : 1);
         rows.set("lookup_wid", rows.get("wid"));
         rows.set("lookup_x", rows.get("x"));

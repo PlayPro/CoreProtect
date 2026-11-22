@@ -12,6 +12,8 @@ public final class ClickHouseWriteBatch implements AutoCloseable {
     private final ClickHouseBatchIdentity identity;
     private final ClickHouseEventBatch events;
     private final ClickHouseStateBatch state;
+    private final Set<Integer> attemptedPartitions = new HashSet<>();
+    private final Set<Integer> confirmedPartitions = new HashSet<>();
     private final Set<Integer> publishedPartitions = new HashSet<>();
     private ClickHouseBatchReceipt receipt;
     private boolean closed;
@@ -50,7 +52,7 @@ public final class ClickHouseWriteBatch implements AutoCloseable {
         if (receipt != null) {
             return receipt;
         }
-        int eventCount = events.size();
+        int eventCount = events.physicalSize();
         int rollbackCount = state.getRollbackCount();
         int entityStateCount = state.getEntityStateCount();
         int logicalRowCount = Math.subtractExact(Math.addExact(events.logicalSize(), Math.addExact(rollbackCount, entityStateCount)), state.getLocalOverlapCount(eventCount));
@@ -71,6 +73,27 @@ public final class ClickHouseWriteBatch implements AutoCloseable {
             throw new IllegalStateException("ClickHouse batch has unpublished partitions");
         }
         published = true;
+    }
+
+    boolean isPartitionAttempted(int partitionId) {
+        return attemptedPartitions.contains(partitionId);
+    }
+
+    public boolean hasAttemptedPublication() {
+        return publicationAttempted || !attemptedPartitions.isEmpty();
+    }
+
+    void markPartitionAttempted(int partitionId) {
+        attemptedPartitions.add(partitionId);
+        publicationDefinitelyRejected = false;
+    }
+
+    boolean isPartitionConfirmed(int partitionId) {
+        return confirmedPartitions.contains(partitionId);
+    }
+
+    void markPartitionConfirmed(int partitionId) {
+        confirmedPartitions.add(partitionId);
     }
 
     boolean isPartitionPublished(int partitionId) {
@@ -101,14 +124,14 @@ public final class ClickHouseWriteBatch implements AutoCloseable {
     }
 
     boolean wasPublicationAttempted() {
-        return publicationAttempted;
+        return publicationAttempted || !attemptedPartitions.isEmpty();
     }
 
     void markPublicationDefinitelyRejected() {
-        publicationDefinitelyRejected = publishedPartitions.isEmpty();
+        publicationDefinitelyRejected = confirmedPartitions.isEmpty() && publishedPartitions.isEmpty();
     }
 
-    boolean wasPublicationDefinitelyRejected() {
+    public boolean wasPublicationDefinitelyRejected() {
         return publicationDefinitelyRejected;
     }
 
@@ -151,6 +174,8 @@ public final class ClickHouseWriteBatch implements AutoCloseable {
             events.close();
             state.close();
             publishedPartitions.clear();
+            attemptedPartitions.clear();
+            confirmedPartitions.clear();
         }
     }
 

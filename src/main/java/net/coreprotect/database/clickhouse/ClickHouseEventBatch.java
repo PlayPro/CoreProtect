@@ -25,6 +25,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
     private final EnumMap<ClickHouseFamily, HashSet<Long>> versionRowIds = new EnumMap<>(ClickHouseFamily.class);
     private final TreeMap<Integer, Integer> partitionRowCounts = new TreeMap<>();
     private int eventCount;
+    private int physicalCount;
     private int duplicateVersionCount;
     private int currentTime;
     private int currentWorldId;
@@ -292,6 +293,10 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         return eventCount;
     }
 
+    int physicalSize() {
+        return physicalCount;
+    }
+
     int storageRowCount() {
         return partitionRowCounts.values().stream().mapToInt(Integer::intValue).sum();
     }
@@ -306,8 +311,8 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         }
         ensureWritable();
         ClickHouseStateBatch requiredState = Objects.requireNonNull(state, "state");
-        requiredState.appendTo(rows, eventCount, partitionRowCounts);
-        appendBatchReceipts(eventCount + requiredState.getRollbackCount() + requiredState.getEntityStateCount());
+        int nextOrdinal = requiredState.appendTo(rows, physicalCount, partitionRowCounts);
+        appendBatchReceipts(nextOrdinal);
         rows.seal();
         sealed = true;
         return partitionRowCounts;
@@ -336,7 +341,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
 
     Checkpoint checkpoint() {
         ensureWritable();
-        return new Checkpoint(rows.checkpoint(), eventCount, duplicateVersionCount, versionRowIds, partitionRowCounts, lastPointer);
+        return new Checkpoint(rows.checkpoint(), eventCount, physicalCount, duplicateVersionCount, versionRowIds, partitionRowCounts, lastPointer);
     }
 
     void restore(Checkpoint checkpoint) {
@@ -344,6 +349,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         Objects.requireNonNull(checkpoint, "checkpoint");
         rows.restore(checkpoint.bufferSize);
         eventCount = checkpoint.eventCount;
+        physicalCount = checkpoint.physicalCount;
         duplicateVersionCount = checkpoint.duplicateVersionCount;
         versionRowIds.clear();
         checkpoint.versionRowIds.forEach((family, rowIds) -> versionRowIds.put(family, new HashSet<>(rowIds)));
@@ -402,7 +408,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
     private long beginRow(ClickHouseFamily family, long rowId, int time) {
         ensureWritable();
         Objects.requireNonNull(family, "family");
-        if (eventCount == Integer.MAX_VALUE) {
+        if (physicalCount > Integer.MAX_VALUE - 2) {
             throw new IllegalStateException("ClickHouse event batch exceeds the supported row count");
         }
         if (rowId < 1) {
@@ -416,7 +422,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         currentZ = 0;
         set("batch_sequence", identity.getBatchSequence());
         set("batch_id", identity.getBatchId());
-        set("batch_ordinal", eventCount);
+        set("batch_ordinal", physicalCount);
         set("family", family.getTableName());
         set("rowid", rowId);
         set("time", Integer.toUnsignedLong(time));
@@ -516,12 +522,13 @@ public final class ClickHouseEventBatch implements AutoCloseable {
 
     private void commitRow(ClickHouseFamily family, long rowId) throws SQLException {
         int partitionId = ClickHouseSchema.eventPartitionId(family, currentTime);
-        int rowCount = ClickHouseLookupIndex.commitIndexedRow(rows, family, partitionId, false);
+        int rowCount = ClickHouseLookupIndex.commitIndexedRow(rows, family, partitionId, physicalCount + 1, false);
         partitionRowCounts.merge(partitionId, rowCount, Math::addExact);
         if (isVersionedFamily(family) && !versionRowIds.computeIfAbsent(family, ignored -> new HashSet<>()).add(rowId)) {
             duplicateVersionCount++;
         }
-        lastPointer = new ClickHouseEventPointer(identity.getDatasetId(), family, identity.getBatchSequence(), eventCount, rowId, currentTime, currentWorldId, currentX, currentZ);
+        lastPointer = new ClickHouseEventPointer(identity.getDatasetId(), family, identity.getBatchSequence(), physicalCount, rowId, currentTime, currentWorldId, currentX, currentZ);
+        physicalCount += rowCount;
         eventCount++;
     }
 
@@ -613,15 +620,17 @@ public final class ClickHouseEventBatch implements AutoCloseable {
 
         private final int bufferSize;
         private final int eventCount;
+        private final int physicalCount;
         private final int duplicateVersionCount;
         private final EnumMap<ClickHouseFamily, HashSet<Long>> versionRowIds = new EnumMap<>(ClickHouseFamily.class);
         private final TreeMap<Integer, Integer> partitionRowCounts;
         private final ClickHouseEventPointer lastPointer;
 
-        private Checkpoint(int bufferSize, int eventCount, int duplicateVersionCount, EnumMap<ClickHouseFamily, HashSet<Long>> versionRowIds,
+        private Checkpoint(int bufferSize, int eventCount, int physicalCount, int duplicateVersionCount, EnumMap<ClickHouseFamily, HashSet<Long>> versionRowIds,
                 Map<Integer, Integer> partitionRowCounts, ClickHouseEventPointer lastPointer) {
             this.bufferSize = bufferSize;
             this.eventCount = eventCount;
+            this.physicalCount = physicalCount;
             this.duplicateVersionCount = duplicateVersionCount;
             versionRowIds.forEach((family, rowIds) -> this.versionRowIds.put(family, new HashSet<>(rowIds)));
             this.partitionRowCounts = new TreeMap<>(partitionRowCounts);

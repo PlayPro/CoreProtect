@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.StringJoiner;
 import java.util.UUID;
 
@@ -82,18 +83,32 @@ public final class ClickHouseLookupIndex {
     }
 
     static void recover(Connection connection, String database, String prefix, UUID owner) throws SQLException {
-        recoverOwners(connection, database, prefix, List.of(owner));
+        recoverOwners(connection, database, prefix, List.of(owner), null);
     }
 
     static void recoverStartup(Connection connection, String database, String prefix, UUID owner, UUID legacyOwner) throws SQLException {
-        recoverOwners(connection, database, prefix, List.of(owner, legacyOwner));
+        recoverStartup(connection, database, prefix, owner, legacyOwner, null);
+    }
+
+    static void recoverStartup(Connection connection, String database, String prefix, UUID owner, UUID legacyOwner,
+            ClickHouseWriterRegistration writer) throws SQLException {
+        recoverOwners(connection, database, prefix, List.of(owner, legacyOwner), writer);
     }
 
     static void recoverStale(Connection connection, String database, String prefix) throws SQLException {
-        recoverOwners(connection, database, prefix, List.of());
+        recoverOwners(connection, database, prefix, List.of(), null);
     }
 
-    private static void recoverOwners(Connection connection, String database, String prefix, List<UUID> owners) throws SQLException {
+    static void recoverStale(Connection connection, String database, String prefix, ClickHouseWriterRegistration writer) throws SQLException {
+        Objects.requireNonNull(writer, "writer");
+        if (!writer.hasExclusiveCatalogLock()) {
+            throw new SQLException("Recovering all ClickHouse lookup gates requires the exclusive catalog lock");
+        }
+        recoverOwners(connection, database, prefix, List.of(), writer);
+    }
+
+    private static void recoverOwners(Connection connection, String database, String prefix, List<UUID> owners,
+            ClickHouseWriterRegistration writer) throws SQLException {
         String tableName = prefix + "event_data";
         String table = ClickHouseIdentifiers.qualified(database, tableName);
         String filter = "";
@@ -126,6 +141,9 @@ public final class ClickHouseLookupIndex {
                     throw new SQLException("ClickHouse maintenance has unfinished mutations; allow them to finish before restarting");
                 }
             }
+        }
+        if (writer != null) {
+            writer.verifyWriteOwnership(connection);
         }
         for (UUID owner : closedGates) {
             setReady(connection, table, owner, true);

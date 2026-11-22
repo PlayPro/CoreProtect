@@ -79,7 +79,7 @@ public final class ClickHouseDatabase implements AutoCloseable {
         this.catalogLock = catalogLock;
         publisher = new ClickHouseBatchPublisher(jdbc, nativeClient, writerRegistration, database, prefix);
         highWaterPublisher = new ClickHouseHighWaterPublisher(jdbc, nativeClient, writerRegistration, database, prefix);
-        retention = new ClickHouseRetention(jdbc, database, prefix, lookupGateOwner);
+        retention = new ClickHouseRetention(jdbc, database, prefix, lookupGateOwner, writerRegistration);
         targetResolver = new ClickHouseTargetResolver(jdbc, database, prefix, datasetId);
     }
 
@@ -126,11 +126,11 @@ public final class ClickHouseDatabase implements AutoCloseable {
                 try (Connection patch = ClickHouseJdbc.openPatchConnection(config)) {
                     writerRegistration.verifyWriteOwnership(patch);
                     net.coreprotect.patch.script.__2_25_1.upgradeClickHouseSchema(patch, config.getDatabase(), validatedPrefix,
-                            sharedAccess ? null : schemaOwner);
+                            sharedAccess ? null : schemaOwner, writerRegistration);
                 }
                 ClickHouseSchema.validatePhysicalSchema(connection, config.getDatabase(), validatedPrefix);
                 storageIdentity = loadStorageIdentity(connection, config.getDatabase(), validatedPrefix);
-                ClickHouseLookupIndex.recoverStartup(connection, config.getDatabase(), validatedPrefix, lookupGateOwner, schemaOwner);
+                ClickHouseLookupIndex.recoverStartup(connection, config.getDatabase(), validatedPrefix, lookupGateOwner, schemaOwner, writerRegistration);
                 for (int index = ClickHouseSchema.PHYSICAL_TABLE_COUNT; index < statements.size(); index++) {
                     jdbc.executeDdl(connection, statements.get(index));
                 }
@@ -140,7 +140,7 @@ public final class ClickHouseDatabase implements AutoCloseable {
                 }
                 remoteMarks = ClickHouseStartupReconciler.readRemote(connection, config.getDatabase(), validatedPrefix);
             }
-            ClickHouseIdentityReservation reservation = new ClickHouseIdentityReservation(jdbc, config.getDatabase(), validatedPrefix, writerId);
+            ClickHouseIdentityReservation reservation = new ClickHouseIdentityReservation(jdbc, config.getDatabase(), validatedPrefix, writerId, writerRegistration);
             ClickHouseIdentityAllocator identityAllocator = new ClickHouseIdentityAllocator(storageIdentity.getDatasetId(), reservation, remoteMarks);
             return new ClickHouseDatabase(jdbc, nativeClient, config.getDatabase(), validatedPrefix, storageIdentity.getDatasetId(), identityAllocator, reservation,
                     writerRegistration, catalogLock, lookupGateOwner);

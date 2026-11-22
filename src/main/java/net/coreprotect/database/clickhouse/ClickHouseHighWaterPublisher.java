@@ -34,16 +34,37 @@ final class ClickHouseHighWaterPublisher {
         }
 
         try (ClickHouseRowBinaryBuffer rows = encode(identity, marks)) {
-            ClickHouseBatchPublisher.publishWithRetry("ClickHouse high-water batch", () -> {
-                writerRegistration.verifyOwned();
-                nativeClient.insert(table, ClickHouseSchema.RETENTION_HIGH_WATER_COLUMNS, rows.openStream(), identity, "high_water");
-            }, () -> {
-                Status status = readStatus(identity);
-                if (status.matches(marks)) {
-                    return ClickHouseBatchPublisher.Reconciliation.COMPLETE;
-                }
-                return status.isRetryableSubsetOf(marks) ? ClickHouseBatchPublisher.Reconciliation.RETRY : ClickHouseBatchPublisher.Reconciliation.CONFLICT;
-            }, () -> new SQLException("ClickHouse high-water batch is partial or conflicting for batch sequence " + identity.getBatchSequence()));
+            try {
+                ClickHouseBatchPublisher.publishWithRetry("ClickHouse high-water batch", () -> {
+                    try {
+                        writerRegistration.verifyWriteOwnership();
+                    }
+                    catch (ClickHouseCatalogLock.OwnershipException exception) {
+                        throw new OwnershipAbortException(exception);
+                    }
+                    nativeClient.insert(table, ClickHouseSchema.RETENTION_HIGH_WATER_COLUMNS, rows.openStream(), identity, "high_water");
+                }, () -> {
+                    Status status = readStatus(identity);
+                    if (status.matches(marks)) {
+                        return ClickHouseBatchPublisher.Reconciliation.COMPLETE;
+                    }
+                    return status.isRetryableSubsetOf(marks) ? ClickHouseBatchPublisher.Reconciliation.RETRY : ClickHouseBatchPublisher.Reconciliation.CONFLICT;
+                }, () -> new SQLException("ClickHouse high-water batch is partial or conflicting for batch sequence " + identity.getBatchSequence()));
+            }
+            catch (OwnershipAbortException exception) {
+                throw exception.cause;
+            }
+        }
+    }
+
+    private static final class OwnershipAbortException extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+        private final ClickHouseCatalogLock.OwnershipException cause;
+
+        private OwnershipAbortException(ClickHouseCatalogLock.OwnershipException cause) {
+            super(cause);
+            this.cause = cause;
         }
     }
 

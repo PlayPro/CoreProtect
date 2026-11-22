@@ -24,13 +24,24 @@ final class ClickHouseIdentityReservation {
     private static final long RESERVATION_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     private final ClickHouseJdbc jdbc;
+    private final ClickHouseWriterRegistration writerRegistration;
     private final String table;
     private final UUID writerId;
     private final Map<String, Sequence> sequences = new ConcurrentHashMap<>();
 
     ClickHouseIdentityReservation(ClickHouseJdbc jdbc, String database, String prefix, UUID writerId) {
+        this(jdbc, database, prefix, writerId, null, false);
+    }
+
+    ClickHouseIdentityReservation(ClickHouseJdbc jdbc, String database, String prefix, UUID writerId, ClickHouseWriterRegistration writerRegistration) {
+        this(jdbc, database, prefix, writerId, Objects.requireNonNull(writerRegistration, "writerRegistration"), true);
+    }
+
+    private ClickHouseIdentityReservation(ClickHouseJdbc jdbc, String database, String prefix, UUID writerId,
+            ClickHouseWriterRegistration writerRegistration, boolean unused) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
         this.writerId = Objects.requireNonNull(writerId, "writerId");
+        this.writerRegistration = writerRegistration;
         table = ClickHouseIdentifiers.qualified(database, prefix, "identity_reservation");
     }
 
@@ -187,12 +198,17 @@ final class ClickHouseIdentityReservation {
 
     private void claimCanonical(String sequence, long blockStart, UUID ownerId, long deadline) throws SQLException {
         String sql = "INSERT INTO " + table + " (sequence,block_start,writer_id) VALUES (?,?,?)";
-        try (Connection connection = jdbc.openAuxiliaryConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            setQueryTimeout(statement, deadline, sequence);
-            statement.setString(1, sequence);
-            statement.setLong(2, blockStart);
-            statement.setObject(3, ownerId);
-            statement.execute();
+        try (Connection connection = jdbc.openAuxiliaryConnection()) {
+            if (writerRegistration != null) {
+                writerRegistration.verifyWriteOwnership(connection);
+            }
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                setQueryTimeout(statement, deadline, sequence);
+                statement.setString(1, sequence);
+                statement.setLong(2, blockStart);
+                statement.setObject(3, ownerId);
+                statement.execute();
+            }
         }
     }
 

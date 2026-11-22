@@ -14,7 +14,7 @@ import java.sql.SQLException;
 import java.util.Objects;
 import java.util.UUID;
 
-final class ClickHouseWriterRegistration implements AutoCloseable {
+public final class ClickHouseWriterRegistration implements AutoCloseable {
 
     private static final String WRITER_FILE = ".clickhouse-writer";
 
@@ -131,16 +131,16 @@ final class ClickHouseWriterRegistration implements AutoCloseable {
                 ClickHouseIdentifiers.requirePrefix(prefix), exclusiveLock);
     }
 
-    boolean hasExclusiveCatalogLock() {
+    public boolean hasExclusiveCatalogLock() {
         CatalogAccess access = catalog;
         return access != null && access.exclusiveLock != null;
     }
 
-    boolean catalogOwnershipLost() {
+    public boolean catalogOwnershipLost() {
         return catalogOwnershipLost;
     }
 
-    synchronized boolean ownershipLost() {
+    public synchronized boolean ownershipLost() {
         if (catalogOwnershipLost || localOwnershipLost) {
             return true;
         }
@@ -151,7 +151,7 @@ final class ClickHouseWriterRegistration implements AutoCloseable {
         return false;
     }
 
-    void verifyWriteOwnership() throws SQLException {
+    public void verifyWriteOwnership() throws SQLException {
         ensureOwned();
         CatalogAccess access = catalog;
         if (access != null) {
@@ -162,7 +162,7 @@ final class ClickHouseWriterRegistration implements AutoCloseable {
         }
     }
 
-    void verifyWriteOwnership(Connection connection) throws SQLException {
+    public void verifyWriteOwnership(Connection connection) throws SQLException {
         Objects.requireNonNull(connection, "connection");
         ensureOwned();
         CatalogAccess access = catalog;

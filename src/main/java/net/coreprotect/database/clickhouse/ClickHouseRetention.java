@@ -23,6 +23,7 @@ final class ClickHouseRetention {
 
     private final ClickHouseJdbc jdbc;
     private final UUID owner;
+    private final ClickHouseWriterRegistration writerRegistration;
     private final String eventTable;
     private final String highWaterTable;
     private final String prefix;
@@ -31,8 +32,18 @@ final class ClickHouseRetention {
     private volatile PurgeAttempt activePurge;
 
     ClickHouseRetention(ClickHouseJdbc jdbc, String database, String prefix, UUID owner) {
+        this(jdbc, database, prefix, owner, null, false);
+    }
+
+    ClickHouseRetention(ClickHouseJdbc jdbc, String database, String prefix, UUID owner, ClickHouseWriterRegistration writerRegistration) {
+        this(jdbc, database, prefix, owner, Objects.requireNonNull(writerRegistration, "writerRegistration"), true);
+    }
+
+    private ClickHouseRetention(ClickHouseJdbc jdbc, String database, String prefix, UUID owner,
+            ClickHouseWriterRegistration writerRegistration, boolean unused) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
         this.owner = Objects.requireNonNull(owner, "owner");
+        this.writerRegistration = writerRegistration;
         databaseName = ClickHouseIdentifiers.requireIdentifier(database, "ClickHouse database");
         this.prefix = ClickHouseIdentifiers.requirePrefix(prefix);
         eventTableName = this.prefix + "event_data";
@@ -82,15 +93,22 @@ final class ClickHouseRetention {
         try (Connection connection = jdbc.openMaintenanceConnection()) {
             attempt.connection = connection;
             requirePurgeNotCancelled();
+            verifyWriteOwnership(connection);
             cleanupAbandonedTargets(connection);
             if (hasPendingMutation(connection, "")) {
                 throw new SQLException("ClickHouse purge requires earlier mutations to finish first");
             }
             if (exclusive) {
-                ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix);
+                if (writerRegistration != null) {
+                    ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix, writerRegistration);
+                }
+                else {
+                    ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix);
+                }
             }
             snapshotHighWaterMarks(connection);
             requirePurgeNotCancelled();
+            verifyWriteOwnership(connection);
             recoverLookupGate = true;
             ClickHouseLookupIndex.setReady(connection, eventTable, owner, false);
             boolean completed = false;
@@ -111,11 +129,10 @@ final class ClickHouseRetention {
                 removed += cleanupEntityData(connection, targetTable, startTime, endTime, worldId);
 
                 if (optimize) {
-                    try (Statement statement = connection.createStatement()) {
-                        statement.execute("OPTIMIZE TABLE " + eventTable + " FINAL");
-                    }
+                    execute(connection, "OPTIMIZE TABLE " + eventTable + " FINAL");
                 }
                 requirePurgeNotCancelled();
+                verifyWriteOwnership(connection);
                 ClickHouseLookupIndex.setReady(connection, eventTable, owner, true);
                 recoverLookupGate = false;
                 completed = true;
@@ -127,7 +144,7 @@ final class ClickHouseRetention {
             }
             finally {
                 try {
-                    if (completed || !hasPendingMutation(connection, targetTableName)) {
+                    if (!hasLostOwnership() && (completed || !hasPendingMutation(connection, targetTableName))) {
                         dropTargets(connection, targetTable);
                     }
                 }
@@ -135,7 +152,9 @@ final class ClickHouseRetention {
                     if (targetFailure == null) {
                         throw cleanupFailure;
                     }
-                    targetFailure.addSuppressed(cleanupFailure);
+                    if (targetFailure != cleanupFailure) {
+                        targetFailure.addSuppressed(cleanupFailure);
+                    }
                 }
             }
         }
@@ -145,18 +164,31 @@ final class ClickHouseRetention {
         }
         finally {
             activePurge = null;
-            if (recoverLookupGate) {
+            if (recoverLookupGate && !hasLostOwnership()) {
                 try (Connection connection = jdbc.openAuxiliaryConnection()) {
+                    verifyWriteOwnership(connection);
                     ClickHouseLookupIndex.recover(connection, databaseName, prefix, owner);
                 }
                 catch (SQLException | RuntimeException recoveryFailure) {
                     if (failure == null) {
                         throw recoveryFailure;
                     }
-                    failure.addSuppressed(recoveryFailure);
+                    if (failure != recoveryFailure) {
+                        failure.addSuppressed(recoveryFailure);
+                    }
                 }
             }
         }
+    }
+
+    private void verifyWriteOwnership(Connection connection) throws SQLException {
+        if (writerRegistration != null) {
+            writerRegistration.verifyWriteOwnership(connection);
+        }
+    }
+
+    private boolean hasLostOwnership() {
+        return writerRegistration != null && (writerRegistration.catalogOwnershipLost() || writerRegistration.ownershipLost());
     }
 
     private void requirePurgeNotCancelled() throws SQLException {
@@ -212,6 +244,7 @@ final class ClickHouseRetention {
                 + " (batch_sequence,family,rowid,recorded_at)"
                 + " SELECT max(batch_sequence),family,max(rowid),now64(3, 'UTC')"
                 + " FROM " + eventTable + " WHERE family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' GROUP BY family";
+        verifyWriteOwnership(connection);
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.execute();
         }
@@ -264,6 +297,7 @@ final class ClickHouseRetention {
                 integerParameters.add(worldId);
             }
 
+            verifyWriteOwnership(connection);
             try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
                 statement.setLong(1, startTime);
                 statement.setLong(2, endTime);
@@ -392,6 +426,7 @@ final class ClickHouseRetention {
 
     private void execute(Connection connection, String sql) throws SQLException {
         requirePurgeNotCancelled();
+        verifyWriteOwnership(connection);
         try (Statement statement = connection.createStatement()) {
             statement.execute(sql);
         }

@@ -18,6 +18,7 @@ import net.coreprotect.database.clickhouse.ClickHouseJdbc;
 import net.coreprotect.database.clickhouse.ClickHouseJdbcConfig;
 import net.coreprotect.database.clickhouse.ClickHouseSchema;
 import net.coreprotect.database.clickhouse.ClickHouseLookupIndex;
+import net.coreprotect.database.clickhouse.ClickHouseWriterRegistration;
 import net.coreprotect.utility.ErrorReporter;
 
 public class __2_25_1 implements PatchScript {
@@ -74,6 +75,11 @@ public class __2_25_1 implements PatchScript {
     }
 
     public static void upgradeClickHouseSchema(Connection connection, String database, String prefix, UUID owner) throws SQLException {
+        upgradeClickHouseSchema(connection, database, prefix, owner, null);
+    }
+
+    public static void upgradeClickHouseSchema(Connection connection, String database, String prefix, UUID owner,
+            ClickHouseWriterRegistration writer) throws SQLException {
         String metadata = ClickHouseIdentifiers.qualified(database, prefix + "storage_metadata");
         int version = schemaVersion(connection, metadata);
         if (version == 0 || (version == ClickHouseSchema.VERSION && owner == null)) {
@@ -91,6 +97,9 @@ public class __2_25_1 implements PatchScript {
         if (version == ClickHouseSchema.VERSION && (existingClaim == null || !existingClaim.startsWith(ownerPrefix))) {
             return;
         }
+        if (writer != null && !writer.hasExclusiveCatalogLock()) {
+            throw new SQLException("ClickHouse 25.1 migration requires verified exclusive catalog ownership");
+        }
         UUID sourceId = canonicalUuid(tableProperty(connection, database, sourceName, "uuid"));
         if (sourceId == null) {
             throw new SQLException("Invalid ClickHouse 25.1 source table UUID for " + source);
@@ -106,6 +115,9 @@ public class __2_25_1 implements PatchScript {
         if (!sourceId.equals(claim.source)) {
             throw claimFailure("original table identity changed", lock, owner, sourceId, comment);
         }
+        if (writer != null) {
+            writer.verifyWriteOwnership(connection);
+        }
         if (existingClaim == null) {
             requireIdleDatabase(connection, source);
             execute(connection, "CREATE TABLE IF NOT EXISTS " + lock + " (marker UInt8) ENGINE=TinyLog COMMENT '" + comment + "'");
@@ -120,6 +132,9 @@ public class __2_25_1 implements PatchScript {
         }
         if (!sourceId.toString().equals(tableProperty(connection, database, sourceName, "uuid"))) {
             throw new SQLException("ClickHouse 25.1 original table identity changed for " + source);
+        }
+        if (writer != null) {
+            writer.verifyWriteOwnership(connection);
         }
         if (version == 4) {
             if (!hasLookupColumns(connection, database, sourceName)) {
@@ -148,6 +163,9 @@ public class __2_25_1 implements PatchScript {
             }
             execute(connection, "ALTER TABLE " + source + " ADD CONSTRAINT IF NOT EXISTS coreprotect_write_version CHECK write_version=" + ClickHouseSchema.VERSION);
             ClickHouseSchema.validatePhysicalSchema(connection, database, prefix);
+            if (writer != null) {
+                writer.verifyWriteOwnership(connection);
+            }
             execute(connection, "ALTER TABLE " + source + " DROP CONSTRAINT coreprotect_25_1_fence");
             ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, false);
             requireUniqueEvents(connection, source);
@@ -157,10 +175,16 @@ public class __2_25_1 implements PatchScript {
                     execute(connection, "ALTER TABLE " + source + " DELETE WHERE family='_batch_receipt' AND lookup_kind IN(1,2) SETTINGS mutations_sync=2");
                 }
             }
-            copyMetadata(connection, source, "tuple(" + tableProperty(connection, database, sourceName, "sorting_key") + ")");
+            copyMetadata(connection, source, "tuple(" + tableProperty(connection, database, sourceName, "sorting_key") + ")", writer);
+            if (writer != null) {
+                writer.verifyWriteOwnership(connection);
+            }
             ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, true);
         }
         ClickHouseSchema.validatePhysicalSchema(connection, database, prefix);
+        if (writer != null) {
+            writer.verifyWriteOwnership(connection);
+        }
         for (String ddl : ClickHouseSchema.createStatements(database, prefix)) {
             if (ddl.startsWith("CREATE OR REPLACE VIEW ")) {
                 execute(connection, ddl);
@@ -170,6 +194,9 @@ public class __2_25_1 implements PatchScript {
                 + " WHERE schema_version=4 SETTINGS mutations_sync=2");
         if (schemaVersion(connection, metadata) != ClickHouseSchema.VERSION) {
             throw new SQLException("ClickHouse 25.1 schema version was not published");
+        }
+        if (writer != null) {
+            writer.verifyWriteOwnership(connection);
         }
         execute(connection, "DROP TABLE " + lock);
     }
@@ -307,7 +334,7 @@ public class __2_25_1 implements PatchScript {
         }
     }
 
-    private static void copyMetadata(Connection connection, String source, String key) throws SQLException {
+    private static void copyMetadata(Connection connection, String source, String key, ClickHouseWriterRegistration writer) throws SQLException {
         String columns = ClickHouseLookupIndex.METADATA_COLUMNS;
         String targets = columns.replace("wid,x,y,z,", "lookup_wid,lookup_x,y,lookup_z,");
         String families = "family IN(" + ClickHouseLookupIndex.FAMILIES + ")";
@@ -316,6 +343,9 @@ public class __2_25_1 implements PatchScript {
         java.util.logging.Logger logger = java.util.logging.Logger.getLogger("CoreProtect");
         logger.info("ClickHouse 25.1: building lookup metadata; existing event payloads are retained.");
         while (true) {
+            if (writer != null) {
+                writer.verifyWriteOwnership(connection);
+            }
             String after = lower == null ? "" : " PREWHERE " + key + ">" + lower + " AND " + keyPrefix(lower, true);
             String upper = null;
             try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(
@@ -328,6 +358,9 @@ public class __2_25_1 implements PatchScript {
             String range = after;
             if (upper != null) {
                 range += (range.isEmpty() ? " PREWHERE " : " AND ") + key + "<=" + upper + " AND " + keyPrefix(upper, false);
+            }
+            if (writer != null) {
+                writer.verifyWriteOwnership(connection);
             }
             String sourceRows = source + " FINAL" + range + " WHERE " + families;
             execute(connection, "INSERT INTO " + source + " (" + targets + ",family,wid,x,z,lookup_kind,write_version) SELECT " + columns

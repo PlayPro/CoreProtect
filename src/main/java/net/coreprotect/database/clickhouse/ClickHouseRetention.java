@@ -22,6 +22,8 @@ final class ClickHouseRetention {
     private static final String MUTATION_SETTINGS = " SETTINGS mutations_sync=2,allow_nondeterministic_mutations=1";
 
     private final ClickHouseJdbc jdbc;
+    private final UUID datasetId;
+    private final UUID producerId;
     private final UUID owner;
     private final ClickHouseWriterRegistration writerRegistration;
     private final String eventTable;
@@ -32,16 +34,31 @@ final class ClickHouseRetention {
     private volatile PurgeAttempt activePurge;
 
     ClickHouseRetention(ClickHouseJdbc jdbc, String database, String prefix, UUID owner) {
-        this(jdbc, database, prefix, owner, null, false);
+        this(jdbc, database, prefix, Objects.requireNonNull(owner, "owner"),
+                ClickHouseStorageIdentity.producerIdFor(owner), owner, null, false);
     }
 
     ClickHouseRetention(ClickHouseJdbc jdbc, String database, String prefix, UUID owner, ClickHouseWriterRegistration writerRegistration) {
-        this(jdbc, database, prefix, owner, Objects.requireNonNull(writerRegistration, "writerRegistration"), true);
+        this(jdbc, database, prefix, Objects.requireNonNull(owner, "owner"),
+                ClickHouseStorageIdentity.producerIdFor(owner), owner,
+                Objects.requireNonNull(writerRegistration, "writerRegistration"), true);
     }
 
-    private ClickHouseRetention(ClickHouseJdbc jdbc, String database, String prefix, UUID owner,
-            ClickHouseWriterRegistration writerRegistration, boolean unused) {
+    ClickHouseRetention(ClickHouseJdbc jdbc, String database, String prefix, UUID datasetId, UUID producerId, UUID owner) {
+        this(jdbc, database, prefix, datasetId, producerId, owner, null, false);
+    }
+
+    ClickHouseRetention(ClickHouseJdbc jdbc, String database, String prefix, UUID datasetId, UUID producerId,
+            UUID owner, ClickHouseWriterRegistration writerRegistration) {
+        this(jdbc, database, prefix, datasetId, producerId, owner,
+                Objects.requireNonNull(writerRegistration, "writerRegistration"), true);
+    }
+
+    private ClickHouseRetention(ClickHouseJdbc jdbc, String database, String prefix, UUID datasetId, UUID producerId,
+            UUID owner, ClickHouseWriterRegistration writerRegistration, boolean unused) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
+        this.datasetId = Objects.requireNonNull(datasetId, "datasetId");
+        this.producerId = Objects.requireNonNull(producerId, "producerId");
         this.owner = Objects.requireNonNull(owner, "owner");
         this.writerRegistration = writerRegistration;
         databaseName = ClickHouseIdentifiers.requireIdentifier(database, "ClickHouse database");
@@ -100,23 +117,23 @@ final class ClickHouseRetention {
             }
             if (exclusive) {
                 if (writerRegistration != null) {
-                    ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix, writerRegistration);
+                    ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix, datasetId, producerId, writerRegistration);
                 }
                 else {
-                    ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix);
+                    ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix, datasetId, producerId);
                 }
             }
             snapshotHighWaterMarks(connection);
             requirePurgeNotCancelled();
             verifyWriteOwnership(connection);
             recoverLookupGate = true;
-            ClickHouseLookupIndex.setReady(connection, eventTable, owner, false);
+            ClickHouseLookupIndex.setReady(connection, eventTable, datasetId, producerId, owner, false);
             boolean completed = false;
             Throwable targetFailure = null;
             try {
                 createTargets(connection, targetTable);
                 long removed;
-                if (directTimePurge) {
+                if (directTimePurge && !hasProtectedBlockRows(connection, startTime, endTime)) {
                     removed = countPrimaryRows(connection, startTime, endTime);
                     dropCoveredPartitions(connection, startTime, endTime);
                     deletePrimaryRows(connection, startTime, endTime);
@@ -133,7 +150,7 @@ final class ClickHouseRetention {
                 }
                 requirePurgeNotCancelled();
                 verifyWriteOwnership(connection);
-                ClickHouseLookupIndex.setReady(connection, eventTable, owner, true);
+                ClickHouseLookupIndex.setReady(connection, eventTable, datasetId, producerId, owner, true);
                 recoverLookupGate = false;
                 completed = true;
                 return removed;
@@ -167,7 +184,7 @@ final class ClickHouseRetention {
             if (recoverLookupGate && !hasLostOwnership()) {
                 try (Connection connection = jdbc.openAuxiliaryConnection()) {
                     verifyWriteOwnership(connection);
-                    ClickHouseLookupIndex.recover(connection, databaseName, prefix, owner);
+                    ClickHouseLookupIndex.recover(connection, databaseName, prefix, datasetId, producerId, owner);
                 }
                 catch (SQLException | RuntimeException recoveryFailure) {
                     if (failure == null) {
@@ -241,9 +258,11 @@ final class ClickHouseRetention {
 
     private void snapshotHighWaterMarks(Connection connection) throws SQLException {
         String sql = "INSERT INTO " + highWaterTable
-                + " (batch_sequence,family,rowid,recorded_at)"
-                + " SELECT max(batch_sequence),family,max(rowid),now64(3, 'UTC')"
-                + " FROM " + eventTable + " WHERE family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND lookup_kind<3 GROUP BY family";
+                + " (dataset_id,producer_id,batch_sequence,family,rowid,recorded_at)"
+                + " SELECT toUUID('" + datasetId + "'),toUUID('" + producerId + "'),max(batch_sequence),family,max(rowid),now64(3, 'UTC')"
+                + " FROM " + eventTable
+                + " WHERE family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND lookup_kind<3 AND " + ownedEventDataPredicate()
+                + " GROUP BY family";
         verifyWriteOwnership(connection);
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.execute();
@@ -292,6 +311,18 @@ final class ClickHouseRetention {
                 sql.append(placeholders).append(')');
             }
 
+            if (family == ClickHouseFamily.BLOCK) {
+                sql.append(" AND rowid NOT IN(SELECT assumeNotNull(block_rowid) FROM ").append(table("entity_spawn"))
+                        .append(" WHERE removed=0 AND block_rowid IS NOT NULL)")
+                        .append(" AND NOT (action=").append(LookupActions.ENTITY_KILL)
+                        .append(" AND ifNull(type,0)>0 AND ifNull(data,0)>0 AND ifNull(data,0) IN(SELECT assumeNotNull(kill_rowid) FROM ")
+                        .append(table("entity_spawn")).append(" WHERE removed=0 AND kill_rowid IS NOT NULL))");
+            }
+            else if (family == ClickHouseFamily.ENTITY) {
+                sql.append(" AND rowid NOT IN(SELECT assumeNotNull(kill_rowid) FROM ").append(table("entity_spawn"))
+                        .append(" WHERE removed=0 AND kill_rowid IS NOT NULL)");
+            }
+
             if (worldId > 0) {
                 sql.append(" AND wid IS NOT NULL AND _key_wid=?");
                 integerParameters.add(worldId);
@@ -316,7 +347,43 @@ final class ClickHouseRetention {
                 + " WHERE action=" + LookupActions.ENTITY_KILL + " AND type>0 AND data>0 AND rowid";
         execute(connection, "INSERT INTO " + targetTable + " SELECT 'entity',rowid FROM " + table("entity")
                 + " WHERE rowid IN(" + killReferences + " IN(" + blockTargets + "))"
-                + " AND rowid NOT IN(" + killReferences + " NOT IN(" + blockTargets + "))");
+                + " AND rowid NOT IN(" + killReferences + " NOT IN(" + blockTargets + "))"
+                + " AND rowid NOT IN(SELECT rowid FROM " + targetTable + " WHERE family='entity')"
+                + " AND rowid NOT IN(SELECT assumeNotNull(kill_rowid) FROM " + table("entity_spawn")
+                + " WHERE removed=0 AND kill_rowid IS NOT NULL)");
+    }
+
+    private boolean hasProtectedBlockRows(Connection connection, long startTime, long endTime) throws SQLException {
+        String entitySpawnTable = table("entity_spawn");
+        String blockSql = "SELECT 1 FROM " + table("block")
+                + " WHERE time>=? AND time<?"
+                + " AND (rowid IN(SELECT assumeNotNull(block_rowid) FROM " + entitySpawnTable
+                + " WHERE removed=0 AND block_rowid IS NOT NULL)"
+                + " OR (action=" + LookupActions.ENTITY_KILL
+                + " AND ifNull(type,0)>0 AND ifNull(data,0)>0 AND ifNull(data,0) IN(SELECT assumeNotNull(kill_rowid) FROM "
+                + entitySpawnTable + " WHERE removed=0 AND kill_rowid IS NOT NULL)))"
+                + " LIMIT 1";
+        try (PreparedStatement statement = connection.prepareStatement(blockSql)) {
+            statement.setLong(1, startTime);
+            statement.setLong(2, endTime);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (resultSet.next()) {
+                    return true;
+                }
+            }
+        }
+        String entitySql = "SELECT 1 FROM " + table("entity")
+                + " WHERE time>=? AND time<?"
+                + " AND rowid IN(SELECT assumeNotNull(kill_rowid) FROM " + entitySpawnTable
+                + " WHERE removed=0 AND kill_rowid IS NOT NULL)"
+                + " LIMIT 1";
+        try (PreparedStatement statement = connection.prepareStatement(entitySql)) {
+            statement.setLong(1, startTime);
+            statement.setLong(2, endTime);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next();
+            }
+        }
     }
 
     private long countPrimaryRows(Connection connection, long startTime, long endTime) throws SQLException {
@@ -341,7 +408,8 @@ final class ClickHouseRetention {
     }
 
     private void deletePrimaryRows(Connection connection, long startTime, long endTime) throws SQLException {
-        String sql = "ALTER TABLE " + eventTable + " DELETE WHERE family IN(" + ClickHouseSchema.PURGEABLE_FAMILIES + ") AND time>=" + startTime + " AND time<" + endTime
+        String sql = "ALTER TABLE " + eventTable + " DELETE WHERE " + ownedEventDataPredicate()
+                + " AND family IN(" + ClickHouseSchema.PURGEABLE_FAMILIES + ") AND time>=" + startTime + " AND time<" + endTime
                 + MUTATION_SETTINGS;
         execute(connection, sql);
     }
@@ -366,6 +434,7 @@ final class ClickHouseRetention {
     private void clearMissingReference(Connection connection, String valueColumn, String presenceColumn, String referencedFamily) throws SQLException {
         String sql = "ALTER TABLE " + eventTable + " UPDATE " + valueColumn + "=NULL," + presenceColumn + "=0"
                 + " WHERE family='entity_spawn' AND " + presenceColumn + "=1"
+                + " AND " + ownedEventDataPredicate()
                 + " AND " + valueColumn + " IS NOT NULL AND " + valueColumn + " NOT IN(SELECT rowid FROM " + table(referencedFamily) + ")"
                 + MUTATION_SETTINGS;
         execute(connection, sql);
@@ -384,13 +453,14 @@ final class ClickHouseRetention {
         if (countTargets(connection, targetTable) == 0) {
             return;
         }
-        String sql = "ALTER TABLE " + eventTable + " DELETE WHERE (family,rowid) IN(SELECT family,rowid FROM " + targetTable + ")" + MUTATION_SETTINGS;
+        String sql = "ALTER TABLE " + eventTable + " DELETE WHERE " + ownedEventDataPredicate()
+                + " AND (family,rowid) IN(SELECT family,rowid FROM " + targetTable + ")" + MUTATION_SETTINGS;
         execute(connection, sql);
     }
 
     private void dropCoveredPartitions(Connection connection, long startTime, long endTime) throws SQLException {
         String sql = "SELECT DISTINCT _partition_id FROM " + eventTable
-                + " WHERE family IN(" + ClickHouseSchema.PURGEABLE_FAMILIES + ") AND time>=? AND time<?";
+                + " WHERE family IN(" + ClickHouseSchema.PURGEABLE_FAMILIES + ") AND time>=? AND time<? AND " + ownedEventDataPredicate();
         List<String> partitions = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setLong(1, startTime);
@@ -405,8 +475,25 @@ final class ClickHouseRetention {
             }
         }
         for (String partition : partitions) {
-            execute(connection, "ALTER TABLE " + eventTable + " DROP PARTITION ID '" + partition + "'");
+            if (!hasForeignPartitionRows(connection, partition)) {
+                execute(connection, "ALTER TABLE " + eventTable + " DROP PARTITION ID '" + partition + "'");
+            }
         }
+    }
+
+    private boolean hasForeignPartitionRows(Connection connection, String partitionId) throws SQLException {
+        String sql = "SELECT 1 FROM " + eventTable + " WHERE _partition_id=? AND NOT " + ownedEventDataPredicate() + " LIMIT 1";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, partitionId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next();
+            }
+        }
+    }
+
+    private String ownedEventDataPredicate() {
+        return "((dataset_id=toUUID('" + datasetId + "') AND producer_id=toUUID('" + producerId + "'))"
+                + " OR (dataset_id=toUUID('" + ClickHouseSchema.ZERO_UUID + "') AND write_version<" + ClickHouseSchema.VERSION + "))";
     }
 
     static boolean coversPartitionMonth(String partitionId, long startTime, long endTime) {

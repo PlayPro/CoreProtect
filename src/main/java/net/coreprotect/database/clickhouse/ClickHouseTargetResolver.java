@@ -75,22 +75,25 @@ final class ClickHouseTargetResolver {
         for (int ignored = 0; ignored < rowIds.size(); ignored++) {
             placeholders.add("?");
         }
-        String sql = "SELECT rowid,batch_sequence,batch_ordinal,time,wid,x,z" + (actions == null ? "" : ",action") + " FROM " + eventTable + " FINAL"
+        String sql = "SELECT rowid,producer_id,batch_sequence,batch_ordinal,time,wid,x,z" + (actions == null ? "" : ",action") + " FROM " + eventTable + " FINAL"
                 + " WHERE family=? AND lookup_kind=0"
+                + " AND (dataset_id=toUUID(?) OR (dataset_id=toUUID('" + ClickHouseSchema.ZERO_UUID + "') AND write_version<" + ClickHouseSchema.VERSION + "))"
                 + (family == ClickHouseFamily.ENTITY_SPAWN ? " AND origin_x IS NOT NULL"
                         : ClickHouseSchema.rollbackProjection(family.getTableName()) != null ? " AND action IS NOT NULL" : "")
                 + " AND rowid IN(" + placeholders + ")";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, family.getTableName());
+            statement.setString(2, datasetId.toString());
             for (int index = 0; index < rowIds.size(); index++) {
-                statement.setLong(index + 2, rowIds.get(index));
+                statement.setLong(index + 3, rowIds.get(index));
             }
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
                     long rowId = resultSet.getLong(1);
                     ClickHouseEventPointer pointer;
                     try {
-                        pointer = new ClickHouseEventPointer(datasetId, family, producerId, resultSet.getLong(2), resultSet.getInt(3), rowId, resultSet.getInt(4), resultSet.getInt(5), resultSet.getInt(6), resultSet.getInt(7));
+                        UUID resolvedProducerId = resolveProducerId(resultSet.getString(2));
+                        pointer = new ClickHouseEventPointer(datasetId, family, resolvedProducerId, resultSet.getLong(3), resultSet.getInt(4), rowId, resultSet.getInt(5), resultSet.getInt(6), resultSet.getInt(7), resultSet.getInt(8));
                     }
                     catch (IllegalArgumentException exception) {
                         throw new SQLDataException("Invalid ClickHouse " + family.getTableName() + " event pointer for row " + rowId, exception);
@@ -99,7 +102,7 @@ final class ClickHouseTargetResolver {
                         throw new SQLIntegrityConstraintViolationException("ClickHouse " + family.getTableName() + " row ID " + rowId + " resolves to multiple committed facts");
                     }
                     if (actions != null) {
-                        Object action = resultSet.getObject(8);
+                        Object action = resultSet.getObject(9);
                         if (!(action instanceof Number)) {
                             throw new SQLDataException("ClickHouse block row " + rowId + " has no action");
                         }
@@ -108,6 +111,14 @@ final class ClickHouseTargetResolver {
                 }
             }
         }
+    }
+
+    private UUID resolveProducerId(String rawProducerId) {
+        if (rawProducerId == null || rawProducerId.isEmpty() || ClickHouseSchema.ZERO_UUID.equals(rawProducerId)) {
+            return producerId;
+        }
+        UUID parsed = UUID.fromString(rawProducerId);
+        return parsed.getMostSignificantBits() == 0L && parsed.getLeastSignificantBits() == 0L ? producerId : parsed;
     }
 
     private static Set<Long> uniqueRowIds(List<Long> requestedRowIds, String target) {

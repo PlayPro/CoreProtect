@@ -89,7 +89,7 @@ public final class ClickHouseDatabase implements AutoCloseable {
         this.catalogLock = catalogLock;
         publisher = new ClickHouseBatchPublisher(jdbc, nativeClient, writerRegistration, database, prefix);
         highWaterPublisher = new ClickHouseHighWaterPublisher(jdbc, nativeClient, writerRegistration, database, prefix);
-        retention = new ClickHouseRetention(jdbc, database, prefix, lookupGateOwner, writerRegistration);
+        retention = new ClickHouseRetention(jdbc, database, prefix, datasetId, producerId, lookupGateOwner, writerRegistration);
         targetResolver = new ClickHouseTargetResolver(jdbc, database, prefix, datasetId, producerId);
     }
 
@@ -150,7 +150,8 @@ public final class ClickHouseDatabase implements AutoCloseable {
                     writerRegistration.verifyWriteOwnership(connection);
                     requireDatabaseAccess(connection, config.getDatabase(), validatedPrefix, false);
                 }
-                remoteMarks = ClickHouseStartupReconciler.readRemote(connection, config.getDatabase(), validatedPrefix);
+                remoteMarks = ClickHouseStartupReconciler.readRemote(connection, config.getDatabase(), validatedPrefix,
+                        storageIdentity.getDatasetId(), storageIdentity.getProducerId());
             }
             ClickHouseIdentityReservation reservation = new ClickHouseIdentityReservation(jdbc, config.getDatabase(), validatedPrefix, writerId, writerRegistration);
             ClickHouseIdentityAllocator identityAllocator = new ClickHouseIdentityAllocator(

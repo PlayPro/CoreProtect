@@ -14,6 +14,7 @@ import net.coreprotect.command.TabHandler;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
+import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Language;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.listener.ListenerHandler;
@@ -84,6 +85,7 @@ public class PluginInitializationService {
             // Initialize core components
             PurgeCommand.resetShutdownCancellation();
             Consumer.initialize();
+            DuckDBRecovery.install(runtime);
 
             // Register commands
             registerCommands(plugin);
@@ -98,6 +100,7 @@ public class PluginInitializationService {
                 new ListenerHandler(plugin);
             }
             else {
+                DuckDBRecovery.shutdown(runtime);
                 runtime.markEnableFailed();
                 ErrorReporter.abortOnStartupFailure();
                 CoreProtectRuntime.unbindActive(runtime);
@@ -105,12 +108,14 @@ public class PluginInitializationService {
         }
         catch (Exception e) {
             ErrorReporter.report(e);
+            DuckDBRecovery.shutdown(runtime);
             runtime.markEnableFailed();
             ErrorReporter.abortOnStartupFailure();
             CoreProtectRuntime.unbindActive(runtime);
             return false;
         }
         catch (Error e) {
+            DuckDBRecovery.shutdown(runtime);
             runtime.markEnableFailed();
             ErrorReporter.abortOnStartupFailure();
             CoreProtectRuntime.unbindActive(runtime);

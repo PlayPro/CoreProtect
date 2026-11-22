@@ -314,7 +314,7 @@ public class Process {
                 && ConfigHandler.databaseReachable && !isLockUpdateDue(lastRun)) {
             currentConsumerSize = 0;
             Consumer.consumer_id.put(processId, new Integer[] { 0, 0 });
-            if (!Consumer.hasPendingConsumerData()) {
+            if (!Consumer.hasPendingConsumerData() && !DuckDBRecovery.isPending() && !DuckDBRecovery.isHalted() && !DuckDBRecovery.hasPendingWork()) {
                 DuckDBRecovery.markHealthy();
             }
             return;
@@ -358,7 +358,7 @@ public class Process {
                     lockUpdatePending = false;
                 }
                 Consumer.consumer_id.put(processId, new Integer[] { 0, 0 });
-                if (!Consumer.hasPendingConsumerData()) {
+                if (!Consumer.hasPendingConsumerData() && !DuckDBRecovery.isPending() && !DuckDBRecovery.isHalted() && !DuckDBRecovery.hasPendingWork()) {
                     DuckDBRecovery.markHealthy();
                 }
                 return;
@@ -915,7 +915,7 @@ public class Process {
         if (consumerDataCleared) {
             currentConsumerSize = 0;
             Consumer.consumer_id.put(processId, new Integer[] { 0, 0 });
-            if (!Consumer.hasPendingConsumerData()) {
+            if (!Consumer.hasPendingConsumerData() && !DuckDBRecovery.isPending() && !DuckDBRecovery.isHalted() && !DuckDBRecovery.hasPendingWork()) {
                 DuckDBRecovery.markHealthy();
             }
         }

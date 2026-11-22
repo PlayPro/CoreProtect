@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1593,6 +1594,19 @@ public final class CoreProtectRuntime {
         }
     }
 
+    public boolean hasPendingPersistenceWork() {
+        return Consumer.hasPendingConsumerData();
+    }
+
+    public boolean isDatabaseReloadRunning() {
+        if (reloadInProgress.get()) {
+            return true;
+        }
+        synchronized (operationMonitor) {
+            return databaseReloadRunning;
+        }
+    }
+
     public CompletableFuture<ReloadOutcome> reloadAsync() {
         if (!reloadInProgress.compareAndSet(false, true)) {
             return CompletableFuture.completedFuture(ReloadOutcome.busy(Phrase.RELOAD_IN_PROGRESS));
@@ -1608,7 +1622,23 @@ public final class CoreProtectRuntime {
     }
 
     public CompletableFuture<RecoveryReloadResult> reloadAfterDatabaseFailureAsync() {
+        synchronized (operationMonitor) {
+            if (shuttingDown || !enabled || operationGate.isAdmissionClosed() || databaseReloadBlockedForShutdown) {
+                return CompletableFuture.failedFuture(new CancellationException("DuckDB recovery was cancelled during shutdown."));
+            }
+            if (isEffectivePersistenceHaltedLocked()) {
+                return CompletableFuture.failedFuture(new CancellationException("Database persistence is halted."));
+            }
+        }
         if (!reloadInProgress.compareAndSet(false, true)) {
+            synchronized (operationMonitor) {
+                if (shuttingDown || !enabled || operationGate.isAdmissionClosed() || databaseReloadBlockedForShutdown) {
+                    return CompletableFuture.failedFuture(new CancellationException("DuckDB recovery was cancelled during shutdown."));
+                }
+                if (isEffectivePersistenceHaltedLocked()) {
+                    return CompletableFuture.failedFuture(new CancellationException("Database persistence is halted."));
+                }
+            }
             return CompletableFuture.completedFuture(RecoveryReloadResult.BUSY);
         }
         return CompletableFuture.supplyAsync(() -> {
@@ -1617,7 +1647,13 @@ public final class CoreProtectRuntime {
                 if (outcome.result() == ReloadResult.SUCCESS) {
                     return RecoveryReloadResult.SUCCESS;
                 }
-                return outcome.result() == ReloadResult.BUSY ? RecoveryReloadResult.BUSY : RecoveryReloadResult.FAILED;
+                if (outcome.result() == ReloadResult.BUSY) {
+                    return RecoveryReloadResult.BUSY;
+                }
+                if (outcome.failure() != null) {
+                    throw new CompletionException(outcome.failure());
+                }
+                return RecoveryReloadResult.FAILED;
             }
             finally {
                 reloadInProgress.set(false);
@@ -1799,7 +1835,16 @@ public final class CoreProtectRuntime {
         MaintenanceKind kind = automaticRecovery ? MaintenanceKind.RECOVERY : MaintenanceKind.RELOAD;
         ClaimOutcome claimOutcome = awaitBeginMaintenanceOperation(kind, DEFAULT_CONNECTION_DRAIN_TIMEOUT_MILLIS, automaticRecovery);
         if (!claimOutcome.isStarted()) {
-            return ReloadOutcome.busy(mapStartResultPhrase(claimOutcome.result()));
+            OperationStartResult startResult = claimOutcome.result();
+            if (startResult == OperationStartResult.PERSISTENCE_HALTED) {
+                return ReloadOutcome.failure(Phrase.DATABASE_PERSISTENCE_HALTED,
+                        new CancellationException("Database persistence is halted."));
+            }
+            if (startResult == OperationStartResult.INTERRUPTED) {
+                return ReloadOutcome.failure(Phrase.RELOAD_FAILED,
+                        new CancellationException("Database reload was cancelled during shutdown."));
+            }
+            return ReloadOutcome.busy(mapStartResultPhrase(startResult));
         }
 
         try (OperationClaim claim = claimOutcome.claim()) {
@@ -1810,7 +1855,8 @@ public final class CoreProtectRuntime {
                 ConfigHandler.ReloadSnapshot previousSnapshot;
                 synchronized (operationMonitor) {
                     if (shuttingDown || !enabled) {
-                        return ReloadOutcome.failure(Phrase.CORE_NOT_READY, null);
+                        return ReloadOutcome.failure(Phrase.CORE_NOT_READY,
+                                new CancellationException("Database reload was cancelled because CoreProtect is not enabled."));
                     }
                     forceReopen = databaseReopenRequired;
                     expectedFenceGeneration = databaseFenceGeneration;
@@ -2058,30 +2104,34 @@ public final class CoreProtectRuntime {
                 throw new IllegalStateException("Database patch application failed");
             }
 
-            boolean abortedPreCommit = false;
-            boolean staleFence = false;
-            synchronized (operationMonitor) {
-                if (shuttingDown || operationGate.isAdmissionClosed() || claim.isCancellationRequested()) {
-                    this.databaseHandle = null;
-                    this.retainedDatabaseLockTarget = null;
-                    applyDatabaseReopenFenceLocked(null);
-                    abortedPreCommit = true;
-                }
-                else if (!canReleaseDatabaseFence(databaseReopenRequired, expectedFenceGeneration, databaseFenceGeneration)) {
-                    this.databaseHandle = null;
-                    this.retainedDatabaseLockTarget = null;
-                    staleFence = true;
-                }
-                else {
-                    this.databaseHandle = replacementHandle;
+            final Object committedHandle = replacementHandle;
+            boolean fenceReleased = DuckDBRecovery.releaseRuntimeFence(!automaticRecovery, beforeUnpause -> {
+                synchronized (operationMonitor) {
+                    if (shuttingDown || operationGate.isAdmissionClosed() || claim.isCancellationRequested()) {
+                        this.databaseHandle = null;
+                        this.retainedDatabaseLockTarget = null;
+                        applyDatabaseReopenFenceLocked(null);
+                        return false;
+                    }
+                    if (!canReleaseDatabaseFence(databaseReopenRequired, expectedFenceGeneration, databaseFenceGeneration)) {
+                        this.databaseHandle = null;
+                        this.retainedDatabaseLockTarget = null;
+                        return false;
+                    }
+                    beforeUnpause.run();
+                    this.databaseHandle = committedHandle;
                     this.lastSnapshot = candidateSnapshot;
                     this.databaseReopenRequired = false;
                     this.databaseReloadPaused = false;
                     this.retainedDatabaseLockTarget = null;
                     this.runtimeFlags.setDatabaseReachable(true);
+                    if (syncLegacyGlobals) {
+                        ConfigHandler.databaseReachable = true;
+                    }
+                    return true;
                 }
-            }
-            if (abortedPreCommit || staleFence) {
+            });
+            if (!fenceReleased) {
                 closeHandleQuietly(replacementHandle);
                 replacementHandle = null;
                 return ReloadOutcome.failure(Phrase.RELOAD_FAILED, null);
@@ -2145,27 +2195,29 @@ public final class CoreProtectRuntime {
             }
             validateActiveDatabaseHealth();
             ConfigHandler.ReloadSnapshot nextSnapshot = ConfigHandler.captureReloadSnapshot();
-            boolean fenceValid;
-            synchronized (operationMonitor) {
-                fenceValid = !shuttingDown && !operationGate.isAdmissionClosed()
-                        && !claim.isCancellationRequested()
-                        && canReleaseDatabaseFence(databaseReopenRequired, expectedFenceGeneration, databaseFenceGeneration);
-                if (fenceValid) {
-                    this.lastSnapshot = nextSnapshot;
-                    this.databaseReopenRequired = false;
-                    this.databaseReloadPaused = false;
-                    this.retainedDatabaseLockTarget = null;
-                    this.runtimeFlags.setDatabaseReachable(true);
-                    if (syncLegacyGlobals) {
-                        ConfigHandler.databaseReachable = true;
+            boolean fenceValid = DuckDBRecovery.releaseRuntimeFence(!automaticRecovery, beforeUnpause -> {
+                synchronized (operationMonitor) {
+                    boolean valid = !shuttingDown && !operationGate.isAdmissionClosed()
+                            && !claim.isCancellationRequested()
+                            && canReleaseDatabaseFence(databaseReopenRequired, expectedFenceGeneration, databaseFenceGeneration);
+                    if (valid) {
+                        beforeUnpause.run();
+                        this.lastSnapshot = nextSnapshot;
+                        this.databaseReopenRequired = false;
+                        this.databaseReloadPaused = false;
+                        this.retainedDatabaseLockTarget = null;
+                        this.runtimeFlags.setDatabaseReachable(true);
+                        if (syncLegacyGlobals) {
+                            ConfigHandler.databaseReachable = true;
+                        }
+                        return true;
                     }
-                }
-                else {
                     this.databaseHandle = null;
                     this.retainedDatabaseLockTarget = null;
                     applyDatabaseReopenFenceLocked(null);
+                    return false;
                 }
-            }
+            });
             if (!fenceValid) {
                 Database.closeConnection();
                 return ReloadOutcome.failure(Phrase.RELOAD_FAILED, null);
@@ -2175,7 +2227,6 @@ public final class CoreProtectRuntime {
             if (abortLegacyReloadIfShuttingDown(claim)) {
                 return ReloadOutcome.failure(Phrase.RELOAD_FAILED, null);
             }
-            DuckDBRecovery.reset();
             Consumer.notifyConfigReloaded();
             if (abortLegacyReloadIfShuttingDown(claim)) {
                 return ReloadOutcome.failure(Phrase.RELOAD_FAILED, null);

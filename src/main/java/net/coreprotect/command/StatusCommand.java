@@ -13,6 +13,7 @@ import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.DatabaseType;
+import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.patch.Patch;
@@ -105,10 +106,10 @@ public class StatusCommand {
                         ? Phrase.build(Phrase.STATUS_INITIALIZED)
                         : Phrase.build(Phrase.STATUS_NOT_INITIALIZED);
             }
-            if (Consumer.isPersistenceHalted()) {
+            if (Consumer.isPersistenceHalted() || DuckDBRecovery.isHalted()) {
                 databaseName += " " + Color.RED + Phrase.build(Phrase.STATUS_DATABASE_STATE, Selector.FIRST) + Color.WHITE;
             }
-            else if (!ConfigHandler.databaseReachable) {
+            else if (!ConfigHandler.databaseReachable || CoreProtectRuntime.active().isDatabaseReopenRequired() || DuckDBRecovery.isPending()) {
                 databaseName += " " + Color.RED + Phrase.build(Phrase.STATUS_DATABASE_STATE, Selector.SECOND) + Color.WHITE;
             }
             Chat.sendMessage(player, Color.DARK_AQUA + Phrase.build(Phrase.STATUS_DATABASE, Color.WHITE, databaseName) + firstVersion);

@@ -9,6 +9,7 @@ import net.coreprotect.command.PurgeCommand;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.consumer.process.Process;
+import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.listener.entity.VehicleDestroyListener;
 import net.coreprotect.listener.player.EntityInteractionListener;
@@ -119,6 +120,7 @@ public class ShutdownService {
                     runtime.runtimeFlags().setShutdownDrainRunning(false);
                     runtime.runtimeFlags().setServerRunning(false);
                 }
+                DuckDBRecovery.shutdown(runtime);
                 TickTimeMonitor.shutdown();
                 CacheHandler.stopThread(2000L);
                 NetworkHandler.stopThreads(2000L);

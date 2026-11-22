@@ -280,7 +280,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     }
 
     public static boolean isDatabaseReloadRunning() {
-        return databaseReloadRunning;
+        return databaseReloadRunning || CoreProtectRuntime.active().isDatabaseReloadRunning();
     }
 
     public static boolean trySetManualPause(boolean paused) {

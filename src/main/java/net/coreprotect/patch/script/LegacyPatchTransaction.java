@@ -21,11 +21,15 @@ final class LegacyPatchTransaction {
     }
 
     static void run(Statement statement, Work work) throws SQLException {
-        DatabaseType databaseType = ConfigHandler.databaseType;
-        if (!databaseType.isClickHouse()) {
+        run(statement, ConfigHandler.databaseType, work);
+    }
+
+    static void run(Statement statement, DatabaseType databaseType, Work work) throws SQLException {
+        DatabaseType effectiveType = databaseType != null ? databaseType : DatabaseType.SQLITE;
+        if (!effectiveType.isClickHouse()) {
             Connection connection = statement.getConnection();
             if (connection != null && !connection.getAutoCommit() && connection.getMetaData() != null) {
-                if (databaseType.isDuckDB()) {
+                if (effectiveType.isDuckDB()) {
                     work.run();
                     return;
                 }
@@ -33,7 +37,7 @@ final class LegacyPatchTransaction {
                 return;
             }
         }
-        Database.beginTransaction(statement, databaseType);
+        Database.beginTransaction(statement, effectiveType);
         boolean readyToCommit = false;
         try {
             work.run();
@@ -41,10 +45,10 @@ final class LegacyPatchTransaction {
         }
         finally {
             if (!readyToCommit) {
-                Database.rollbackTransaction(statement, databaseType);
+                Database.rollbackTransaction(statement, effectiveType);
             }
         }
-        Database.commitTransaction(statement, databaseType);
+        Database.commitTransaction(statement, effectiveType);
     }
 
     private static void runWithSavepoint(Statement statement, Work work) throws SQLException {

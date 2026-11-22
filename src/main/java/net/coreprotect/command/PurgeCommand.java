@@ -847,10 +847,10 @@ public class PurgeCommand {
                 try {
                     String timeLimit = "";
                     if (table.equals("entity")) {
-                        timeLimit = " WHERE " + purgeFilter.entityRetainCondition(purgePrefix + "block");
+                        timeLimit = " WHERE " + purgeFilter.entityRetainCondition(purgePrefix + "block", ConfigHandler.prefix);
                     }
                     else {
-                        String purgeCondition = purgeFilter.deleteCondition(table);
+                        String purgeCondition = purgeFilter.deleteCondition(table, ConfigHandler.prefix);
                         if (purgeCondition != null) {
                             timeLimit = " WHERE NOT COALESCE((" + purgeCondition + "), 0)";
                         }
@@ -897,11 +897,11 @@ public class PurgeCommand {
 
                 try {
                     if (table.equals("entity")) {
-                        query = purgeFilter.deleteUnreferencedEntities(purgePrefix + "entity", purgePrefix + "block");
+                        query = purgeFilter.deleteUnreferencedEntities(purgePrefix + "entity", purgePrefix + "block", ConfigHandler.prefix);
                         executePurgeStatement(connection, query);
                     }
                     else {
-                        String purgeCondition = purgeFilter.deleteCondition(table);
+                        String purgeCondition = purgeFilter.deleteCondition(table, ConfigHandler.prefix);
                         if (purgeCondition != null) {
                             query = "DELETE FROM " + purgePrefix + table + " WHERE " + purgeCondition;
                             executePurgeStatement(connection, query);
@@ -931,7 +931,7 @@ public class PurgeCommand {
         for (String table : ConfigHandler.databaseTables) {
             requirePurgeNotCancelled();
             Chat.sendGlobalMessage(player, Phrase.build(Phrase.PURGE_PROCESSING, table.replace('_', ' ')));
-            String purgeCondition = purgeFilter.deleteCondition(table);
+            String purgeCondition = purgeFilter.deleteCondition(table, ConfigHandler.prefix);
             if (purgeCondition == null) {
                 continue;
             }

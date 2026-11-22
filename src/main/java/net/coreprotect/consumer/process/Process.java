@@ -251,9 +251,19 @@ public class Process {
         return operation == EntitySpawnData.Operation.ROLLBACK || operation == EntitySpawnData.Operation.RESTORE || operation == EntitySpawnData.Operation.KILL_ROLLBACK || operation == EntitySpawnData.Operation.KILL_RESTORE || operation == EntitySpawnData.Operation.COMPOSITE_ROLLBACK || operation == EntitySpawnData.Operation.COMPOSITE_RESTORE || operation == EntitySpawnData.Operation.CLAIM_RELEASE;
     }
 
+    private static boolean shouldSkipDatabaseLockUpdate() {
+        if (ConfigHandler.databaseType == null) {
+            return false;
+        }
+        if (!ConfigHandler.databaseType.isClickHouse()) {
+            return Database.hasActiveRelationalLock();
+        }
+        Config global = Config.getGlobal();
+        return (global != null && !global.DATABASE_LOCK) || Database.isMigrationLeaseActive();
+    }
+
     private static boolean isLockUpdateDue(boolean lastRun) {
-        if (ConfigHandler.databaseType != null && !ConfigHandler.databaseType.isClickHouse()
-                && Database.hasActiveRelationalLock()) {
+        if (shouldSkipDatabaseLockUpdate()) {
             return false;
         }
         if (lastRun) {
@@ -264,8 +274,7 @@ public class Process {
     }
 
     protected static void updateLockTable(ConsumerWriteBatch batch, int locked) {
-        if (ConfigHandler.databaseType != null && !ConfigHandler.databaseType.isClickHouse()
-                && Database.hasActiveRelationalLock()) {
+        if (shouldSkipDatabaseLockUpdate()) {
             return;
         }
         try {
@@ -305,7 +314,7 @@ public class Process {
         int previousLockUpdate = lastLockUpdate;
         boolean lockUpdatePending = false;
         int processedThrough = 0;
-        if (Database.isRelationalLockLost()) {
+        if (Database.isRelationalLockLost() || Database.isClickHouseLockLost()) {
             Consumer.haltPersistence();
             return;
         }
@@ -339,9 +348,9 @@ public class Process {
             currentConsumerSize = consumerDataSize;
 
             if (currentConsumerSize == 0) { // No data, skip processing
-                boolean shouldUpdateIdleLock = ConfigHandler.databaseType == null || ConfigHandler.databaseType.isClickHouse()
-                        || (!Database.hasActiveRelationalLock()
-                                && (!ConfigHandler.databaseType.isDuckDB() || isLockUpdateDue(lastRun)));
+                boolean shouldUpdateIdleLock = ConfigHandler.databaseType == null
+                        || (!shouldSkipDatabaseLockUpdate()
+                                && (!ConfigHandler.databaseType.isColumnar() || isLockUpdateDue(lastRun)));
                 if (shouldUpdateIdleLock) {
                     writeBatch = Database.openConsumerWriteBatch(connection);
                     if (!beginConsumerTransaction(writeBatch)) {
@@ -1098,6 +1107,9 @@ public class Process {
             return true;
         }
         catch (Exception e) {
+            if (Database.isLockOwnershipFailure(e)) {
+                Consumer.haltPersistence();
+            }
             Database.reportDatabaseFailure(e);
             return false;
         }

@@ -2890,7 +2890,7 @@ public class ConfigHandler {
                     }
                 });
 
-                return !startup || Database.hasActiveRelationalLock() || checkDatabaseLock(statement);
+                return !startup || Database.hasActiveRelationalLock() || Database.hasActiveClickHouseLock() || checkDatabaseLock(statement);
             }
         }
     }

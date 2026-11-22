@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Objects;
 import java.util.UUID;
@@ -20,7 +21,11 @@ final class ClickHouseWriterRegistration implements AutoCloseable {
     private final Path writerFile;
     private FileChannel writerChannel;
     private FileLock writerLock;
+    private boolean acquired;
     private boolean closed;
+    private volatile CatalogAccess catalog;
+    private volatile boolean catalogOwnershipLost;
+    private volatile boolean localOwnershipLost;
 
     ClickHouseWriterRegistration(Path controlDirectory) {
         writerFile = Objects.requireNonNull(controlDirectory, "controlDirectory").resolve(WRITER_FILE);
@@ -38,6 +43,7 @@ final class ClickHouseWriterRegistration implements AutoCloseable {
                 FileLock lock = tryLock(channel);
                 writerChannel = channel;
                 writerLock = lock;
+                acquired = true;
             }
             catch (IOException | SQLException | RuntimeException | Error failure) {
                 try {
@@ -81,7 +87,7 @@ final class ClickHouseWriterRegistration implements AutoCloseable {
     }
 
     synchronized UUID lookupGateOwner() throws SQLException {
-        verifyOwned();
+        ensureOwned();
         try {
             if (writerChannel.size() == 0) {
                 ByteBuffer value = StandardCharsets.US_ASCII.encode(UUID.randomUUID().toString());
@@ -106,10 +112,99 @@ final class ClickHouseWriterRegistration implements AutoCloseable {
         }
     }
 
-    synchronized void verifyOwned() throws SQLException {
+    void verifyOwned() throws SQLException {
+        verifyWriteOwnership();
+    }
+
+    synchronized void ensureOwned() throws SQLException {
         ensureOpen();
         if (writerLock == null || !writerLock.isValid()) {
+            if (acquired) {
+                localOwnershipLost = true;
+            }
             throw new OwnershipException("ClickHouse writer registration is not owned by this CoreProtect installation");
+        }
+    }
+
+    void bindCatalog(ClickHouseJdbc jdbc, String database, String prefix, ClickHouseCatalogLock exclusiveLock) {
+        catalog = new CatalogAccess(Objects.requireNonNull(jdbc, "jdbc"), Objects.requireNonNull(database, "database"),
+                ClickHouseIdentifiers.requirePrefix(prefix), exclusiveLock);
+    }
+
+    boolean hasExclusiveCatalogLock() {
+        CatalogAccess access = catalog;
+        return access != null && access.exclusiveLock != null;
+    }
+
+    boolean catalogOwnershipLost() {
+        return catalogOwnershipLost;
+    }
+
+    synchronized boolean ownershipLost() {
+        if (catalogOwnershipLost || localOwnershipLost) {
+            return true;
+        }
+        if (acquired && !closed && (writerLock == null || !writerLock.isValid())) {
+            localOwnershipLost = true;
+            return true;
+        }
+        return false;
+    }
+
+    void verifyWriteOwnership() throws SQLException {
+        ensureOwned();
+        CatalogAccess access = catalog;
+        if (access != null) {
+            requireCatalogOwnership();
+            try (Connection connection = access.jdbc.openAuxiliaryConnection()) {
+                verifyCatalog(connection, access);
+            }
+        }
+    }
+
+    void verifyWriteOwnership(Connection connection) throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        ensureOwned();
+        CatalogAccess access = catalog;
+        if (access != null) {
+            requireCatalogOwnership();
+            verifyCatalog(connection, access);
+        }
+    }
+
+    private void requireCatalogOwnership() throws ClickHouseCatalogLock.OwnershipException {
+        if (catalogOwnershipLost) {
+            throw new ClickHouseCatalogLock.OwnershipException("CoreProtect lost ClickHouse write ownership.");
+        }
+    }
+
+    private void verifyCatalog(Connection connection, CatalogAccess access) throws SQLException {
+        try {
+            if (access.exclusiveLock == null) {
+                ClickHouseCatalogLock.requireSharedAccess(connection, access.database, access.prefix);
+            }
+            else {
+                access.exclusiveLock.verify(connection);
+            }
+        }
+        catch (ClickHouseCatalogLock.OwnershipException exception) {
+            catalogOwnershipLost = true;
+            throw exception;
+        }
+    }
+
+    private static final class CatalogAccess {
+
+        private final ClickHouseJdbc jdbc;
+        private final String database;
+        private final String prefix;
+        private final ClickHouseCatalogLock exclusiveLock;
+
+        private CatalogAccess(ClickHouseJdbc jdbc, String database, String prefix, ClickHouseCatalogLock exclusiveLock) {
+            this.jdbc = jdbc;
+            this.database = database;
+            this.prefix = prefix;
+            this.exclusiveLock = exclusiveLock;
         }
     }
 

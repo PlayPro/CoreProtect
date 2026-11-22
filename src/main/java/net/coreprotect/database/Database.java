@@ -1,5 +1,6 @@
 package net.coreprotect.database;
 
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
@@ -809,7 +810,8 @@ public class Database extends Queue {
             if (!visited.add(current)) {
                 continue;
             }
-            if (current instanceof RelationalDatabaseLock.DatabaseLockOwnershipException) {
+            if (current instanceof RelationalDatabaseLock.DatabaseLockOwnershipException
+                    || ClickHouseDatabase.isOwnershipFailure(current)) {
                 return true;
             }
             if (current instanceof SQLException) {
@@ -868,10 +870,14 @@ public class Database extends Queue {
 
     public static synchronized void initializeClickHouse(ClickHouseJdbcConfig config, String prefix) throws SQLException {
         closeClickHouseChecked();
-        ClickHouseDatabase initialized = ClickHouseDatabase.initialize(config, prefix);
+        boolean sharedAccess = !Config.getGlobal().DATABASE_LOCK;
+        ClickHouseDatabase initialized = ClickHouseDatabase.initialize(config, prefix, Paths.get(ConfigHandler.path), sharedAccess);
         try {
             Integer[] version = VersionUtils.getInternalPluginVersion();
             initialized.ensureCoreData(VersionUtils.formatInternalVersion(version));
+            if (!sharedAccess && !isMigrationLeaseActive()) {
+                initialized.updateDatabaseLockStatus(DATABASE_LOCK_ACTIVE);
+            }
         }
         catch (SQLException | RuntimeException exception) {
             try {
@@ -885,6 +891,22 @@ public class Database extends Queue {
         clickHouseDatabase = initialized;
         ConfigHandler.databaseTables.clear();
         ConfigHandler.databaseTables.addAll(DATABASE_TABLES);
+    }
+
+    public static boolean isClickHouseLockLost() {
+        ClickHouseDatabase database = clickHouseDatabase;
+        return ConfigHandler.databaseType != null
+                && ConfigHandler.databaseType.isClickHouse()
+                && database != null
+                && database.hasLostWriteOwnership();
+    }
+
+    public static boolean hasActiveClickHouseLock() {
+        ClickHouseDatabase database = clickHouseDatabase;
+        return ConfigHandler.databaseType != null
+                && ConfigHandler.databaseType.isClickHouse()
+                && database != null
+                && database.ownsDatabaseLock();
     }
 
     public static ClickHouseDatabase getActiveClickHouseDatabase() throws SQLException {

@@ -49,7 +49,9 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
     private boolean closed;
     private boolean commitAttempted;
     private boolean commitDefinitelyRejected;
+    private Throwable commitFailure;
     private boolean ownsConsumerTransaction;
+    private Integer pendingDatabaseLockStatus;
 
     public ClickHouseConsumerWriteBatch(ClickHouseDatabase database, String prefix) {
         this.database = Objects.requireNonNull(database, "database");
@@ -67,6 +69,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
         }
         commitAttempted = false;
         commitDefinitelyRejected = false;
+        commitFailure = null;
         batch = database.newWriteBatch();
         clearBatchState();
         entitySpawnUpdates.beginBatch();
@@ -91,6 +94,9 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
                 localReferences.forEach((kind, references) ->
                         references.forEach((id, value) -> ConfigHandler.cachePublishedIdentifier(kind, id, value)));
                 publishUserCaches();
+                if (pendingDatabaseLockStatus != null) {
+                    database.recordDatabaseLockStatus(pendingDatabaseLockStatus.intValue());
+                }
             }
             finally {
                 entitySpawnUpdates.batchPublished();
@@ -98,6 +104,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
             return true;
         }
         catch (Exception exception) {
+            commitFailure = exception;
             ErrorReporter.report(exception);
             return published;
         }
@@ -122,6 +129,11 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
     @Override
     public boolean wasCommitDefinitelyRejected() {
         return commitDefinitelyRejected;
+    }
+
+    @Override
+    public Throwable getCommitFailure() {
+        return commitFailure;
     }
 
     @Override
@@ -250,6 +262,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
     public void updateDatabaseLock(int status, int time) throws Exception {
         requireBatch();
         events().addDatabaseLock(time, status);
+        pendingDatabaseLockStatus = Integer.valueOf(status);
     }
 
     @Override
@@ -631,7 +644,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
             pointers.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
         }
         return new AdapterCheckpoint(pointers, localBlockActions, usersByName, usersByUuid, userAliases,
-                usernameHistory, localReferences);
+                usernameHistory, localReferences, pendingDatabaseLockStatus);
     }
 
     private void restore(AdapterCheckpoint checkpoint) {
@@ -657,6 +670,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
             references.forEach((id, value) -> ids.put(value, id));
             localReferenceIds.put(kind, ids);
         });
+        pendingDatabaseLockStatus = checkpoint.pendingDatabaseLockStatus;
     }
 
     private void clearBatchState() {
@@ -668,6 +682,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
         usernameHistory.clear();
         localReferences.clear();
         localReferenceIds.clear();
+        pendingDatabaseLockStatus = null;
     }
 
     private void ensureOpen() {
@@ -774,11 +789,13 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
         private final Map<String, Integer> userAliases;
         private final Set<String> usernameHistory;
         private final EnumMap<ReferenceKind, Map<Integer, String>> localReferences = new EnumMap<>(ReferenceKind.class);
+        private final Integer pendingDatabaseLockStatus;
 
         private AdapterCheckpoint(EnumMap<ClickHouseFamily, Map<Long, ClickHouseEventPointer>> localPointers, Map<Long, Integer> localBlockActions,
                 Map<String, UserRow> usersByName, Map<String, UserRow> usersByUuid,
                 Map<String, Integer> userAliases, Set<String> usernameHistory,
-                EnumMap<ReferenceKind, Map<Integer, String>> localReferences) {
+                EnumMap<ReferenceKind, Map<Integer, String>> localReferences,
+                Integer pendingDatabaseLockStatus) {
             this.localPointers = localPointers;
             this.localBlockActions = new HashMap<>(localBlockActions);
             this.usersByName = new HashMap<>(usersByName);
@@ -786,6 +803,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
             this.userAliases = new HashMap<>(userAliases);
             this.usernameHistory = new HashSet<>(usernameHistory);
             localReferences.forEach((kind, references) -> this.localReferences.put(kind, new HashMap<>(references)));
+            this.pendingDatabaseLockStatus = pendingDatabaseLockStatus;
         }
     }
 

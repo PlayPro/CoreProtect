@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.duckdb.DuckDBAppender;
 import org.duckdb.DuckDBConnection;
@@ -21,6 +22,7 @@ import org.duckdb.DuckDBConnection;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.config.ConfigHandler.ActiveMappingTransaction;
 import net.coreprotect.config.ConfigHandler.StagedMappingEntry;
+import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.statement.EntitySpawnStatement;
 import net.coreprotect.database.statement.UserStatement;
 import net.coreprotect.database.statement.UserStatement.Identity;
@@ -83,6 +85,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     private ActiveMappingTransaction activeMappingTransaction;
     private SQLException batchFailure;
     private boolean commitAttempted;
+    private boolean commitDefinitelyRejected;
     private Throwable commitFailure;
 
     public RelationalConsumerWriteBatch(Connection connection, DatabaseType databaseType) throws SQLException {
@@ -108,6 +111,8 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         clearMappingTransactionState(false);
         clearProcessedEntityRemovals();
         commitAttempted = false;
+        commitDefinitelyRejected = false;
+        commitFailure = null;
         if (databaseType.isDuckDB()) {
             duckDBSpatialIndex = DuckDBSpatialIndex.begin(connection, ConfigHandler.prefix);
         }
@@ -122,6 +127,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     public boolean commit() throws Exception {
         clearProcessedEntityRemovals();
         commitAttempted = false;
+        commitDefinitelyRejected = false;
         commitFailure = null;
         boolean writesCommitted = false;
         try {
@@ -142,8 +148,14 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             if (relationalLock != null) {
                 relationalLock.requireCurrent();
             }
-            boolean committed = Database.commitTransactionChecked(transactionStatement, databaseType, () -> commitAttempted = true);
+            AtomicReference<Exception> commitException = new AtomicReference<>();
+            boolean committed = Database.commitTransactionChecked(
+                    transactionStatement, databaseType, () -> commitAttempted = true, commitException);
             if (!committed) {
+                commitFailure = commitException.get();
+                if (!commitAttempted || (databaseType.isSQLite() && Process.isSqliteBusy(commitFailure))) {
+                    commitDefinitelyRejected = true;
+                }
                 boolean rolledBack = !rollbackOnly && Database.rollbackTransaction(transactionStatement, databaseType);
                 if (commitAttempted || !rolledBack) {
                     abandonDuckDBSpatialIndex();
@@ -151,7 +163,13 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
                 else {
                     duckDBSpatialIndex = null;
                 }
-                return acknowledgedRollback && rolledBack;
+                boolean outcome = acknowledgedRollback && rolledBack;
+                if (!outcome && commitFailure == null) {
+                    commitFailure = new SQLException(rollbackOnly
+                            ? "Database transaction marked rollback-only"
+                            : "Database transaction commit failed");
+                }
+                return outcome;
             }
             if (acknowledgedRollback) {
                 duckDBSpatialIndex = null;
@@ -170,8 +188,16 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             return true;
         }
         catch (Exception exception) {
+            if (exception instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             commitFailure = exception;
-            Database.reportDatabaseFailure(exception);
+            if (!commitAttempted || (databaseType.isSQLite() && Process.isSqliteBusy(exception))) {
+                commitDefinitelyRejected = true;
+            }
+            if (!(databaseType.isSQLite() && Process.isSqliteBusy(exception) && Process.isConsumerWriteFailurePropagationActive())) {
+                Database.reportDatabaseFailure(exception);
+            }
             boolean rolledBack = Database.rollbackTransaction(transactionStatement, databaseType);
             if (commitAttempted || !rolledBack) {
                 abandonDuckDBSpatialIndex();
@@ -193,6 +219,11 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     @Override
     public boolean wasCommitAttempted() {
         return commitAttempted;
+    }
+
+    @Override
+    public boolean wasCommitDefinitelyRejected() {
+        return commitDefinitelyRejected;
     }
 
     @Override

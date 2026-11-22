@@ -23,6 +23,7 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntSupplier;
 
 import org.bukkit.Location;
@@ -34,6 +35,7 @@ import org.sqlite.SQLiteConnection;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
+import net.coreprotect.consumer.ConsumerBatch;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.clickhouse.ClickHouseConsumerWriteBatch;
@@ -187,14 +189,21 @@ public class Database extends Queue {
     }
 
     public static boolean commitTransactionChecked(Statement statement, DatabaseType databaseType, Runnable onCommitAttempt) throws SQLException, InterruptedException {
+        return commitTransactionChecked(statement, databaseType, onCommitAttempt, null);
+    }
+
+    public static boolean commitTransactionChecked(Statement statement, DatabaseType databaseType, Runnable onCommitAttempt, AtomicReference<Exception> failureOut) throws SQLException, InterruptedException {
         rejectClickHouseTransaction(databaseType);
+        if (failureOut != null) {
+            failureOut.set(null);
+        }
         if (TRANSACTION_ROLLBACK_ONLY.get()) {
             boolean acknowledged = databaseType.isDuckDB() && TRANSACTION_ROLLBACK_ACKNOWLEDGED.get();
             boolean rolledBack = rollbackTransaction(statement, databaseType);
             return acknowledged && rolledBack;
         }
 
-        int count = 0;
+        int attempt = 0;
 
         try {
             while (true) {
@@ -227,11 +236,31 @@ public class Database extends Queue {
                     return true;
                 }
                 catch (Exception e) {
-                    if (e.getMessage() != null && e.getMessage().startsWith("[SQLITE_BUSY]") && count < 30) {
-                        Thread.sleep(1000);
-                        count++;
-
-                        continue;
+                    if (databaseType != null && databaseType.isSQLite() && Process.isSqliteBusy(e)) {
+                        attempt++;
+                        if (attempt < ConsumerBatch.SQLITE_BUSY_MAX_ATTEMPTS
+                                && !Consumer.isShutdownDrainStopped()
+                                && !Thread.currentThread().isInterrupted()) {
+                            long sleepMillis = ConsumerBatch.computeBusyBackoffMillis(attempt, 0L, 0L);
+                            if (sleepMillis > 0L) {
+                                try {
+                                    Thread.sleep(sleepMillis);
+                                }
+                                catch (InterruptedException ie) {
+                                    if (ie.getCause() == null) {
+                                        ie.initCause(e);
+                                    }
+                                    else {
+                                        ie.addSuppressed(e);
+                                    }
+                                    throw ie;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    if (failureOut != null) {
+                        failureOut.set(e);
                     }
                     reportDatabaseFailure(e);
                     return false;
@@ -420,8 +449,9 @@ public class Database extends Queue {
     }
 
     public static void handleWriteFailure(Exception exception) {
-        if (ConfigHandler.databaseType.isColumnar()) {
-            if (ConfigHandler.databaseType.isDuckDB()) {
+        boolean columnar = ConfigHandler.databaseType != null && ConfigHandler.databaseType.isColumnar();
+        if (columnar || Process.isConsumerWriteFailurePropagationActive()) {
+            if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isDuckDB()) {
                 DuckDBRecovery.request(exception);
             }
             if (exception instanceof DatabaseWriteException) {

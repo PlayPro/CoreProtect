@@ -1,15 +1,9 @@
 package net.coreprotect.consumer.process;
 
 import java.sql.Connection;
-import java.sql.DataTruncation;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.SQLNonTransientConnectionException;
-import java.sql.SQLNonTransientException;
-import java.sql.SQLRecoverableException;
-import java.sql.SQLTransientConnectionException;
 import java.sql.Statement;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -19,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import org.bukkit.Location;
@@ -27,6 +22,8 @@ import org.bukkit.Material;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
+import net.coreprotect.consumer.ConsumerBatch;
+import net.coreprotect.consumer.EventPreparationException;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.consumer.QueuePayload;
 import net.coreprotect.database.ConsumerEntitySpawnUpdates;
@@ -95,7 +92,6 @@ public class Process {
     private static final int DUCKDB_ENTITY_BATCH_SIZE = 1000;
     private static final int DEFAULT_LOCK_UPDATE_INTERVAL_SECONDS = 15;
     private static final int CLICKHOUSE_LOCK_UPDATE_INTERVAL_SECONDS = 5;
-    private static final int CLICKHOUSE_ACCESS_DENIED = 497;
     private static final int SQLITE_ERROR_BUSY = 5;
     private static final int SQLITE_ERROR_LOCKED = 6;
     private static final Object SQLITE_CHECKPOINT_LOCK = new Object();
@@ -103,6 +99,8 @@ public class Process {
     private static volatile boolean sqliteCheckpointTimerInitialized = false;
     private static final Map<Object[], Integer> eventFailures = new IdentityHashMap<>();
     private static final Map<Object[], Integer> transactionFailures = new IdentityHashMap<>();
+    private static final Map<Integer, Integer> retrySubbatchLimits = new ConcurrentHashMap<>();
+    private static final ThreadLocal<Integer> CONSUMER_WRITE_SCOPE_DEPTH = ThreadLocal.withInitial(() -> 0);
 
     private enum TransactionOutcome {
         COMMITTED,
@@ -115,9 +113,28 @@ public class Process {
         return currentConsumerSize;
     }
 
+    public static boolean isConsumerWriteFailurePropagationActive() {
+        return CONSUMER_WRITE_SCOPE_DEPTH.get() > 0;
+    }
+
+    private static void enterConsumerWriteScope() {
+        CONSUMER_WRITE_SCOPE_DEPTH.set(CONSUMER_WRITE_SCOPE_DEPTH.get() + 1);
+    }
+
+    private static void exitConsumerWriteScope() {
+        int depth = CONSUMER_WRITE_SCOPE_DEPTH.get() - 1;
+        if (depth <= 0) {
+            CONSUMER_WRITE_SCOPE_DEPTH.remove();
+        }
+        else {
+            CONSUMER_WRITE_SCOPE_DEPTH.set(depth);
+        }
+    }
+
     protected static void resetPreparationFailures() {
         eventFailures.clear();
         transactionFailures.clear();
+        retrySubbatchLimits.clear();
     }
 
     public static void resetSqliteCheckpointTimer() {
@@ -289,6 +306,56 @@ public class Process {
     }
 
     public static void processConsumer(int processId, boolean lastRun) {
+        if (Database.isRelationalLockLost() || Database.isClickHouseLockLost()) {
+            Consumer.haltPersistence();
+            return;
+        }
+        ArrayList<Object[]> consumerData = Consumer.consumer.get(processId);
+        if (consumerData == null) {
+            deferConsumerRetry();
+            return;
+        }
+        if (consumerData.isEmpty() && ConfigHandler.databaseType != null && ConfigHandler.databaseType.isDuckDB()
+                && ConfigHandler.databaseReachable && !isLockUpdateDue(lastRun)) {
+            currentConsumerSize = 0;
+            Consumer.consumer_id.put(processId, new Integer[] { 0, 0 });
+            if (!Consumer.hasPendingConsumerData() && !DuckDBRecovery.isPending() && !DuckDBRecovery.isHalted() && !DuckDBRecovery.hasPendingWork()) {
+                DuckDBRecovery.markHealthy();
+            }
+            return;
+        }
+
+        for (int busyAttempt = 1; busyAttempt <= ConsumerBatch.SQLITE_BUSY_MAX_ATTEMPTS; busyAttempt++) {
+            if (Consumer.isPersistenceHalted() || Consumer.isShutdownDrainStopped() || Thread.currentThread().isInterrupted()) {
+                deferConsumerRetry();
+                return;
+            }
+            AttemptResult result = processConsumerAttempt(processId, lastRun, consumerData);
+            if (!result.retrySqliteBusy) {
+                return;
+            }
+            if (busyAttempt >= ConsumerBatch.SQLITE_BUSY_MAX_ATTEMPTS) {
+                if (result.busyFailure != null) {
+                    Database.reportDatabaseFailure(result.busyFailure);
+                }
+                deferConsumerRetry();
+                return;
+            }
+            long sleepMillis = ConsumerBatch.computeBusyBackoffMillis(busyAttempt, 0L, 0L);
+            if (sleepMillis > 0L) {
+                try {
+                    Thread.sleep(sleepMillis);
+                }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    deferConsumerRetry();
+                    return;
+                }
+            }
+        }
+    }
+
+    private static AttemptResult processConsumerAttempt(int processId, boolean lastRun, ArrayList<Object[]> consumerData) {
         List<PendingEntitySpawnLog> pendingEntitySpawnLogs = new ArrayList<>();
         Map<UUID, EntitySpawnIdentity> entitySpawnIdentities = new LinkedHashMap<>();
         Map<UUID, Location> pendingEntityIdentityConfirmations = new LinkedHashMap<>();
@@ -298,7 +365,6 @@ public class Process {
         List<PendingEntityInteraction> pendingEntityInteractions = new ArrayList<>();
         List<EntityContainerRollbackRetry> pendingEntityContainerRollbacks = new ArrayList<>();
         ConsumerEntitySpawnUpdates entitySpawnUpdates = null;
-        ArrayList<Object[]> consumerData = null;
         Map<Integer, String[]> users = null;
         Map<Integer, Object> consumerObject = null;
         ConsumerWriteBatch writeBatch = null;
@@ -306,35 +372,22 @@ public class Process {
         Statement statement = null;
         boolean pauseClaimed = false;
         boolean processingStarted = false;
-        Object[] preparingEvent = null;
         boolean consumerDataCleared = false;
         boolean batchedDuckDBEntityEvent = false;
         int previousLockUpdate = lastLockUpdate;
         boolean lockUpdatePending = false;
         int processedThrough = 0;
-        if (Database.isRelationalLockLost() || Database.isClickHouseLockLost()) {
-            Consumer.haltPersistence();
-            return;
-        }
-        consumerData = Consumer.consumer.get(processId);
-        if (consumerData != null && consumerData.isEmpty() && ConfigHandler.databaseType.isDuckDB()
-                && ConfigHandler.databaseReachable && !isLockUpdateDue(lastRun)) {
-            currentConsumerSize = 0;
-            Consumer.consumer_id.put(processId, new Integer[] { 0, 0 });
-            if (!Consumer.hasPendingConsumerData() && !DuckDBRecovery.isPending() && !DuckDBRecovery.isHalted() && !DuckDBRecovery.hasPendingWork()) {
-                DuckDBRecovery.markHealthy();
-            }
-            return;
-        }
+        Throwable busyRetryFailure = null;
+        enterConsumerWriteScope();
         try {
             connection = Database.getConnection(false, 500);
             if (connection == null) {
                 deferUnavailableColumnarDatabase(processId);
-                return;
+                return AttemptResult.done();
             }
             pauseClaimed = Consumer.tryClaimConsumerPause();
             if (!pauseClaimed) {
-                return;
+                return AttemptResult.done();
             }
 
             statement = connection.createStatement();
@@ -353,14 +406,18 @@ public class Process {
                     writeBatch = Database.openConsumerWriteBatch(connection);
                     if (!beginConsumerTransaction(writeBatch)) {
                         deferConsumerRetry();
-                        return;
+                        return AttemptResult.done();
                     }
                     previousLockUpdate = lastLockUpdate;
                     updateLockTable(writeBatch, (lastRun ? 0 : 1));
                     lockUpdatePending = lastLockUpdate != previousLockUpdate;
-                    if (commit(writeBatch) != TransactionOutcome.COMMITTED) {
+                    CommitResult lockCommit = commitChecked(writeBatch);
+                    if (lockCommit.outcome != TransactionOutcome.COMMITTED) {
+                        if (shouldRetrySqliteBusy(writeBatch, lockCommit.failure)) {
+                            throw new SqliteBusySignal(lockCommit.failure, true);
+                        }
                         deferConsumerRetry();
-                        return;
+                        return AttemptResult.done();
                     }
                     lockUpdatePending = false;
                 }
@@ -368,16 +425,16 @@ public class Process {
                 if (!Consumer.hasPendingConsumerData() && !DuckDBRecovery.isPending() && !DuckDBRecovery.isHalted() && !DuckDBRecovery.hasPendingWork()) {
                     DuckDBRecovery.markHealthy();
                 }
-                return;
+                return AttemptResult.done();
             }
 
             ConsumerWriteBatch batch = Database.openConsumerWriteBatch(connection);
             writeBatch = batch;
 
-            boolean coalesceDuckDBPreflight = ConfigHandler.databaseType.isDuckDB();
+            boolean coalesceDuckDBPreflight = ConfigHandler.databaseType != null && ConfigHandler.databaseType.isDuckDB();
             if (!coalesceDuckDBPreflight && !beginConsumerTransaction(writeBatch)) {
                 deferConsumerRetry();
-                return;
+                return AttemptResult.done();
             }
 
             boolean hasUserPreflight = false;
@@ -394,90 +451,106 @@ public class Process {
                 if (data == null) {
                     continue;
                 }
-                preparingEvent = data;
-                if (coalesceDuckDBPreflight) {
-                    hasUserPreflight |= needsUserPreflight(data, users);
-                }
-                else {
-                    preflightUser(writeBatch, data, users);
-                    if (ConfigHandler.databaseType.isClickHouse() && writeBatch.shouldCommit()) {
-                        if (commit(writeBatch) != TransactionOutcome.COMMITTED) {
-                            failConsumerBatch(consumerData, users, consumerObject, 0, 0);
-                            return;
-                        }
-                        if (!beginConsumerTransaction(writeBatch)) {
-                            deferConsumerRetry();
-                            return;
+                try {
+                    if (coalesceDuckDBPreflight) {
+                        hasUserPreflight |= needsUserPreflight(data, users);
+                    }
+                    else {
+                        preflightUser(writeBatch, data, users);
+                        if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse() && writeBatch.shouldCommit()) {
+                            if (commit(writeBatch) != TransactionOutcome.COMMITTED) {
+                                failConsumerBatch(consumerData, users, consumerObject, 0, 0);
+                                return AttemptResult.done();
+                            }
+                            if (!beginConsumerTransaction(writeBatch)) {
+                                deferConsumerRetry();
+                                return AttemptResult.done();
+                            }
                         }
                     }
-                }
-                int action = (int) data[1];
-                hasEntitySpawnUpdates |= action == Process.ENTITY_SPAWN_UPDATE || action == Process.ENTITY_CONTAINER_TRANSITION_UPDATE;
-                hasEntitySpawnLogs |= action == Process.ENTITY_SPAWN_LOG;
-                hasEntityContainerTransactions |= action == Process.ENTITY_CONTAINER_TRANSACTION;
-                hasEntityInteractions |= action == Process.ENTITY_INTERACTION;
+                    int action = (int) data[1];
+                    hasEntitySpawnUpdates |= action == Process.ENTITY_SPAWN_UPDATE || action == Process.ENTITY_CONTAINER_TRANSITION_UPDATE;
+                    hasEntitySpawnLogs |= action == Process.ENTITY_SPAWN_LOG;
+                    hasEntityContainerTransactions |= action == Process.ENTITY_CONTAINER_TRANSACTION;
+                    hasEntityInteractions |= action == Process.ENTITY_INTERACTION;
 
-                if (action == Process.ENTITY_CONTAINER_TRANSACTION) {
-                    Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
-                    if (object instanceof EntityContainerTransaction) {
-                        entityIdentityUuids.add(((EntityContainerTransaction) object).getEntityUuid());
+                    if (action == Process.ENTITY_CONTAINER_TRANSACTION) {
+                        Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
+                        if (object instanceof EntityContainerTransaction) {
+                            entityIdentityUuids.add(((EntityContainerTransaction) object).getEntityUuid());
+                        }
                     }
-                }
-                else if (action == Process.ENTITY_INTERACTION) {
-                    Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
-                    if (object instanceof EntityInteraction) {
-                        entityIdentityUuids.add(((EntityInteraction) object).getEntityUuid());
+                    else if (action == Process.ENTITY_INTERACTION) {
+                        Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
+                        if (object instanceof EntityInteraction) {
+                            entityIdentityUuids.add(((EntityInteraction) object).getEntityUuid());
+                        }
                     }
-                }
-                else if (action == Process.ENTITY_SPAWN_LOG) {
-                    Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
-                    if (object instanceof EntitySpawnData) {
-                        UUID uuid = ((EntitySpawnData) object).getUuid();
-                        if (uuid != null) {
-                            entityIdentityUuids.add(uuid);
+                    else if (action == Process.ENTITY_SPAWN_LOG) {
+                        Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
+                        if (object instanceof EntitySpawnData) {
+                            UUID uuid = ((EntitySpawnData) object).getUuid();
+                            if (uuid != null) {
+                                entityIdentityUuids.add(uuid);
+                            }
+                        }
+                    }
+                    else if (action == Process.ENTITY_SPAWN_UPDATE || action == Process.ENTITY_CONTAINER_TRANSITION_UPDATE) {
+                        Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
+                        EntitySpawnData spawnData = getEntitySpawnUpdate(object);
+                        if (spawnData == null) {
+                            continue;
+                        }
+                        entitySpawnUpdateData.add(spawnData);
+                        entitySpawnUpdateIndexes.add(index);
+                        if (spawnData.getPreviousUuid() != null) {
+                            entityIdentityUuids.add(spawnData.getPreviousUuid());
+                        }
+                        if (spawnData.getTrackingRowId() > 0 && spawnData.getUuid() != null) {
+                            entityIdentityRowIds.add(spawnData.getTrackingRowId());
                         }
                     }
                 }
-                else if (action == Process.ENTITY_SPAWN_UPDATE || action == Process.ENTITY_CONTAINER_TRANSITION_UPDATE) {
-                    Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
-                    EntitySpawnData spawnData = getEntitySpawnUpdate(object);
-                    if (spawnData == null) {
-                        continue;
-                    }
-                    entitySpawnUpdateData.add(spawnData);
-                    entitySpawnUpdateIndexes.add(index);
-                    if (spawnData.getPreviousUuid() != null) {
-                        entityIdentityUuids.add(spawnData.getPreviousUuid());
-                    }
-                    if (spawnData.getTrackingRowId() > 0 && spawnData.getUuid() != null) {
-                        entityIdentityRowIds.add(spawnData.getTrackingRowId());
-                    }
+                catch (SqliteBusySignal | EventPreparationException e) {
+                    throw e;
+                }
+                catch (Exception e) {
+                    throw new EventPreparationException(data, e);
                 }
             }
-            preparingEvent = null;
 
             if (!coalesceDuckDBPreflight || hasUserPreflight) {
                 if (coalesceDuckDBPreflight) {
                     if (!beginConsumerTransaction(writeBatch)) {
                         deferConsumerRetry();
-                        return;
+                        return AttemptResult.done();
                     }
                     for (int index = 0; index < consumerDataSize; index++) {
                         Object[] data = consumerData.get(index);
                         if (data == null) {
                             continue;
                         }
-                        preparingEvent = data;
-                        preflightUser(writeBatch, data, users);
+                        try {
+                            preflightUser(writeBatch, data, users);
+                        }
+                        catch (SqliteBusySignal | EventPreparationException e) {
+                            throw e;
+                        }
+                        catch (Exception e) {
+                            throw new EventPreparationException(data, e);
+                        }
                     }
-                    preparingEvent = null;
                 }
                 previousLockUpdate = lastLockUpdate;
                 updateLockTable(writeBatch, (lastRun ? 0 : 1));
                 lockUpdatePending = lastLockUpdate != previousLockUpdate;
-                if (commit(writeBatch) != TransactionOutcome.COMMITTED) {
+                CommitResult preflightCommit = commitChecked(writeBatch);
+                if (preflightCommit.outcome != TransactionOutcome.COMMITTED) {
+                    if (shouldRetrySqliteBusy(writeBatch, preflightCommit.failure)) {
+                        throw new SqliteBusySignal(preflightCommit.failure, true);
+                    }
                     failConsumerBatch(consumerData, users, consumerObject, 0, 0);
-                    return;
+                    return AttemptResult.done();
                 }
                 lockUpdatePending = false;
             }
@@ -490,7 +563,7 @@ public class Process {
             // Scan through consumer data
             if (!beginConsumerTransaction(writeBatch)) {
                 deferConsumerRetry();
-                return;
+                return AttemptResult.done();
             }
             if (coalesceDuckDBPreflight && !hasUserPreflight) {
                 previousLockUpdate = lastLockUpdate;
@@ -502,44 +575,83 @@ public class Process {
                 entitySpawnUpdates.prefetch(entitySpawnUpdateData);
             }
             processingStarted = true;
+            int subbatchLimit = retrySubbatchLimits.getOrDefault(processId, 0);
+            int subbatchEventCount = 0;
             for (int i = 0; i < consumerDataSize; i++) {
                 Object[] data = consumerData.get(i);
                 if (data != null) {
-                    preparingEvent = data;
-                    int id = (int) data[0];
-                    int action = (int) data[1];
-                    Material blockType = (Material) data[2];
-                    int blockData = (int) data[3];
-                    Material replaceType = (Material) data[4];
-                    int replaceData = (int) data[5];
-                    int forceData = (int) data[6];
-                    boolean isolatedTransaction = requiresIsolatedDuckDBTransaction(action, action == ENTITY_SPAWN_UPDATE ? consumerObject.get(id) : null, entitySpawnIdentities);
-                    preparingEvent = null;
+                    int id;
+                    int action;
+                    Material blockType;
+                    int blockData;
+                    Material replaceType;
+                    int replaceData;
+                    int forceData;
+                    boolean isolatedTransaction;
+                    try {
+                        id = (int) data[0];
+                        action = (int) data[1];
+                        blockType = (Material) data[2];
+                        blockData = (int) data[3];
+                        replaceType = (Material) data[4];
+                        replaceData = (int) data[5];
+                        forceData = (int) data[6];
+                        isolatedTransaction = requiresIsolatedDuckDBTransaction(action, action == ENTITY_SPAWN_UPDATE ? consumerObject.get(id) : null, entitySpawnIdentities);
+                    }
+                    catch (EventPreparationException e) {
+                        throw e;
+                    }
+                    catch (Exception e) {
+                        throw new EventPreparationException(data, e);
+                    }
 
                     if (isolatedTransaction && i > processedThrough) {
-                        TransactionOutcome outcome = commit(writeBatch, consumerData, processedThrough, i);
-                        if (outcome == TransactionOutcome.COMMITTED) {
+                        CommitResult commitResult = commitSubbatch(processId, writeBatch, consumerData, processedThrough, i);
+                        if (commitResult.outcome == TransactionOutcome.COMMITTED) {
                             lockUpdatePending = false;
                             processedThrough = i;
+                            subbatchEventCount = 0;
                             batchedDuckDBEntityEvent = false;
                         }
-                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, outcome);
-                        if (outcome != TransactionOutcome.COMMITTED) {
-                            completeFailedConsumerBatch(consumerData, users, consumerObject, processedThrough, i, outcome == TransactionOutcome.RETAINED);
-                            return;
+                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome);
+                        if (commitResult.outcome != TransactionOutcome.COMMITTED) {
+                            if (commitResult.outcome == TransactionOutcome.RETAINED && shouldRetrySqliteBusy(writeBatch, commitResult.failure)) {
+                                discardProcessedConsumerData(consumerData, users, consumerObject, processedThrough);
+                                consumerDataCleared = consumerData.isEmpty();
+                                throw new SqliteBusySignal(commitResult.failure, true);
+                            }
+                            completeFailedSubbatch(processId, consumerData, users, consumerObject, processedThrough, i, commitResult);
+                            return AttemptResult.done();
                         }
                         if (!beginConsumerTransaction(writeBatch)) {
                             retryConsumerBatch(consumerData, users, consumerObject, processedThrough);
-                            return;
+                            return AttemptResult.done();
                         }
                     }
 
-                    preparingEvent = data;
-                    Object payload = consumerObject.get(id);
-                    if (users.get(id) != null && payload != null) {
-                        String user = users.get(id)[0];
-                        Object object = QueuePayload.primary(payload);
+                    subbatchEventCount++;
+                    Object payload;
+                    String[] userData;
+                    boolean processEntry;
+                    String user = null;
+                    Object object = null;
+                    try {
+                        payload = consumerObject.get(id);
+                        userData = users.get(id);
+                        processEntry = userData != null && payload != null;
+                        if (processEntry) {
+                            user = userData[0];
+                            object = QueuePayload.primary(payload);
+                        }
+                    }
+                    catch (EventPreparationException e) {
+                        throw e;
+                    }
+                    catch (Exception e) {
+                        throw new EventPreparationException(data, e);
+                    }
 
+                    if (processEntry) {
                         try {
                             switch (action) {
                                 case Process.BLOCK_BREAK:
@@ -745,91 +857,103 @@ public class Process {
                                     }
                                     break;
                             }
-                            if (ConfigHandler.databaseType.isDuckDB() && !isolatedTransaction && isDuckDBEntityBatchAction(action)) {
+                            if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isDuckDB() && !isolatedTransaction && isDuckDBEntityBatchAction(action)) {
                                 batchedDuckDBEntityEvent = true;
                             }
-
-                            preparingEvent = null;
-                            // Commit full or interrupted batches before continuing.
-                            boolean interrupted = Consumer.interrupt;
-                            boolean batchLimitReached = writeBatch.shouldCommit()
-                                    || (batchedDuckDBEntityEvent && i + 1 - processedThrough >= DUCKDB_ENTITY_BATCH_SIZE);
-                            if ((interrupted || batchLimitReached) && !isolatedTransaction) {
-                                int batchStart = processedThrough;
-                                TransactionOutcome outcome = commit(writeBatch, consumerData, processedThrough, i + 1);
-                                if (outcome == TransactionOutcome.COMMITTED) {
-                                    lockUpdatePending = false;
-                                    processedThrough = i + 1;
-                                    batchedDuckDBEntityEvent = false;
-                                }
-                                completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, outcome);
-                                if (outcome != TransactionOutcome.COMMITTED) {
-                                    completeFailedConsumerBatch(consumerData, users, consumerObject, processedThrough, i + 1, outcome == TransactionOutcome.RETAINED);
-                                    return;
-                                }
-                                if (ConfigHandler.databaseType.isClickHouse()) {
-                                    releaseProcessedConsumerData(consumerData, users, consumerObject, batchStart, processedThrough);
-                                }
-                                boolean backlog = batchLimitReached && ConfigHandler.databaseType.isClickHouse() && i + 1 < consumerDataSize;
-                                int continuationDelay = interrupted ? consumerDelay(true, true) : (backlog ? consumerDelay(true) : 0);
-                                if (continuationDelay > 0) {
-                                    try {
-                                        Thread.sleep(continuationDelay);
-                                    }
-                                    catch (InterruptedException exception) {
-                                        Thread.currentThread().interrupt();
-                                        retryConsumerBatch(consumerData, users, consumerObject, processedThrough);
-                                        return;
-                                    }
-                                }
-                                if (!beginConsumerTransaction(writeBatch)) {
-                                    retryConsumerBatch(consumerData, users, consumerObject, processedThrough);
-                                    return;
-                                }
-                                if (entitySpawnUpdates != null) {
-                                    int firstRemaining = 0;
-                                    while (firstRemaining < entitySpawnUpdateIndexes.size() && entitySpawnUpdateIndexes.get(firstRemaining) <= i) {
-                                        firstRemaining++;
-                                    }
-                                    if (firstRemaining > 0) {
-                                        entitySpawnUpdateIndexes.subList(0, firstRemaining).clear();
-                                        entitySpawnUpdateData.subList(0, firstRemaining).clear();
-                                    }
-                                    if (!entitySpawnUpdateData.isEmpty()) {
-                                        entitySpawnUpdates.prefetch(entitySpawnUpdateData);
-                                    }
-                                }
-                            }
+                        }
+                        catch (SqliteBusySignal | EventPreparationException e) {
+                            throw e;
                         }
                         catch (Exception e) {
-                            if (ConfigHandler.databaseType.isColumnar()) {
-                                throw e;
-                            }
-                            ErrorReporter.report(e);
-                        }
-
-                        // If database connection goes missing, abort and roll back the transaction
-                        if (statement.isClosed()) {
-                            throw new IllegalStateException("Database connection closed during consumer processing");
+                            throw new EventPreparationException(data, e);
                         }
                     }
 
-                    preparingEvent = null;
-                    if (isolatedTransaction) {
-                        TransactionOutcome outcome = commit(writeBatch, consumerData, processedThrough, i + 1);
-                        if (outcome == TransactionOutcome.COMMITTED) {
+                    // Commit full or interrupted batches before continuing.
+                    boolean interrupted = Consumer.interrupt;
+                    boolean subbatchLimitReached = subbatchLimit > 0 && subbatchEventCount >= subbatchLimit && i + 1 < consumerDataSize;
+                    boolean batchLimitReached = writeBatch.shouldCommit()
+                            || subbatchLimitReached
+                            || (batchedDuckDBEntityEvent && i + 1 - processedThrough >= DUCKDB_ENTITY_BATCH_SIZE);
+                    if ((interrupted || batchLimitReached) && !isolatedTransaction) {
+                        int batchStart = processedThrough;
+                        CommitResult commitResult = commitSubbatch(processId, writeBatch, consumerData, processedThrough, i + 1);
+                        if (commitResult.outcome == TransactionOutcome.COMMITTED) {
                             lockUpdatePending = false;
                             processedThrough = i + 1;
+                            subbatchEventCount = 0;
                             batchedDuckDBEntityEvent = false;
                         }
-                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, outcome);
-                        if (outcome != TransactionOutcome.COMMITTED) {
-                            completeFailedConsumerBatch(consumerData, users, consumerObject, processedThrough, i + 1, outcome == TransactionOutcome.RETAINED);
-                            return;
+                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome);
+                        if (commitResult.outcome != TransactionOutcome.COMMITTED) {
+                            if (commitResult.outcome == TransactionOutcome.RETAINED && shouldRetrySqliteBusy(writeBatch, commitResult.failure)) {
+                                discardProcessedConsumerData(consumerData, users, consumerObject, processedThrough);
+                                consumerDataCleared = consumerData.isEmpty();
+                                throw new SqliteBusySignal(commitResult.failure, true);
+                            }
+                            completeFailedSubbatch(processId, consumerData, users, consumerObject, processedThrough, i + 1, commitResult);
+                            return AttemptResult.done();
+                        }
+                        if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse()) {
+                            releaseProcessedConsumerData(consumerData, users, consumerObject, batchStart, processedThrough);
+                        }
+                        boolean backlog = batchLimitReached && ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse() && i + 1 < consumerDataSize;
+                        int continuationDelay = interrupted ? consumerDelay(true, true) : (backlog ? consumerDelay(true) : 0);
+                        if (continuationDelay > 0) {
+                            try {
+                                Thread.sleep(continuationDelay);
+                            }
+                            catch (InterruptedException exception) {
+                                Thread.currentThread().interrupt();
+                                retryConsumerBatch(consumerData, users, consumerObject, processedThrough);
+                                return AttemptResult.done();
+                            }
                         }
                         if (!beginConsumerTransaction(writeBatch)) {
                             retryConsumerBatch(consumerData, users, consumerObject, processedThrough);
-                            return;
+                            return AttemptResult.done();
+                        }
+                        if (entitySpawnUpdates != null) {
+                            int firstRemaining = 0;
+                            while (firstRemaining < entitySpawnUpdateIndexes.size() && entitySpawnUpdateIndexes.get(firstRemaining) <= i) {
+                                firstRemaining++;
+                            }
+                            if (firstRemaining > 0) {
+                                entitySpawnUpdateIndexes.subList(0, firstRemaining).clear();
+                                entitySpawnUpdateData.subList(0, firstRemaining).clear();
+                            }
+                            if (!entitySpawnUpdateData.isEmpty()) {
+                                entitySpawnUpdates.prefetch(entitySpawnUpdateData);
+                            }
+                        }
+                    }
+
+                    // If database connection goes missing, abort and roll back the transaction
+                    if (statement.isClosed()) {
+                        throw new IllegalStateException("Database connection closed during consumer processing");
+                    }
+
+                    if (isolatedTransaction) {
+                        CommitResult commitResult = commitSubbatch(processId, writeBatch, consumerData, processedThrough, i + 1);
+                        if (commitResult.outcome == TransactionOutcome.COMMITTED) {
+                            lockUpdatePending = false;
+                            processedThrough = i + 1;
+                            subbatchEventCount = 0;
+                            batchedDuckDBEntityEvent = false;
+                        }
+                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome);
+                        if (commitResult.outcome != TransactionOutcome.COMMITTED) {
+                            if (commitResult.outcome == TransactionOutcome.RETAINED && shouldRetrySqliteBusy(writeBatch, commitResult.failure)) {
+                                discardProcessedConsumerData(consumerData, users, consumerObject, processedThrough);
+                                consumerDataCleared = consumerData.isEmpty();
+                                throw new SqliteBusySignal(commitResult.failure, true);
+                            }
+                            completeFailedSubbatch(processId, consumerData, users, consumerObject, processedThrough, i + 1, commitResult);
+                            return AttemptResult.done();
+                        }
+                        if (!beginConsumerTransaction(writeBatch)) {
+                            retryConsumerBatch(consumerData, users, consumerObject, processedThrough);
+                            return AttemptResult.done();
                         }
                     }
                 }
@@ -837,54 +961,82 @@ public class Process {
             }
 
             // commit data to database
-            TransactionOutcome outcome = commit(writeBatch, consumerData, processedThrough, consumerData.size());
-            if (outcome == TransactionOutcome.COMMITTED) {
+            CommitResult commitResult = commitSubbatch(processId, writeBatch, consumerData, processedThrough, consumerData.size());
+            if (commitResult.outcome == TransactionOutcome.COMMITTED) {
                 lockUpdatePending = false;
                 processedThrough = consumerData.size();
             }
-            completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, outcome);
-            if (outcome != TransactionOutcome.COMMITTED) {
-                completeFailedConsumerBatch(consumerData, users, consumerObject, processedThrough, consumerData.size(), outcome == TransactionOutcome.RETAINED);
-                return;
+            completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome);
+            if (commitResult.outcome != TransactionOutcome.COMMITTED) {
+                if (commitResult.outcome == TransactionOutcome.RETAINED && shouldRetrySqliteBusy(writeBatch, commitResult.failure)) {
+                    discardProcessedConsumerData(consumerData, users, consumerObject, processedThrough);
+                    consumerDataCleared = consumerData.isEmpty();
+                    throw new SqliteBusySignal(commitResult.failure, true);
+                }
+                completeFailedSubbatch(processId, consumerData, users, consumerObject, processedThrough, consumerData.size(), commitResult);
+                return AttemptResult.done();
             }
             clearConsumerData(consumerData, users, consumerObject);
+            retrySubbatchLimits.remove(processId);
             consumerDataCleared = true;
         }
         catch (Exception e) {
-            if (Database.isLockOwnershipFailure(e)) {
-                Consumer.haltPersistence();
+            if (e instanceof SqliteBusySignal && ((SqliteBusySignal) e).handled) {
+                busyRetryFailure = e.getCause();
             }
-            boolean recoveryRequested = DuckDBRecovery.request(e);
-            if (writeBatch != null && Consumer.transacting) {
-                writeBatch.rollback();
-            }
-            if (processingStarted && !consumerDataCleared && consumerData != null && users != null && consumerObject != null) {
-                try {
-                    completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, TransactionOutcome.RETAINED);
-                    discardProcessedConsumerData(consumerData, users, consumerObject, processedThrough);
-                    consumerDataCleared = consumerData.isEmpty();
+            else {
+                Throwable failure = e instanceof SqliteBusySignal && e.getCause() != null ? e.getCause() : e;
+                if (Database.isLockOwnershipFailure(failure)) {
+                    Consumer.haltPersistence();
                 }
-                catch (Exception cleanupException) {
-                    e.addSuppressed(cleanupException);
+                boolean recoveryRequested = DuckDBRecovery.request(failure);
+                if (writeBatch != null && Consumer.transacting) {
+                    writeBatch.rollback();
                 }
-            }
-            if (!recoveryRequested) {
-                if (!DuckDBRecovery.isPending() && !Consumer.isPersistenceHalted()
-                        && preparingEvent != null && shouldLimitEventRetries(e)
-                        && eventFailures.merge(preparingEvent, 1, Integer::sum) >= MAX_EVENT_FAILURES) {
+                if (processingStarted && !consumerDataCleared && consumerData != null && users != null && consumerObject != null) {
                     try {
-                        discardFailedConsumerData(processId, consumerData, users, consumerObject, preparingEvent, e);
+                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, TransactionOutcome.RETAINED);
+                        discardProcessedConsumerData(consumerData, users, consumerObject, processedThrough);
                         consumerDataCleared = consumerData.isEmpty();
-                        ErrorReporter.report(new IllegalStateException("Dropped consumer record after " + MAX_EVENT_FAILURES + " failed attempts", e));
                     }
                     catch (Exception cleanupException) {
-                        e.addSuppressed(cleanupException);
+                        failure.addSuppressed(cleanupException);
                     }
                 }
-                Database.reportDatabaseFailure(e);
+                boolean sqliteBusy = !recoveryRequested
+                        && ConfigHandler.databaseType != null
+                        && ConfigHandler.databaseType.isSQLite()
+                        && isSqliteBusy(failure);
+                if (sqliteBusy && !Consumer.isPersistenceHalted()
+                        && !Consumer.isShutdownDrainStopped()
+                        && !Thread.currentThread().isInterrupted()) {
+                    busyRetryFailure = failure;
+                }
+                else if (!recoveryRequested) {
+                    EventPreparationException preparation = EventPreparationException.find(failure);
+                    Object[] failedEvent = preparation != null && preparation.entry() instanceof Object[]
+                            ? (Object[]) preparation.entry()
+                            : null;
+                    if (!DuckDBRecovery.isPending() && !Consumer.isPersistenceHalted()
+                            && !Database.isLockOwnershipFailure(failure)
+                            && failedEvent != null
+                            && EventPreparationException.shouldLimitRetries(failure, ConfigHandler.databaseType)
+                            && eventFailures.merge(failedEvent, 1, Integer::sum) >= MAX_EVENT_FAILURES) {
+                        try {
+                            discardFailedConsumerData(processId, consumerData, users, consumerObject, failedEvent, failure instanceof Exception ? (Exception) failure : e);
+                            consumerDataCleared = consumerData.isEmpty();
+                            ErrorReporter.report(new IllegalStateException("Dropped consumer record after " + MAX_EVENT_FAILURES + " failed attempts", failure));
+                        }
+                        catch (Exception cleanupException) {
+                            failure.addSuppressed(cleanupException);
+                        }
+                    }
+                    Database.reportDatabaseFailure(failure);
+                }
             }
         }
         finally {
+            exitConsumerWriteScope();
             if (lockUpdatePending) {
                 lastLockUpdate = previousLockUpdate;
             }
@@ -930,6 +1082,7 @@ public class Process {
         else if (!Consumer.isPersistenceHalted()) {
             deferConsumerRetry();
         }
+        return busyRetryFailure != null ? AttemptResult.retry(busyRetryFailure) : AttemptResult.done();
     }
 
     private static void bindPendingEntitySpawnIdentities(ArrayList<Object[]> consumerData, Map<Integer, Object> consumerObjects, Map<UUID, EntitySpawnIdentity> identities, Map<Integer, EntitySpawnIdentity> identitiesByRowId) {
@@ -1109,6 +1262,9 @@ public class Process {
             if (Database.isLockOwnershipFailure(e)) {
                 Consumer.haltPersistence();
             }
+            if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isSQLite() && isSqliteBusy(e)) {
+                throw new SqliteBusySignal(e, false);
+            }
             Database.reportDatabaseFailure(e);
             return false;
         }
@@ -1126,7 +1282,7 @@ public class Process {
         if (!hasUuid && data.length > 1 && data[1] instanceof Integer && Config.getGlobal().API_ENABLED && resolvesUserAfterPreLog((Integer) data[1])) {
             return false;
         }
-        return user != null && ((ConfigHandler.databaseType.isClickHouse() && hasUuid)
+        return user != null && ((ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse() && hasUuid)
                 || ConfigHandler.playerIdCache.get(user.toLowerCase(Locale.ROOT)) == null);
     }
 
@@ -1335,77 +1491,54 @@ public class Process {
         consumerObject.remove(id);
     }
 
-    private static boolean shouldLimitEventRetries(Throwable failure) {
-        if (Database.isLockOwnershipFailure(failure)) {
-            return false;
+    private static void completeFailedSubbatch(int processId, ArrayList<Object[]> consumerData,
+            Map<Integer, String[]> users, Map<Integer, Object> consumerObject,
+            int processedThrough, int attemptedThrough, CommitResult commitResult) {
+        if (commitResult.outcome == TransactionOutcome.RETAINED) {
+            completeFailedConsumerBatch(consumerData, users, consumerObject, processedThrough, attemptedThrough, true);
+            return;
         }
-        if (!ConfigHandler.databaseType.isDuckDB()) {
-            return isPermanentPreparationFailure(failure);
+        if (commitResult.isolatedPoisonEntry != null) {
+            discardProcessedConsumerData(consumerData, users, consumerObject, processedThrough);
+            Exception failure = commitResult.failure instanceof Exception
+                    ? (Exception) commitResult.failure
+                    : new IllegalStateException("Consumer transaction failed", commitResult.failure);
+            discardFailedConsumerData(processId, consumerData, users, consumerObject, commitResult.isolatedPoisonEntry, failure);
+            retrySubbatchLimits.remove(processId);
+            deferConsumerRetry();
+            return;
         }
-        Set<Throwable> visited = new HashSet<>();
-        ArrayDeque<Throwable> pending = new ArrayDeque<>();
-        if (failure != null) {
-            pending.add(failure);
-        }
-        while (!pending.isEmpty()) {
-            failure = pending.removeLast();
-            if (!visited.add(failure)) {
-                continue;
-            }
-            if (failure instanceof SQLNonTransientConnectionException || failure instanceof SQLTransientConnectionException
-                    || failure instanceof SQLRecoverableException || failure instanceof InterruptedException) {
-                return false;
-            }
-            if (failure instanceof SQLException) {
-                String state = ((SQLException) failure).getSQLState();
-                if (state != null && state.startsWith("08")) {
-                    return false;
-                }
-                SQLException next = ((SQLException) failure).getNextException();
-                if (next != null) {
-                    pending.add(next);
-                }
-            }
-            if (failure.getCause() != null) {
-                pending.add(failure.getCause());
-            }
-        }
-        return true;
+        completeFailedConsumerBatch(consumerData, users, consumerObject, processedThrough, attemptedThrough, false);
     }
 
-    private static boolean isPermanentPreparationFailure(Throwable failure) {
-        Set<Throwable> visited = new HashSet<>();
-        ArrayDeque<Throwable> pending = new ArrayDeque<>();
-        if (failure != null) {
-            pending.add(failure);
-        }
-        boolean sqlFailure = false;
-        while (!pending.isEmpty()) {
-            failure = pending.removeLast();
-            if (!visited.add(failure)) {
-                continue;
-            }
-            if (failure instanceof IllegalArgumentException || failure instanceof ClassCastException
-                    || failure instanceof NullPointerException || failure instanceof IndexOutOfBoundsException
-                    || failure instanceof ArithmeticException
-                    || failure instanceof DataTruncation
-                    || (failure instanceof SQLNonTransientException && !(failure instanceof SQLNonTransientConnectionException))
-                    || (ConfigHandler.databaseType.isClickHouse() && failure instanceof SQLException
-                            && ((SQLException) failure).getErrorCode() == CLICKHOUSE_ACCESS_DENIED)) {
-                return true;
-            }
-            if (failure instanceof SQLException) {
-                sqlFailure = true;
-                SQLException next = ((SQLException) failure).getNextException();
-                if (next != null) {
-                    pending.add(next);
-                }
-            }
-            if (failure.getCause() != null) {
-                pending.add(failure.getCause());
+    private static boolean shouldRetrySqliteBusy(ConsumerWriteBatch writeBatch, Throwable failure) {
+        return ConfigHandler.databaseType != null
+                && ConfigHandler.databaseType.isSQLite()
+                && isSqliteBusy(failure)
+                && !writeBatch.wasCommitAttempted()
+                && !Consumer.isPersistenceHalted()
+                && !Consumer.isShutdownDrainStopped()
+                && !Thread.currentThread().isInterrupted();
+    }
+
+    private static int countNonNullEntries(List<Object[]> data, int fromIndex, int toIndex) {
+        int count = 0;
+        for (int index = fromIndex; index < toIndex; index++) {
+            if (data.get(index) != null) {
+                count++;
             }
         }
-        return !sqlFailure;
+        return count;
+    }
+
+    private static Object[] firstNonNullEntry(List<Object[]> data, int fromIndex, int toIndex) {
+        for (int index = fromIndex; index < toIndex; index++) {
+            Object[] event = data.get(index);
+            if (event != null) {
+                return event;
+            }
+        }
+        return null;
     }
 
     private static void logEntityInteraction(ConsumerWriteBatch batch,
@@ -1514,7 +1647,10 @@ public class Process {
         return false;
     }
 
-    private static TransactionOutcome failedCommitOutcome(ConsumerWriteBatch batch) {
+    private static TransactionOutcome failedCommitOutcome(ConsumerWriteBatch batch, Throwable failure) {
+        if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isSQLite() && isSqliteBusy(failure)) {
+            return TransactionOutcome.RETAINED;
+        }
         return !batch.wasCommitAttempted() || batch.wasCommitDefinitelyRejected() ? TransactionOutcome.RETAINED : TransactionOutcome.DISCARDED;
     }
 
@@ -1553,44 +1689,103 @@ public class Process {
     }
 
     private static TransactionOutcome commit(ConsumerWriteBatch batch) {
+        return commitChecked(batch).outcome;
+    }
+
+    private static CommitResult commitChecked(ConsumerWriteBatch batch) {
         try {
             boolean committed = batch.commit();
             if (committed) {
-                return TransactionOutcome.COMMITTED;
+                return CommitResult.committed();
             }
-            if (Database.isLockOwnershipFailure(batch.getCommitFailure())) {
+            Throwable failure = batch.getCommitFailure();
+            if (Database.isLockOwnershipFailure(failure)) {
                 Consumer.haltPersistence();
             }
-            return failedCommitOutcome(batch);
+            return new CommitResult(failedCommitOutcome(batch, failure), failure, null);
         }
         catch (Exception e) {
             if (Database.isLockOwnershipFailure(e)) {
                 Consumer.haltPersistence();
             }
-            Database.reportDatabaseFailure(e);
+            boolean sqliteBusy = ConfigHandler.databaseType != null && ConfigHandler.databaseType.isSQLite() && isSqliteBusy(e);
+            if (!sqliteBusy || batch.wasCommitAttempted()) {
+                Database.reportDatabaseFailure(e);
+            }
             batch.rollback();
-            return failedCommitOutcome(batch);
+            return new CommitResult(failedCommitOutcome(batch, e), e, null);
         }
     }
 
-    private static TransactionOutcome commit(ConsumerWriteBatch batch, List<Object[]> data, int fromIndex, int toIndex) {
-        TransactionOutcome outcome = commit(batch);
-        if (outcome == TransactionOutcome.RETAINED && ConfigHandler.databaseType.isDuckDB() && !DuckDBRecovery.isPending()
+    private static CommitResult commitSubbatch(int processId, ConsumerWriteBatch batch, List<Object[]> data, int fromIndex, int toIndex) {
+        CommitResult result = commitChecked(batch);
+        if (result.outcome == TransactionOutcome.RETAINED
+                && (ConfigHandler.databaseType == null || !ConfigHandler.databaseType.isClickHouse())
+                && !DuckDBRecovery.isPending()
                 && !Consumer.isPersistenceHalted()
-                && shouldLimitEventRetries(batch.getCommitFailure())) {
-            for (int index = fromIndex; index < toIndex; index++) {
-                Object[] event = data.get(index);
-                if (event != null) {
-                    if (transactionFailures.merge(event, 1, Integer::sum) >= MAX_TRANSACTION_FAILURES) {
-                        ErrorReporter.report(new IllegalStateException("Dropped " + (toIndex - fromIndex)
-                                + " consumer record(s) after " + MAX_TRANSACTION_FAILURES + " failed transaction attempts", batch.getCommitFailure()));
-                        return TransactionOutcome.DISCARDED;
-                    }
-                    break;
-                }
+                && !Database.isLockOwnershipFailure(result.failure)
+                && EventPreparationException.shouldLimitRetries(result.failure, ConfigHandler.databaseType)) {
+            int subbatchCount = countNonNullEntries(data, fromIndex, toIndex);
+            if (subbatchCount > 1) {
+                retrySubbatchLimits.put(processId, Math.max(1, subbatchCount / 2));
+                return result;
+            }
+            Object[] isolatedEvent = firstNonNullEntry(data, fromIndex, toIndex);
+            if (isolatedEvent != null
+                    && transactionFailures.merge(isolatedEvent, 1, Integer::sum) >= MAX_TRANSACTION_FAILURES) {
+                ErrorReporter.report(new IllegalStateException("Dropped consumer record after " + MAX_TRANSACTION_FAILURES
+                        + " failed transaction attempts", result.failure));
+                return new CommitResult(TransactionOutcome.DISCARDED, result.failure, isolatedEvent);
             }
         }
-        return outcome;
+        return result;
+    }
+
+    private static final class AttemptResult {
+
+        private final boolean retrySqliteBusy;
+        private final Throwable busyFailure;
+
+        private AttemptResult(boolean retrySqliteBusy, Throwable busyFailure) {
+            this.retrySqliteBusy = retrySqliteBusy;
+            this.busyFailure = busyFailure;
+        }
+
+        private static AttemptResult done() {
+            return new AttemptResult(false, null);
+        }
+
+        private static AttemptResult retry(Throwable busyFailure) {
+            return new AttemptResult(true, busyFailure);
+        }
+    }
+
+    private static final class CommitResult {
+
+        private final TransactionOutcome outcome;
+        private final Throwable failure;
+        private final Object[] isolatedPoisonEntry;
+
+        private CommitResult(TransactionOutcome outcome, Throwable failure, Object[] isolatedPoisonEntry) {
+            this.outcome = outcome;
+            this.failure = failure;
+            this.isolatedPoisonEntry = isolatedPoisonEntry;
+        }
+
+        private static CommitResult committed() {
+            return new CommitResult(TransactionOutcome.COMMITTED, null, null);
+        }
+    }
+
+    private static final class SqliteBusySignal extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+        private final boolean handled;
+
+        private SqliteBusySignal(Throwable cause, boolean handled) {
+            super(null, cause, false, false);
+            this.handled = handled;
+        }
     }
 
     private static final class PendingEntityContainerTransaction {

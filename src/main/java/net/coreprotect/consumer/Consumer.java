@@ -308,12 +308,19 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     }
 
     public static void clearDatabaseReloadPause() {
+        boolean notifyConsumer = false;
         synchronized (rollbackPurgeGate) {
-            if (!databaseReloadBlockedForShutdown && !CoreProtectRuntime.active().isDatabaseReopenRequired()) {
+            if (!isPersistenceHalted() && !CoreProtectRuntime.active().isDatabaseReopenRequired()) {
                 databaseReloadPaused = false;
                 if (!ConfigHandler.converterRunning) {
                     setMaintenancePaused(false);
                 }
+                notifyConsumer = true;
+            }
+        }
+        if (notifyConsumer) {
+            synchronized (consumerDelayMonitor) {
+                consumerDelayMonitor.notifyAll();
             }
         }
     }
@@ -382,15 +389,22 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             }
         }
         finally {
+            boolean notifyConsumer = false;
             synchronized (rollbackPurgeGate) {
-                if (resumePersistence && !databaseReloadBlockedForShutdown) {
+                if (resumePersistence && !isPersistenceHalted()) {
                     databaseReloadPaused = false;
                     if (!ConfigHandler.converterRunning) {
                         setMaintenancePaused(false);
                     }
+                    notifyConsumer = true;
                 }
                 databaseReloadRunning = false;
                 CoreProtectRuntime.active().endLegacyReload(resumePersistence);
+            }
+            if (notifyConsumer) {
+                synchronized (consumerDelayMonitor) {
+                    consumerDelayMonitor.notifyAll();
+                }
             }
         }
     }
@@ -632,6 +646,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     public void run() {
         boolean lastRun = false;
         boolean[] drained = { true, true };
+        boolean[] stalled = { false, false };
 
         while (!isShutdownDrainStopped()
                 && (ConfigHandler.serverRunning || ConfigHandler.converterRunning || !lastRun || hasPendingConsumerData())) {
@@ -668,7 +683,8 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                         currentConsumer = 0;
                     }
                 }
-                long delayMillis = consumerDelay(lastRun || !drained[0] || !drained[1]);
+                boolean hasBacklog = lastRun || !drained[0] || !drained[1] || hasPendingConsumerData();
+                long delayMillis = consumerDelay(hasBacklog, stalled[0] || stalled[1]);
                 if (delayMillis > 0L) {
                     synchronized (consumerDelayMonitor) {
                         if (!isShutdownDrainStopped() && !DuckDBRecovery.isPending()) {
@@ -679,11 +695,20 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 if (!pauseConsumer(process_id)) {
                     continue;
                 }
+                int beforeSize = getConsumerSize(process_id);
                 try {
                     processConsumerBatch(process_id, lastRun);
                 }
                 finally {
-                    drained[process_id] = getConsumerSize(process_id) == 0;
+                    int afterSize = getConsumerSize(process_id);
+                    drained[process_id] = afterSize == 0;
+                    if (beforeSize > 0 && afterSize < beforeSize) {
+                        stalled[0] = false;
+                        stalled[1] = false;
+                    }
+                    else {
+                        stalled[process_id] = beforeSize > 0 && afterSize >= beforeSize;
+                    }
                 }
             }
             catch (InterruptedException e) {

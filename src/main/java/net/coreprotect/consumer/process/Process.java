@@ -92,6 +92,8 @@ public class Process {
     private static final int MAX_EVENT_FAILURES = 3;
     private static final int MAX_TRANSACTION_FAILURES = 3;
     private static final int DUCKDB_ENTITY_BATCH_SIZE = 1000;
+    private static final int DEFAULT_LOCK_UPDATE_INTERVAL_SECONDS = 15;
+    private static final int CLICKHOUSE_LOCK_UPDATE_INTERVAL_SECONDS = 5;
     private static final int CLICKHOUSE_ACCESS_DENIED = 497;
     private static final int SQLITE_ERROR_BUSY = 5;
     private static final int SQLITE_ERROR_LOCKED = 6;
@@ -220,8 +222,12 @@ public class Process {
     }
 
     public static int consumerDelay(boolean backlog) {
+        return consumerDelay(backlog, false);
+    }
+
+    public static int consumerDelay(boolean backlog, boolean stalled) {
         if (backlog) {
-            return 500;
+            return stalled ? 500 : 0;
         }
         DatabaseType databaseType = ConfigHandler.databaseType;
         if (databaseType == null) {
@@ -262,6 +268,12 @@ public class Process {
         return (global != null && !global.DATABASE_LOCK) || Database.isMigrationLeaseActive();
     }
 
+    private static int lockUpdateIntervalSeconds() {
+        return ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse()
+                ? CLICKHOUSE_LOCK_UPDATE_INTERVAL_SECONDS
+                : DEFAULT_LOCK_UPDATE_INTERVAL_SECONDS;
+    }
+
     private static boolean isLockUpdateDue(boolean lastRun) {
         if (shouldSkipDatabaseLockUpdate()) {
             return false;
@@ -270,7 +282,7 @@ public class Process {
             return true;
         }
         int unixTimestamp = (int) (System.currentTimeMillis() / 1000L);
-        return unixTimestamp - lastLockUpdate >= 15;
+        return unixTimestamp - lastLockUpdate >= lockUpdateIntervalSeconds();
     }
 
     protected static void updateLockTable(ConsumerWriteBatch batch, int locked) {
@@ -280,7 +292,7 @@ public class Process {
         try {
             int unixTimestamp = (int) (System.currentTimeMillis() / 1000L);
             int timeSinceLastUpdate = unixTimestamp - lastLockUpdate;
-            if (timeSinceLastUpdate >= 15 || locked == 0) {
+            if (timeSinceLastUpdate >= lockUpdateIntervalSeconds() || locked == 0) {
                 batch.updateDatabaseLock(locked, unixTimestamp);
                 lastLockUpdate = unixTimestamp;
             }
@@ -773,9 +785,10 @@ public class Process {
                                     releaseProcessedConsumerData(consumerData, users, consumerObject, batchStart, processedThrough);
                                 }
                                 boolean backlog = batchLimitReached && ConfigHandler.databaseType.isClickHouse() && i + 1 < consumerDataSize;
-                                if (interrupted || backlog) {
+                                int continuationDelay = interrupted ? consumerDelay(true, true) : (backlog ? consumerDelay(true) : 0);
+                                if (continuationDelay > 0) {
                                     try {
-                                        Thread.sleep(consumerDelay(true));
+                                        Thread.sleep(continuationDelay);
                                     }
                                     catch (InterruptedException exception) {
                                         Thread.currentThread().interrupt();

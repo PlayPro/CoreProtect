@@ -1342,7 +1342,7 @@ public final class CoreProtectRuntime {
         boolean finishDeferred;
         synchronized (operationMonitor) {
             databaseReloadRunning = false;
-            if (resumePersistence && !shuttingDown && !operationGate.isAdmissionClosed() && !databaseReloadBlockedForShutdown) {
+            if (resumePersistence && !isEffectivePersistenceHaltedLocked()) {
                 databaseReloadPaused = false;
                 databaseReopenRequired = false;
                 retainedDatabaseLockTarget = null;
@@ -1692,7 +1692,7 @@ public final class CoreProtectRuntime {
 
     private boolean shouldResumePersistenceOnPreInitFailure(boolean resumePersistenceAfterCancellation) {
         synchronized (operationMonitor) {
-            if (shuttingDown || operationGate.isAdmissionClosed() || databaseReloadBlockedForShutdown || databaseReopenRequired) {
+            if (isEffectivePersistenceHaltedLocked() || databaseReopenRequired) {
                 return false;
             }
             return resumePersistenceAfterCancellation;

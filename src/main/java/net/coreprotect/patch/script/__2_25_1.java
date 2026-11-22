@@ -162,6 +162,7 @@ public class __2_25_1 implements PatchScript {
                 execute(connection, "ALTER TABLE " + source + " MATERIALIZE INDEX entity_spawn_rowid_idx SETTINGS mutations_sync=2");
             }
             execute(connection, "ALTER TABLE " + source + " ADD CONSTRAINT IF NOT EXISTS coreprotect_write_version CHECK write_version=" + ClickHouseSchema.VERSION);
+            ensurePublicationReceipt(connection, database, prefix);
             ClickHouseSchema.validatePhysicalSchema(connection, database, prefix);
             if (writer != null) {
                 writer.verifyWriteOwnership(connection);
@@ -181,6 +182,9 @@ public class __2_25_1 implements PatchScript {
             }
             ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, true);
         }
+        else {
+            ensurePublicationReceipt(connection, database, prefix);
+        }
         ClickHouseSchema.validatePhysicalSchema(connection, database, prefix);
         if (writer != null) {
             writer.verifyWriteOwnership(connection);
@@ -199,6 +203,16 @@ public class __2_25_1 implements PatchScript {
             writer.verifyWriteOwnership(connection);
         }
         execute(connection, "DROP TABLE " + lock);
+    }
+
+    private static void ensurePublicationReceipt(Connection connection, String database, String prefix) throws SQLException {
+        String target = ClickHouseIdentifiers.qualified(database, prefix + "publication_receipt");
+        for (String ddl : ClickHouseSchema.createStatements(database, prefix)) {
+            if (ddl.startsWith("CREATE TABLE IF NOT EXISTS " + target + " ")) {
+                execute(connection, ddl);
+                return;
+            }
+        }
     }
 
     private static SQLException claimFailure(String reason, String lock, UUID owner, UUID source, String observedClaim) {

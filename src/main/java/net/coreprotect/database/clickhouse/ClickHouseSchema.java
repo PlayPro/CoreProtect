@@ -40,6 +40,13 @@ public final class ClickHouseSchema {
             { "schema_version", "UInt32" + INTEGER_CODEC },
             { "created_at", "DateTime64(3, 'UTC')" + INTEGER_CODEC }
     };
+    private static final String[][] PUBLICATION_RECEIPT_COLUMN_DEFINITIONS = {
+            { "dataset_id", "UUID" + VALUE_CODEC },
+            { "batch_sequence", "UInt64" + INTEGER_CODEC },
+            { "batch_id", "UUID" + VALUE_CODEC },
+            { "partition_id", "UInt32" + INTEGER_CODEC },
+            { "row_count", "UInt32" + INTEGER_CODEC }
+    };
     private static final String[][] IDENTITY_RESERVATION_COLUMN_DEFINITIONS = {
             { "sequence", "String" + VALUE_CODEC },
             { "block_start", "UInt64" + INTEGER_CODEC },
@@ -125,7 +132,7 @@ public final class ClickHouseSchema {
     public static final List<String> EVENT_COLUMN_TYPES = eventColumnTypes();
     static final List<String> RETENTION_HIGH_WATER_COLUMNS = columnNames(RETENTION_HIGH_WATER_COLUMN_DEFINITIONS);
     static final List<String> RETENTION_HIGH_WATER_COLUMN_TYPES = columnTypes(RETENTION_HIGH_WATER_COLUMN_DEFINITIONS);
-    static final int PHYSICAL_TABLE_COUNT = 4;
+    static final int PHYSICAL_TABLE_COUNT = 5;
 
     private ClickHouseSchema() {
         throw new IllegalStateException("Schema class");
@@ -146,6 +153,7 @@ public final class ClickHouseSchema {
         statements.add(createIdentityReservation(names));
         statements.add(createRetentionHighWater(names));
         statements.add(createEventData(names));
+        statements.add(createPublicationReceipt(names));
         addCompatibilityViews(statements, names);
         return Collections.unmodifiableList(statements);
     }
@@ -167,6 +175,11 @@ public final class ClickHouseSchema {
         validateTable(connection, database, names.rawTable("retention_high_water"), "MergeTree", "(batch_sequence,family,rowid)", "", RETENTION_HIGH_WATER_COLUMN_DEFINITIONS,
                 "fsync_after_insert=1", "fsync_part_directory=1", "non_replicated_deduplication_window=1000");
         validateEventTable(connection, database, names.rawTable("event_data"), legacy);
+        if (!legacy) {
+            validateTable(connection, database, names.rawTable("publication_receipt"), "MergeTree",
+                    "(dataset_id,batch_sequence,partition_id,batch_id,row_count)", "", PUBLICATION_RECEIPT_COLUMN_DEFINITIONS,
+                    "fsync_after_insert=1", "fsync_part_directory=1");
+        }
     }
 
     public static void validateEventTable(Connection connection, String database, String table, boolean legacy) throws SQLException {
@@ -205,7 +218,7 @@ public final class ClickHouseSchema {
 
     static void requireUnownedTablesEmpty(Connection connection, String database, String prefix) throws SQLException {
         Names names = new Names(database, prefix);
-        for (String suffix : new String[] { "identity_reservation", "retention_high_water", "event_data" }) {
+        for (String suffix : new String[] { "identity_reservation", "retention_high_water", "event_data", "publication_receipt" }) {
             try (PreparedStatement statement = connection.prepareStatement("SELECT 1 FROM " + names.table(suffix) + " LIMIT 1"); ResultSet resultSet = statement.executeQuery()) {
                 if (resultSet.next()) {
                     throw new SQLException("ClickHouse table " + names.rawTable(suffix) + " contains data without CoreProtect storage metadata");
@@ -289,6 +302,13 @@ public final class ClickHouseSchema {
         return table(names.storageMetadata, columnDefinitions(STORAGE_METADATA_COLUMN_DEFINITIONS))
                 + " ENGINE = MergeTree"
                 + " ORDER BY tuple()"
+                + " SETTINGS fsync_after_insert=1,fsync_part_directory=1";
+    }
+
+    private static String createPublicationReceipt(Names names) {
+        return table(names.publicationReceipt, columnDefinitions(PUBLICATION_RECEIPT_COLUMN_DEFINITIONS))
+                + " ENGINE = MergeTree"
+                + " ORDER BY (dataset_id,batch_sequence,partition_id,batch_id,row_count)"
                 + " SETTINGS fsync_after_insert=1,fsync_part_directory=1";
     }
 
@@ -587,6 +607,7 @@ public final class ClickHouseSchema {
         private final String retentionHighWater;
         private final String storageMetadata;
         private final String identityReservation;
+        private final String publicationReceipt;
 
         private Names(String database, String prefix) {
             this.database = ClickHouseIdentifiers.requireIdentifier(database, "ClickHouse database");
@@ -595,6 +616,7 @@ public final class ClickHouseSchema {
             retentionHighWater = table("retention_high_water");
             storageMetadata = table("storage_metadata");
             identityReservation = table("identity_reservation");
+            publicationReceipt = table("publication_receipt");
         }
 
         private String table(String suffix) {

@@ -311,8 +311,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         }
         ensureWritable();
         ClickHouseStateBatch requiredState = Objects.requireNonNull(state, "state");
-        int nextOrdinal = requiredState.appendTo(rows, physicalCount, partitionRowCounts);
-        appendBatchReceipts(nextOrdinal);
+        requiredState.appendTo(rows, physicalCount, partitionRowCounts);
         rows.seal();
         sealed = true;
         return partitionRowCounts;
@@ -530,22 +529,6 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         lastPointer = new ClickHouseEventPointer(identity.getDatasetId(), family, identity.getBatchSequence(), physicalCount, rowId, currentTime, currentWorldId, currentX, currentZ);
         physicalCount += rowCount;
         eventCount++;
-    }
-
-    private void appendBatchReceipts(int firstOrdinal) throws SQLException {
-        int ordinal = firstOrdinal;
-        for (Map.Entry<Integer, Integer> partition : partitionRowCounts.entrySet()) {
-            rows.beginRow();
-            rows.set("write_version", ClickHouseSchema.VERSION);
-            rows.set("batch_sequence", identity.getBatchSequence());
-            rows.set("batch_id", identity.getBatchId());
-            rows.set("batch_ordinal", ordinal++);
-            rows.set("family", ClickHouseSchema.BATCH_RECEIPT_FAMILY);
-            rows.set("rowid", identity.getBatchSequence());
-            rows.set("wid", partition.getKey());
-            rows.set("amount", partition.getValue());
-            rows.commitRow("batch receipt", partition.getKey());
-        }
     }
 
     private static boolean isVersionedFamily(ClickHouseFamily family) {

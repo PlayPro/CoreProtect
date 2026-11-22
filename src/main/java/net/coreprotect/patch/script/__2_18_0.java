@@ -18,23 +18,31 @@ import org.bukkit.block.data.Rotatable;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.patch.Patch;
 import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_18_0 {
+public class __2_18_0 implements PatchScript {
 
     private static final String LEGACY_PREFIX = "minecraft:legacy_";
 
-    protected static boolean patch(Statement statement) {
-        return patch(statement, true);
+    @Override
+    public String version() {
+        return "2.18.0";
     }
 
-    static boolean patch(Statement statement, boolean createIndexes) {
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
+        return apply(statement, databaseType, true);
+    }
+
+    boolean apply(Statement statement, DatabaseType databaseType, boolean createIndexes) {
         boolean referencesChanged = false;
         try {
             String prefix = ConfigHandler.prefix;
-            if (Config.getGlobal().MYSQL) {
+            boolean mysql = databaseType != null && databaseType.isMySQL();
+            if (mysql) {
                 try {
                     statement.executeUpdate("ALTER TABLE " + prefix + "block ADD COLUMN blockdata BLOB");
                 }
@@ -76,7 +84,7 @@ public class __2_18_0 {
                 return false;
             }
             if (createIndexes) {
-                createIndexes(statement, prefix);
+                createIndexes(statement, prefix, mysql);
             }
             return true;
         }
@@ -90,6 +98,18 @@ public class __2_18_0 {
                 ConfigHandler.loadBlockdata(statement);
             }
         }
+    }
+
+    protected static boolean patch(Statement statement) {
+        return patch(statement, true);
+    }
+
+    protected static boolean patch(Statement statement, boolean createIndexes) {
+        DatabaseType databaseType = ConfigHandler.databaseType;
+        if (Config.getGlobal().MYSQL && (databaseType == null || databaseType.isSQLite())) {
+            databaseType = DatabaseType.MYSQL;
+        }
+        return new __2_18_0().apply(statement, databaseType, createIndexes);
     }
 
     static Material modernMaterial(String materialName) {
@@ -184,9 +204,9 @@ public class __2_18_0 {
         return encoded.length() == 0 ? null : encoded.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private static void createIndexes(Statement statement, String prefix) throws SQLException {
+    private static void createIndexes(Statement statement, String prefix, boolean mysql) throws SQLException {
         for (String table : List.of("art_map", "entity_map", "material_map", "world", "blockdata_map")) {
-            if (Config.getGlobal().MYSQL) {
+            if (mysql) {
                 try {
                     statement.executeUpdate("ALTER TABLE " + prefix + table + " ADD INDEX(id)");
                 }

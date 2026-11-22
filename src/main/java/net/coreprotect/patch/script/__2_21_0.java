@@ -4,18 +4,25 @@ import java.sql.Statement;
 
 import net.coreprotect.config.ConfigFile;
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.patch.Patch;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_21_0 {
+public class __2_21_0 implements PatchScript {
 
-    protected static boolean patch(Statement statement) {
+    @Override
+    public String version() {
+        return "2.21.0";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
             String table = ConfigHandler.prefix + "item";
-            boolean mysql = ConfigHandler.databaseType.isMySQL();
+            boolean mysql = databaseType != null && databaseType.isMySQL();
             if (LegacyPatchSchema.columns(statement, table).containsKey("rolled_back")) {
                 Chat.console(Phrase.build(Phrase.PATCH_SKIP_UPDATE, table, Selector.FIRST, Selector.FIRST));
             }
@@ -36,6 +43,10 @@ public class __2_21_0 {
             ErrorReporter.report(e);
             return false;
         }
+    }
+
+    protected static boolean patch(Statement statement) {
+        return new __2_21_0().apply(statement);
     }
 
 }

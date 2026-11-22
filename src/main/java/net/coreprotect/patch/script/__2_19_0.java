@@ -11,15 +11,22 @@ import java.util.StringJoiner;
 import org.bukkit.Material;
 
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.patch.Patch;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_19_0 {
+public class __2_19_0 implements PatchScript {
 
-    protected static boolean patch(Statement statement) {
+    @Override
+    public String version() {
+        return "2.19.0";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
             String prefix = ConfigHandler.prefix;
-            boolean mysql = ConfigHandler.databaseType.isMySQL();
+            boolean mysql = databaseType != null && databaseType.isMySQL();
             String integer = mysql ? "INT" : "INTEGER";
             LegacyPatchSchema.ensureColumn(statement, prefix + "sign", "action", integer);
             if (mysql) {
@@ -72,6 +79,10 @@ public class __2_19_0 {
             ErrorReporter.report(e);
             return false;
         }
+    }
+
+    protected static boolean patch(Statement statement) {
+        return new __2_19_0().apply(statement);
     }
 
     private static void markPlacedSigns(Statement statement, String prefix, String signTypes) throws SQLException {

@@ -6,15 +6,22 @@ import java.util.Map;
 import java.util.Set;
 
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.patch.Patch;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_22_0 {
+public class __2_22_0 implements PatchScript {
 
-    protected static boolean patch(Statement statement) {
+    @Override
+    public String version() {
+        return "2.22.0";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
             String table = ConfigHandler.prefix + "sign";
-            boolean mysql = ConfigHandler.databaseType.isMySQL();
+            boolean mysql = databaseType != null && databaseType.isMySQL();
             String textType = mysql ? "VARCHAR(100)" : "TEXT";
             Map<String, String> requiredColumns = new LinkedHashMap<>();
             for (int line = 5; line <= 8; line++) {
@@ -39,6 +46,10 @@ public class __2_22_0 {
             ErrorReporter.report(e);
             return false;
         }
+    }
+
+    protected static boolean patch(Statement statement) {
+        return new __2_22_0().apply(statement);
     }
 
 }

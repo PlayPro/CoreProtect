@@ -44,6 +44,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
     private final Map<String, Integer> userAliases = new HashMap<>();
     private final Set<String> usernameHistory = new HashSet<>();
     private final EnumMap<ReferenceKind, Map<Integer, String>> localReferences = new EnumMap<>(ReferenceKind.class);
+    private final EnumMap<ReferenceKind, Map<String, Integer>> localReferenceIds = new EnumMap<>(ReferenceKind.class);
     private ClickHouseWriteBatch batch;
     private boolean closed;
     private boolean commitAttempted;
@@ -83,6 +84,10 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
             database.publish(current);
             published = true;
             try {
+                Map<Integer, String> blockData = localReferences.get(ReferenceKind.BLOCK_DATA);
+                if (blockData != null && !blockData.isEmpty()) {
+                    database.cachePublishedBlockData(blockData);
+                }
                 localReferences.forEach((kind, references) ->
                         references.forEach((id, value) -> ConfigHandler.cachePublishedIdentifier(kind, id, value)));
                 publishUserCaches();
@@ -253,10 +258,10 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
         Objects.requireNonNull(kind, "kind");
         String requiredValue = Objects.requireNonNull(value, "value");
         Map<Integer, String> references = localReferences.computeIfAbsent(kind, ignored -> new HashMap<>());
-        for (Map.Entry<Integer, String> reference : references.entrySet()) {
-            if (reference.getKey() != id && reference.getValue().equals(requiredValue)) {
-                throw referenceConflict(kind, id, requiredValue, reference.getKey(), reference.getValue());
-            }
+        Map<String, Integer> referenceIds = localReferenceIds.computeIfAbsent(kind, ignored -> new HashMap<>());
+        Integer existingId = referenceIds.get(requiredValue);
+        if (existingId != null && existingId.intValue() != id) {
+            throw referenceConflict(kind, id, requiredValue, existingId.intValue(), requiredValue);
         }
         String stagedValue = references.get(id);
         if (stagedValue != null) {
@@ -268,6 +273,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
 
         events().addReference(kind, id, requiredValue);
         references.put(id, requiredValue);
+        referenceIds.put(requiredValue, id);
     }
 
     @Override
@@ -644,7 +650,13 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
         usernameHistory.clear();
         usernameHistory.addAll(checkpoint.usernameHistory);
         localReferences.clear();
-        checkpoint.localReferences.forEach((kind, references) -> localReferences.put(kind, new HashMap<>(references)));
+        localReferenceIds.clear();
+        checkpoint.localReferences.forEach((kind, references) -> {
+            localReferences.put(kind, new HashMap<>(references));
+            Map<String, Integer> ids = new HashMap<>(references.size());
+            references.forEach((id, value) -> ids.put(value, id));
+            localReferenceIds.put(kind, ids);
+        });
     }
 
     private void clearBatchState() {
@@ -655,6 +667,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
         userAliases.clear();
         usernameHistory.clear();
         localReferences.clear();
+        localReferenceIds.clear();
     }
 
     private void ensureOpen() {

@@ -96,7 +96,7 @@ public class BlockUtils {
             }
         }
 
-        if (cache != null && resolved) {
+        if (cache != null && resolved && !ConfigHandler.isMappingTransactionActive()) {
             cache.put(cacheKey, new CachedBlockData(result));
         }
         return result;

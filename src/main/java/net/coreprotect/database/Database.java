@@ -88,6 +88,7 @@ public class Database extends Queue {
     private static final Set<Connection> ACTIVE_CONNECTIONS = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final ThreadLocal<Boolean> TRANSACTION_ROLLBACK_ONLY = ThreadLocal.withInitial(() -> false);
     private static final ThreadLocal<Boolean> TRANSACTION_ROLLBACK_ACKNOWLEDGED = ThreadLocal.withInitial(() -> false);
+    private static final DatabaseMappingCache MAPPING_CACHE = new DatabaseMappingCache();
     private static volatile ClickHouseDatabase clickHouseDatabase;
     private static volatile RelationalDatabaseLock activeRelationalLock;
     private static volatile boolean migrationLeaseActive;
@@ -108,7 +109,7 @@ public class Database extends Queue {
         SQL_QUERIES.put(MATERIAL, "INSERT INTO %sprefix%material_map (id, material) VALUES (?, ?)");
         SQL_QUERIES.put(ART, "INSERT INTO %sprefix%art_map (id, art) VALUES (?, ?)");
         SQL_QUERIES.put(ENTITY_MAP, "INSERT INTO %sprefix%entity_map (id, entity) VALUES (?, ?)");
-        SQL_QUERIES.put(BLOCKDATA, "INSERT INTO %sprefix%blockdata_map (id, data) VALUES (?, ?)");
+        SQL_QUERIES.put(BLOCKDATA, "INSERT INTO %sprefix%blockdata_map (id, data_hash, data) VALUES (?, ?, ?)");
         SQL_QUERIES.put(ENTITY_CONTAINER, "INSERT INTO %sprefix%entity_container (time, %user%, entity_spawn_rowid, wid, x, y, z, type, data, amount, metadata, action, rolled_back) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         SQL_QUERIES.put(ENTITY_INTERACTION, "INSERT INTO %sprefix%entity_interaction (time, %user%, entity_spawn_rowid, wid, x, y, z, type, action, metadata, rolled_back) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     }
@@ -654,6 +655,10 @@ public class Database extends Queue {
         return true;
     }
 
+    public static DatabaseMappingCache mappingCache() {
+        return MAPPING_CACHE;
+    }
+
     public static boolean isActiveDatabaseOpen() {
         if (ConfigHandler.hikariDataSource != null && !ConfigHandler.hikariDataSource.isClosed()) {
             return true;
@@ -662,6 +667,32 @@ public class Database extends Queue {
             return true;
         }
         return DuckDBDatabase.isOpen();
+    }
+
+    public static boolean hasConnection() {
+        DatabaseType type = ConfigHandler.databaseType;
+        if (type == null) {
+            return false;
+        }
+        if (type.isClickHouse()) {
+            return clickHouseDatabase != null;
+        }
+        if (type.isMySQL()) {
+            return ConfigHandler.hikariDataSource != null && !ConfigHandler.hikariDataSource.isClosed();
+        }
+        if (type.isDuckDB()) {
+            return DuckDBDatabase.isOpen();
+        }
+        if (ConfigHandler.path == null || ConfigHandler.path.isBlank() || ConfigHandler.sqlite == null || ConfigHandler.sqlite.isBlank()) {
+            return false;
+        }
+        try {
+            java.nio.file.Path sqlitePath = ConfigHandler.resolveDatabasePath(ConfigHandler.sqlite);
+            return java.nio.file.Files.isRegularFile(sqlitePath) && java.nio.file.Files.size(sqlitePath) > 0L;
+        }
+        catch (Exception ignored) {
+            return false;
+        }
     }
 
     public static Connection openRelationalLockConnection() throws SQLException {
@@ -808,6 +839,7 @@ public class Database extends Queue {
             ErrorReporter.report(e);
         }
         closeClickHouse();
+        MAPPING_CACHE.clear();
     }
 
     public static synchronized void initializeClickHouse(ClickHouseJdbcConfig config, String prefix) throws SQLException {
@@ -1032,7 +1064,7 @@ public class Database extends Queue {
                 statement.setString(1, dataHash);
                 statement.setString(2, data);
                 try (ResultSet resultSet = statement.executeQuery()) {
-                    if (resultSet.next()) {
+                    if (resultSet != null && resultSet.next()) {
                         int id = resultSet.getInt(1);
                         if (!resultSet.wasNull() && id > 0) {
                             return id;
@@ -1046,7 +1078,7 @@ public class Database extends Queue {
         try (PreparedStatement statement = connection.prepareStatement(legacyQuery)) {
             statement.setString(1, data);
             try (ResultSet resultSet = statement.executeQuery()) {
-                if (resultSet.next()) {
+                if (resultSet != null && resultSet.next()) {
                     int id = resultSet.getInt(1);
                     if (!resultSet.wasNull() && id > 0) {
                         return id;
@@ -1074,7 +1106,7 @@ public class Database extends Queue {
                 statement.setString(2, dataHash);
                 statement.setString(3, data);
                 try (ResultSet resultSet = statement.executeQuery()) {
-                    if (resultSet.next()) {
+                    if (resultSet != null && resultSet.next()) {
                         return id;
                     }
                 }
@@ -1088,7 +1120,9 @@ public class Database extends Queue {
                 statement.setString(3, data);
                 if (statement.executeUpdate() > 0) {
                     try (ResultSet keys = statement.getGeneratedKeys()) {
-                        keys.next();
+                        if (keys != null) {
+                            keys.next();
+                        }
                     }
                     return id;
                 }
@@ -1102,7 +1136,9 @@ public class Database extends Queue {
                 statement.setString(3, data);
                 if (statement.executeUpdate() > 0) {
                     try (ResultSet keys = statement.getGeneratedKeys()) {
-                        keys.next();
+                        if (keys != null) {
+                            keys.next();
+                        }
                     }
                     return id;
                 }
@@ -1830,6 +1866,7 @@ public class Database extends Queue {
         ClickHouseDatabase database = clickHouseDatabase;
         clickHouseDatabase = null;
         UserStatement.clearClickHouseCaches();
+        MAPPING_CACHE.clear();
         if (database != null) {
             database.close();
         }

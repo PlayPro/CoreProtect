@@ -11,16 +11,22 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.AbstractCollection;
+import java.util.AbstractSet;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -33,8 +39,12 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -59,9 +69,12 @@ import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.Database;
+import net.coreprotect.database.DatabaseMappingCache;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBNativeSupport;
+import net.coreprotect.database.RelationalConsumerWriteBatch;
 import net.coreprotect.database.RelationalDatabaseLock;
+import net.coreprotect.database.clickhouse.ClickHouseConsumerWriteBatch;
 import net.coreprotect.database.clickhouse.ClickHouseDatabase;
 import net.coreprotect.database.clickhouse.ClickHouseJdbcConfig;
 import net.coreprotect.database.statement.UserStatement;
@@ -193,16 +206,676 @@ public class ConfigHandler {
         });
     }
 
-    private static IdentifierCache loadIdentifierCache(Statement statement, String table, String valueColumn) throws SQLException {
-        Map<String, Integer> values = new HashMap<>();
-        Map<Integer, String> reversed = new HashMap<>();
+    private static <K, V> Map<K, V> syncTrackedLruMap(int maxEntries) {
+        return new ReverseIndexedLruMap<>(maxEntries);
+    }
+
+    private static final class ReverseIndexedLruMap<K, V> implements Map<K, V> {
+
+        private final LinkedHashMap<K, V> map;
+        private final Map<V, Set<K>> reverseIndex = new HashMap<>();
+        private transient Set<K> keySet;
+        private transient Collection<V> values;
+        private transient Set<Map.Entry<K, V>> entrySet;
+
+        private ReverseIndexedLruMap(int maxEntries) {
+            this.map = new LinkedHashMap<K, V>(16, 0.75f, true) {
+                private static final long serialVersionUID = 1L;
+
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                    if (size() > maxEntries) {
+                        removeReverse(eldest.getValue(), eldest.getKey());
+                        return true;
+                    }
+                    return false;
+                }
+            };
+        }
+
+        private void addReverse(V value, K key) {
+            if (value != null) {
+                reverseIndex.computeIfAbsent(value, ignored -> new HashSet<>()).add(key);
+            }
+        }
+
+        private void removeReverse(Object value, Object key) {
+            if (value == null) {
+                return;
+            }
+            Set<K> keys = reverseIndex.get(value);
+            if (keys != null) {
+                keys.remove(key);
+                if (keys.isEmpty()) {
+                    reverseIndex.remove(value);
+                }
+            }
+        }
+
+        private synchronized List<K> keysForValue(V value) {
+            if (value == null) {
+                return Collections.emptyList();
+            }
+            Set<K> keys = reverseIndex.get(value);
+            if (keys == null || keys.isEmpty()) {
+                return Collections.emptyList();
+            }
+            return new ArrayList<>(keys);
+        }
+
+        @Override
+        public synchronized int size() {
+            return map.size();
+        }
+
+        @Override
+        public synchronized boolean isEmpty() {
+            return map.isEmpty();
+        }
+
+        @Override
+        public synchronized boolean containsKey(Object key) {
+            return map.containsKey(key);
+        }
+
+        @Override
+        public synchronized boolean containsValue(Object value) {
+            return map.containsValue(value);
+        }
+
+        @Override
+        public synchronized V get(Object key) {
+            return map.get(key);
+        }
+
+        @Override
+        public synchronized V getOrDefault(Object key, V defaultValue) {
+            return map.getOrDefault(key, defaultValue);
+        }
+
+        @Override
+        public synchronized V put(K key, V value) {
+            V previous = map.put(key, value);
+            if (!Objects.equals(previous, value)) {
+                removeReverse(previous, key);
+                addReverse(value, key);
+            }
+            return previous;
+        }
+
+        @Override
+        public synchronized V remove(Object key) {
+            V removed = map.remove(key);
+            if (removed != null) {
+                removeReverse(removed, key);
+            }
+            return removed;
+        }
+
+        @Override
+        public synchronized boolean remove(Object key, Object value) {
+            if (map.remove(key, value)) {
+                removeReverse(value, key);
+                return true;
+            }
+            return false;
+        }
+
+        @Override
+        public synchronized void putAll(Map<? extends K, ? extends V> other) {
+            for (Map.Entry<? extends K, ? extends V> entry : other.entrySet()) {
+                put(entry.getKey(), entry.getValue());
+            }
+        }
+
+        @Override
+        public synchronized void clear() {
+            map.clear();
+            reverseIndex.clear();
+        }
+
+        @Override
+        public synchronized V putIfAbsent(K key, V value) {
+            V current = map.get(key);
+            if (current == null && !map.containsKey(key)) {
+                return put(key, value);
+            }
+            return current;
+        }
+
+        @Override
+        public synchronized boolean replace(K key, V oldValue, V newValue) {
+            if (map.replace(key, oldValue, newValue)) {
+                if (!Objects.equals(oldValue, newValue)) {
+                    removeReverse(oldValue, key);
+                    addReverse(newValue, key);
+                }
+                return true;
+            }
+            return false;
+        }
+
+        @Override
+        public synchronized V replace(K key, V value) {
+            if (map.containsKey(key)) {
+                return put(key, value);
+            }
+            return null;
+        }
+
+        @Override
+        public synchronized V computeIfAbsent(K key, Function<? super K, ? extends V> mappingFunction) {
+            Objects.requireNonNull(mappingFunction);
+            V current = map.get(key);
+            if (current == null) {
+                V newValue = mappingFunction.apply(key);
+                if (newValue != null) {
+                    put(key, newValue);
+                    return newValue;
+                }
+            }
+            return current;
+        }
+
+        @Override
+        public synchronized V computeIfPresent(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+            Objects.requireNonNull(remappingFunction);
+            V oldValue = map.get(key);
+            if (oldValue != null) {
+                V newValue = remappingFunction.apply(key, oldValue);
+                if (newValue != null) {
+                    put(key, newValue);
+                    return newValue;
+                }
+                remove(key);
+                return null;
+            }
+            return null;
+        }
+
+        @Override
+        public synchronized V compute(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
+            Objects.requireNonNull(remappingFunction);
+            V oldValue = map.get(key);
+            V newValue = remappingFunction.apply(key, oldValue);
+            if (newValue == null) {
+                if (oldValue != null || map.containsKey(key)) {
+                    remove(key);
+                }
+                return null;
+            }
+            put(key, newValue);
+            return newValue;
+        }
+
+        @Override
+        public synchronized V merge(K key, V value, BiFunction<? super V, ? super V, ? extends V> remappingFunction) {
+            Objects.requireNonNull(remappingFunction);
+            Objects.requireNonNull(value);
+            V oldValue = map.get(key);
+            V newValue = (oldValue == null) ? value : remappingFunction.apply(oldValue, value);
+            if (newValue == null) {
+                remove(key);
+            }
+            else {
+                put(key, newValue);
+            }
+            return newValue;
+        }
+
+        @Override
+        public synchronized void forEach(BiConsumer<? super K, ? super V> action) {
+            map.forEach(action);
+        }
+
+        @Override
+        public synchronized void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) {
+            Objects.requireNonNull(function);
+            for (Map.Entry<K, V> entry : map.entrySet()) {
+                V oldValue = entry.getValue();
+                V newValue = function.apply(entry.getKey(), oldValue);
+                entry.setValue(newValue);
+                if (!Objects.equals(oldValue, newValue)) {
+                    removeReverse(oldValue, entry.getKey());
+                    addReverse(newValue, entry.getKey());
+                }
+            }
+        }
+
+        @Override
+        public synchronized Set<K> keySet() {
+            if (keySet == null) {
+                keySet = new KeySet();
+            }
+            return keySet;
+        }
+
+        @Override
+        public synchronized Collection<V> values() {
+            if (values == null) {
+                values = new Values();
+            }
+            return values;
+        }
+
+        @Override
+        public synchronized Set<Map.Entry<K, V>> entrySet() {
+            if (entrySet == null) {
+                entrySet = new EntrySet();
+            }
+            return entrySet;
+        }
+
+        @Override
+        public synchronized boolean equals(Object other) {
+            return other == this || map.equals(other);
+        }
+
+        @Override
+        public synchronized int hashCode() {
+            return map.hashCode();
+        }
+
+        @Override
+        public synchronized String toString() {
+            return map.toString();
+        }
+
+        private final class KeySet extends AbstractSet<K> {
+
+            @Override
+            public int size() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.size();
+                }
+            }
+
+            @Override
+            public boolean isEmpty() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.isEmpty();
+                }
+            }
+
+            @Override
+            public boolean contains(Object o) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.containsKey(o);
+                }
+            }
+
+            @Override
+            public Iterator<K> iterator() {
+                Iterator<Map.Entry<K, V>> delegate = map.entrySet().iterator();
+                return new Iterator<K>() {
+                    private Map.Entry<K, V> last;
+
+                    @Override
+                    public boolean hasNext() {
+                        return delegate.hasNext();
+                    }
+
+                    @Override
+                    public K next() {
+                        last = delegate.next();
+                        return last.getKey();
+                    }
+
+                    @Override
+                    public void remove() {
+                        if (last == null) {
+                            throw new IllegalStateException();
+                        }
+                        synchronized (ReverseIndexedLruMap.this) {
+                            delegate.remove();
+                            removeReverse(last.getValue(), last.getKey());
+                            last = null;
+                        }
+                    }
+                };
+            }
+
+            @Override
+            public boolean remove(Object o) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    if (map.containsKey(o)) {
+                        ReverseIndexedLruMap.this.remove(o);
+                        return true;
+                    }
+                    return false;
+                }
+            }
+
+            @Override
+            public void clear() {
+                ReverseIndexedLruMap.this.clear();
+            }
+
+            @Override
+            public Object[] toArray() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.keySet().toArray();
+                }
+            }
+
+            @Override
+            public <T> T[] toArray(T[] a) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.keySet().toArray(a);
+                }
+            }
+
+            @Override
+            public boolean removeIf(Predicate<? super K> filter) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.removeIf(filter);
+                }
+            }
+
+            @Override
+            public boolean removeAll(Collection<?> c) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.removeAll(c);
+                }
+            }
+
+            @Override
+            public boolean retainAll(Collection<?> c) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.retainAll(c);
+                }
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.equals(o);
+                }
+            }
+
+            @Override
+            public int hashCode() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.keySet().hashCode();
+                }
+            }
+        }
+
+        private final class Values extends AbstractCollection<V> {
+
+            @Override
+            public int size() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.size();
+                }
+            }
+
+            @Override
+            public boolean isEmpty() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.isEmpty();
+                }
+            }
+
+            @Override
+            public boolean contains(Object o) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.containsValue(o);
+                }
+            }
+
+            @Override
+            public Iterator<V> iterator() {
+                Iterator<Map.Entry<K, V>> delegate = map.entrySet().iterator();
+                return new Iterator<V>() {
+                    private Map.Entry<K, V> last;
+
+                    @Override
+                    public boolean hasNext() {
+                        return delegate.hasNext();
+                    }
+
+                    @Override
+                    public V next() {
+                        last = delegate.next();
+                        return last.getValue();
+                    }
+
+                    @Override
+                    public void remove() {
+                        if (last == null) {
+                            throw new IllegalStateException();
+                        }
+                        synchronized (ReverseIndexedLruMap.this) {
+                            delegate.remove();
+                            removeReverse(last.getValue(), last.getKey());
+                            last = null;
+                        }
+                    }
+                };
+            }
+
+            @Override
+            public void clear() {
+                ReverseIndexedLruMap.this.clear();
+            }
+
+            @Override
+            public Object[] toArray() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.values().toArray();
+                }
+            }
+
+            @Override
+            public <T> T[] toArray(T[] a) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.values().toArray(a);
+                }
+            }
+
+            @Override
+            public boolean remove(Object o) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.remove(o);
+                }
+            }
+
+            @Override
+            public boolean removeIf(Predicate<? super V> filter) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.removeIf(filter);
+                }
+            }
+
+            @Override
+            public boolean removeAll(Collection<?> c) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.removeAll(c);
+                }
+            }
+
+            @Override
+            public boolean retainAll(Collection<?> c) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.retainAll(c);
+                }
+            }
+        }
+
+        private final class EntrySet extends AbstractSet<Map.Entry<K, V>> {
+
+            @Override
+            public int size() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.size();
+                }
+            }
+
+            @Override
+            public boolean isEmpty() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.isEmpty();
+                }
+            }
+
+            @Override
+            public boolean contains(Object o) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.entrySet().contains(o);
+                }
+            }
+
+            @Override
+            public Iterator<Map.Entry<K, V>> iterator() {
+                Iterator<Map.Entry<K, V>> delegate = map.entrySet().iterator();
+                return new Iterator<Map.Entry<K, V>>() {
+                    private Map.Entry<K, V> last;
+
+                    @Override
+                    public boolean hasNext() {
+                        return delegate.hasNext();
+                    }
+
+                    @Override
+                    public Map.Entry<K, V> next() {
+                        Map.Entry<K, V> entry = delegate.next();
+                        last = entry;
+                        return new TrackedEntry(entry);
+                    }
+
+                    @Override
+                    public void remove() {
+                        if (last == null) {
+                            throw new IllegalStateException();
+                        }
+                        synchronized (ReverseIndexedLruMap.this) {
+                            delegate.remove();
+                            removeReverse(last.getValue(), last.getKey());
+                            last = null;
+                        }
+                    }
+                };
+            }
+
+            @Override
+            public boolean remove(Object o) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    if (!(o instanceof Map.Entry<?, ?>)) {
+                        return false;
+                    }
+                    Map.Entry<?, ?> entry = (Map.Entry<?, ?>) o;
+                    Object key = entry.getKey();
+                    Object value = entry.getValue();
+                    if (map.remove(key, value)) {
+                        removeReverse(value, key);
+                        return true;
+                    }
+                    return false;
+                }
+            }
+
+            @Override
+            public void clear() {
+                ReverseIndexedLruMap.this.clear();
+            }
+
+            @Override
+            public boolean removeIf(Predicate<? super Map.Entry<K, V>> filter) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.removeIf(filter);
+                }
+            }
+
+            @Override
+            public boolean removeAll(Collection<?> c) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.removeAll(c);
+                }
+            }
+
+            @Override
+            public boolean retainAll(Collection<?> c) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.retainAll(c);
+                }
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return super.equals(o);
+                }
+            }
+
+            @Override
+            public int hashCode() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return map.entrySet().hashCode();
+                }
+            }
+        }
+
+        private final class TrackedEntry implements Map.Entry<K, V> {
+
+            private final Map.Entry<K, V> delegate;
+
+            private TrackedEntry(Map.Entry<K, V> delegate) {
+                this.delegate = delegate;
+            }
+
+            @Override
+            public K getKey() {
+                return delegate.getKey();
+            }
+
+            @Override
+            public V getValue() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return delegate.getValue();
+                }
+            }
+
+            @Override
+            public V setValue(V newValue) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    V oldValue = delegate.setValue(newValue);
+                    if (!Objects.equals(oldValue, newValue)) {
+                        removeReverse(oldValue, delegate.getKey());
+                        addReverse(newValue, delegate.getKey());
+                    }
+                    return oldValue;
+                }
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return delegate.equals(o);
+                }
+            }
+
+            @Override
+            public int hashCode() {
+                synchronized (ReverseIndexedLruMap.this) {
+                    return delegate.hashCode();
+                }
+            }
+        }
+    }
+
+    private static IdentifierCache loadIdentifierCache(Statement statement, String table, String valueColumn, boolean boundedLru) throws SQLException {
+        Map<String, Integer> values = boundedLru ? syncTrackedLruMap(DatabaseMappingCache.BLOCK_DATA_LIMIT) : new HashMap<>();
+        Map<Integer, String> reversed = boundedLru ? syncTrackedLruMap(DatabaseMappingCache.BLOCK_DATA_LIMIT) : new HashMap<>();
         int maximumId = 0;
         try (ResultSet resultSet = statement.executeQuery("SELECT id," + valueColumn + " FROM " + ConfigHandler.prefix + table)) {
             while (resultSet.next()) {
                 int id = resultSet.getInt("id");
                 String value = resultSet.getString(valueColumn);
-                values.put(value, id);
-                reversed.put(id, value);
+                if (value != null) {
+                    values.put(value, id);
+                    reversed.put(id, value);
+                }
                 maximumId = Math.max(maximumId, id);
             }
         }
@@ -232,6 +905,8 @@ public class ConfigHandler {
         private final java.util.function.Consumer<Map<Integer, String>> reversedSetter;
         private final IntSupplier maximum;
         private final IntConsumer maximumSetter;
+        private volatile Map<String, Integer> ownedValues;
+        private volatile Map<Integer, String> ownedReversed;
 
         private IdentifierStore(ReferenceKind kind, String table, String valueColumn, Supplier<Map<String, Integer>> values, java.util.function.Consumer<Map<String, Integer>> valuesSetter, Supplier<Map<Integer, String>> reversed, java.util.function.Consumer<Map<Integer, String>> reversedSetter, IntSupplier maximum, IntConsumer maximumSetter) {
             this.kind = kind;
@@ -243,6 +918,28 @@ public class ConfigHandler {
             this.reversedSetter = reversedSetter;
             this.maximum = maximum;
             this.maximumSetter = maximumSetter;
+            this.ownedValues = values.get();
+            this.ownedReversed = reversed.get();
+        }
+
+        private boolean ownsValuesMap() {
+            return values.get() == ownedValues;
+        }
+
+        private boolean ownsReversedMap() {
+            return reversed.get() == ownedReversed;
+        }
+
+        private boolean ownsCache() {
+            return ownsValuesMap() && ownsReversedMap();
+        }
+
+        private void installMaps(Map<String, Integer> newValues, Map<Integer, String> newReversed, int maximumId) {
+            valuesSetter.accept(newValues);
+            reversedSetter.accept(newReversed);
+            ownedValues = newValues;
+            ownedReversed = newReversed;
+            maximumSetter.accept(maximumId);
         }
 
         private boolean store(int id, String value) {
@@ -254,6 +951,9 @@ public class ConfigHandler {
             names.put(value, id);
             identifiers.put(id, value);
             maximumSetter.accept(Math.max(maximum.getAsInt(), id));
+            if (names == ownedValues && identifiers == ownedReversed) {
+                cacheInMappingCache(kind, table, id, value);
+            }
             return true;
         }
 
@@ -273,12 +973,15 @@ public class ConfigHandler {
 
     }
 
+    private static final DatabaseMappingCache MAPPING_CACHE = Database.mappingCache();
+    private static final ThreadLocal<Deque<ActiveMappingTransaction>> ACTIVE_MAPPING_TRANSACTIONS = new ThreadLocal<>();
+
     public static volatile Map<String, Integer> worlds = syncMap();
     public static volatile Map<Integer, String> worldsReversed = syncMap();
     public static volatile Map<String, Integer> materials = syncMap();
     public static volatile Map<Integer, String> materialsReversed = syncMap();
-    public static volatile Map<String, Integer> blockdata = syncMap();
-    public static volatile Map<Integer, String> blockdataReversed = syncMap();
+    public static volatile Map<String, Integer> blockdata = syncTrackedLruMap(DatabaseMappingCache.BLOCK_DATA_LIMIT);
+    public static volatile Map<Integer, String> blockdataReversed = syncTrackedLruMap(DatabaseMappingCache.BLOCK_DATA_LIMIT);
     public static volatile Map<String, Integer> entities = syncMap();
     public static volatile Map<Integer, String> entitiesReversed = syncMap();
     public static volatile Map<String, Integer> art = syncMap();
@@ -727,7 +1430,11 @@ public class ConfigHandler {
         ConfigHandler.duckdbMemoryLimit = global.DUCKDB_MEMORY_LIMIT;
         ConfigHandler.duckdbThreads = Math.max(1, global.DUCKDB_THREADS);
         ConfigHandler.duckdbMaxTempDirectorySize = global.DUCKDB_MAX_TEMP_DIRECTORY_SIZE;
+        String previousPrefix = ConfigHandler.prefix;
         ConfigHandler.prefix = global.PREFIX;
+        if (!Objects.equals(previousPrefix, ConfigHandler.prefix)) {
+            invalidateMappingCache(previousPrefix);
+        }
 
         // Optional custom SQLite database filename (hidden option) inside the CoreProtect data folder.
         String rawSqliteFile = global.getRawOption("sqlite-file");
@@ -1229,9 +1936,314 @@ public class ConfigHandler {
         return identifierStore(type.kind).values.get().getOrDefault(name, -1);
     }
 
+    public static DatabaseMappingCache mappingCache() {
+        return MAPPING_CACHE;
+    }
+
+    public static DatabaseMappingCache.TransactionStaging beginMappingTransaction() {
+        return MAPPING_CACHE.beginTransaction();
+    }
+
+    public static void clearMappingCache() {
+        MAPPING_CACHE.clear();
+    }
+
+    public static void invalidateMappingCache(String targetPrefix) {
+        MAPPING_CACHE.invalidate(targetPrefix);
+    }
+
+    public static boolean isMappingTransactionActive() {
+        Deque<ActiveMappingTransaction> stack = ACTIVE_MAPPING_TRANSACTIONS.get();
+        return stack != null && !stack.isEmpty();
+    }
+
+    public static ActiveMappingTransaction pushMappingTransaction(
+            RelationalConsumerWriteBatch batch,
+            DatabaseMappingCache.TransactionStaging staging,
+            Connection connection,
+            DatabaseType txDatabaseType,
+            List<StagedMappingEntry> stagedEntries,
+            EnumMap<ReferenceKind, Integer> stagedMaxima) {
+        ActiveMappingTransaction tx = new ActiveMappingTransaction(batch, staging, connection, txDatabaseType, stagedEntries, stagedMaxima);
+        Deque<ActiveMappingTransaction> stack = ACTIVE_MAPPING_TRANSACTIONS.get();
+        if (stack == null) {
+            stack = new ArrayDeque<>();
+            ACTIVE_MAPPING_TRANSACTIONS.set(stack);
+        }
+        stack.push(tx);
+        return tx;
+    }
+
+    public static void popMappingTransaction(ActiveMappingTransaction expected) {
+        Deque<ActiveMappingTransaction> stack = ACTIVE_MAPPING_TRANSACTIONS.get();
+        if (stack == null || stack.isEmpty()) {
+            return;
+        }
+        if (expected == null || stack.peek() == expected) {
+            stack.pop();
+        }
+        else {
+            stack.remove(expected);
+        }
+        if (stack.isEmpty()) {
+            ACTIVE_MAPPING_TRANSACTIONS.remove();
+        }
+    }
+
+    private static ActiveMappingTransaction currentMappingTransaction() {
+        Deque<ActiveMappingTransaction> stack = ACTIVE_MAPPING_TRANSACTIONS.get();
+        return stack == null || stack.isEmpty() ? null : stack.peek();
+    }
+
+    public static synchronized void publishStagedReferences(List<StagedMappingEntry> stagedEntries, EnumMap<ReferenceKind, Integer> stagedMaxima) {
+        if (stagedEntries != null) {
+            for (StagedMappingEntry entry : stagedEntries) {
+                if (entry.id < 1 || entry.value == null) {
+                    continue;
+                }
+                IdentifierStore store = identifierStore(entry.kind);
+                if (entry.kind == ReferenceKind.BLOCK_DATA) {
+                    reconcileStagedBlockData(store, entry.id, entry.value);
+                    continue;
+                }
+                Integer existingId = store.values.get().get(entry.value);
+                String existingValue = store.reversed.get().get(entry.id);
+                if ((existingId == null || existingId.intValue() == entry.id)
+                        && (existingValue == null || entry.value.equals(existingValue))) {
+                    store.store(entry.id, entry.value);
+                }
+            }
+        }
+        if (stagedMaxima != null) {
+            for (Map.Entry<ReferenceKind, Integer> entry : stagedMaxima.entrySet()) {
+                IdentifierStore store = identifierStore(entry.getKey());
+                Integer maxId = entry.getValue();
+                if (maxId != null) {
+                    store.maximumSetter.accept(Math.max(store.maximum.getAsInt(), maxId.intValue()));
+                }
+            }
+        }
+    }
+
+    private static void reconcileStagedBlockData(IdentifierStore store, int id, String value) {
+        Map<String, Integer> names = store.values.get();
+        Map<Integer, String> identifiers = store.reversed.get();
+        boolean ownsCache = store.ownsCache();
+        String cachePrefix = ConfigHandler.prefix;
+        Integer cachedPrevId = null;
+        Integer cachedValuePrevId = null;
+        String cachedExistingValue = null;
+        if (ownsCache) {
+            String dataHash = DatabaseMappingCache.sha256Hex(value);
+            cachedPrevId = MAPPING_CACHE.dataId(cachePrefix, store.table, dataHash);
+            cachedValuePrevId = MAPPING_CACHE.dataValueId(cachePrefix, store.table, value);
+            cachedExistingValue = MAPPING_CACHE.dataValue(cachePrefix, store.table, id);
+        }
+
+        Integer existingId = names.get(value);
+        synchronized (identifiers) {
+            removeStaleReverseBlockData(identifiers, existingId, id, value);
+            removeStaleReverseBlockData(identifiers, cachedPrevId, id, value);
+            removeStaleReverseBlockData(identifiers, cachedValuePrevId, id, value);
+            if (identifiers instanceof ReverseIndexedLruMap) {
+                @SuppressWarnings("unchecked")
+                ReverseIndexedLruMap<Integer, String> trackedIdentifiers = (ReverseIndexedLruMap<Integer, String>) identifiers;
+                for (Integer staleId : trackedIdentifiers.keysForValue(value)) {
+                    removeStaleReverseBlockData(identifiers, staleId, id, value);
+                }
+            }
+
+            String existingValue = identifiers.get(id);
+            if (existingValue != null && !value.equals(existingValue) && Integer.valueOf(id).equals(names.get(existingValue))) {
+                names.remove(existingValue);
+            }
+            if (cachedExistingValue != null && !value.equals(cachedExistingValue)
+                    && !cachedExistingValue.equals(existingValue)
+                    && Integer.valueOf(id).equals(names.get(cachedExistingValue))) {
+                names.remove(cachedExistingValue);
+            }
+            if (names instanceof ReverseIndexedLruMap) {
+                @SuppressWarnings("unchecked")
+                ReverseIndexedLruMap<String, Integer> trackedNames = (ReverseIndexedLruMap<String, Integer>) names;
+                Integer boxedId = Integer.valueOf(id);
+                for (String staleValue : trackedNames.keysForValue(boxedId)) {
+                    if (!value.equals(staleValue) && boxedId.equals(names.get(staleValue))) {
+                        names.remove(staleValue);
+                    }
+                }
+            }
+
+            names.put(value, id);
+            identifiers.put(id, value);
+            store.maximumSetter.accept(Math.max(store.maximum.getAsInt(), id));
+            if (ownsCache) {
+                cacheInMappingCache(ReferenceKind.BLOCK_DATA, store.table, id, value);
+            }
+        }
+    }
+
+    private static void removeStaleReverseBlockData(Map<Integer, String> identifiers, Integer candidateId, int currentId, String value) {
+        if (candidateId != null && candidateId.intValue() != currentId && value.equals(identifiers.get(candidateId))) {
+            identifiers.remove(candidateId);
+        }
+    }
+
+    private static void cacheInMappingCache(ReferenceKind kind, String table, int id, String value) {
+        if (id <= 0 || value == null) {
+            return;
+        }
+        if (kind == ReferenceKind.BLOCK_DATA) {
+            MAPPING_CACHE.putData(ConfigHandler.prefix, table, id, value);
+        }
+        else {
+            MAPPING_CACHE.put(ConfigHandler.prefix, table, value, id);
+        }
+    }
+
+    private static Integer lookupMappingCacheId(IdentifierStore store, String value) {
+        if (value == null || !store.ownsCache()) {
+            return null;
+        }
+        if (store.kind == ReferenceKind.BLOCK_DATA) {
+            String hash = DatabaseMappingCache.sha256Hex(value);
+            Integer id = MAPPING_CACHE.dataId(ConfigHandler.prefix, store.table, hash);
+            if (id != null) {
+                String cachedValue = MAPPING_CACHE.dataValue(ConfigHandler.prefix, store.table, id.intValue());
+                if (cachedValue == null || value.equals(cachedValue)) {
+                    return id;
+                }
+            }
+            return null;
+        }
+        return MAPPING_CACHE.id(ConfigHandler.prefix, store.table, value);
+    }
+
+    private static String lookupMappingCacheValue(IdentifierStore store, int id) {
+        if (id < 1 || !store.ownsCache()) {
+            return null;
+        }
+        if (store.kind == ReferenceKind.BLOCK_DATA) {
+            return MAPPING_CACHE.dataValue(ConfigHandler.prefix, store.table, id);
+        }
+        return MAPPING_CACHE.name(ConfigHandler.prefix, store.table, id);
+    }
+
+    public static final class StagedMappingEntry {
+
+        private final ReferenceKind kind;
+        private final int id;
+        private final String value;
+
+        public StagedMappingEntry(ReferenceKind kind, int id, String value) {
+            this.kind = kind;
+            this.id = id;
+            this.value = value;
+        }
+    }
+
+    public static final class ActiveMappingTransaction {
+
+        private final RelationalConsumerWriteBatch batch;
+        private final DatabaseMappingCache.TransactionStaging staging;
+        private final Connection connection;
+        private final DatabaseType databaseType;
+        private final List<StagedMappingEntry> stagedEntries;
+        private final EnumMap<ReferenceKind, Integer> stagedMaxima;
+
+        private ActiveMappingTransaction(
+                RelationalConsumerWriteBatch batch,
+                DatabaseMappingCache.TransactionStaging staging,
+                Connection connection,
+                DatabaseType databaseType,
+                List<StagedMappingEntry> stagedEntries,
+                EnumMap<ReferenceKind, Integer> stagedMaxima) {
+            this.batch = batch;
+            this.staging = staging;
+            this.connection = connection;
+            this.databaseType = databaseType;
+            this.stagedEntries = stagedEntries;
+            this.stagedMaxima = stagedMaxima;
+        }
+
+        private int nextId(ReferenceKind kind, int committedMaximum) {
+            Integer stagedMax = stagedMaxima.get(kind);
+            int current = Math.max(committedMaximum, stagedMax == null ? 0 : stagedMax.intValue());
+            int next = current + 1;
+            stagedMaxima.put(kind, next);
+            return next;
+        }
+
+        private void observeId(ReferenceKind kind, int id) {
+            if (id > 0) {
+                stagedMaxima.merge(kind, id, Math::max);
+            }
+        }
+
+        private Integer stagedId(IdentifierStore store, String value) {
+            if (value == null) {
+                return null;
+            }
+            if (!store.ownsCache()) {
+                for (int index = stagedEntries.size() - 1; index >= 0; index--) {
+                    StagedMappingEntry entry = stagedEntries.get(index);
+                    if (entry.kind == store.kind && value.equals(entry.value)) {
+                        return entry.id;
+                    }
+                }
+                return null;
+            }
+            if (store.kind == ReferenceKind.BLOCK_DATA) {
+                String hash = DatabaseMappingCache.sha256Hex(value);
+                Integer id = staging.dataId(ConfigHandler.prefix, store.table, hash);
+                if (id != null) {
+                    String stagedValue = staging.dataValue(ConfigHandler.prefix, store.table, id.intValue());
+                    if (stagedValue == null || value.equals(stagedValue)) {
+                        return id;
+                    }
+                }
+                return null;
+            }
+            return staging.id(ConfigHandler.prefix, store.table, value);
+        }
+
+        private String stagedValue(IdentifierStore store, int id) {
+            if (id < 1) {
+                return null;
+            }
+            if (!store.ownsCache()) {
+                for (int index = stagedEntries.size() - 1; index >= 0; index--) {
+                    StagedMappingEntry entry = stagedEntries.get(index);
+                    if (entry.kind == store.kind && entry.id == id) {
+                        return entry.value;
+                    }
+                }
+                return null;
+            }
+            if (store.kind == ReferenceKind.BLOCK_DATA) {
+                return staging.dataValue(ConfigHandler.prefix, store.table, id);
+            }
+            return staging.name(ConfigHandler.prefix, store.table, id);
+        }
+
+        private void stageData(String table, String dataHash, int id, String value) {
+            staging.putData(ConfigHandler.prefix, table, dataHash, id, value);
+            stagedEntries.add(new StagedMappingEntry(ReferenceKind.BLOCK_DATA, id, value));
+        }
+    }
+
     public static int resolveIdentifierId(CacheType type, String value, boolean create) {
         IdentifierStore store = identifierStore(type.kind);
+        ActiveMappingTransaction activeTx = currentMappingTransaction();
+        if (activeTx != null) {
+            Integer staged = activeTx.stagedId(store, value);
+            if (staged != null) {
+                return staged;
+            }
+        }
         Integer cached = store.values.get().get(value);
+        if (cached == null) {
+            cached = lookupMappingCacheId(store, value);
+        }
         if (cached != null) {
             return cached;
         }
@@ -1254,7 +2266,17 @@ public class ConfigHandler {
         final int id;
         final boolean clickHouse;
         synchronized (ConfigHandler.class) {
+            ActiveMappingTransaction activeTx = currentMappingTransaction();
+            if (activeTx != null) {
+                Integer staged = activeTx.stagedId(store, value);
+                if (staged != null) {
+                    return staged;
+                }
+            }
             Integer cached = store.values.get().get(value);
+            if (cached == null) {
+                cached = lookupMappingCacheId(store, value);
+            }
             if (cached != null) {
                 return cached;
             }
@@ -1263,6 +2285,44 @@ public class ConfigHandler {
                 return -1;
             }
             clickHouse = databaseType.isClickHouse();
+            if (!clickHouse && activeTx != null) {
+                if (store.kind == ReferenceKind.BLOCK_DATA) {
+                    try {
+                        activeTx.batch.flushDuckDBBlockAppenderIfNeeded();
+                        int resolvedId = Database.resolveOrInsertBlockDataId(
+                                activeTx.connection,
+                                activeTx.databaseType,
+                                ConfigHandler.prefix,
+                                value,
+                                create,
+                                () -> activeTx.nextId(ReferenceKind.BLOCK_DATA, store.maximum.getAsInt()));
+                        if (resolvedId < 1) {
+                            return -1;
+                        }
+                        activeTx.observeId(ReferenceKind.BLOCK_DATA, resolvedId);
+                        activeTx.stageData(store.table, DatabaseMappingCache.sha256Hex(value), resolvedId, value);
+                        return resolvedId;
+                    }
+                    catch (Exception exception) {
+                        throw new IllegalStateException("Unable to resolve staged blockdata identifier for " + value, exception);
+                    }
+                }
+                if (!create) {
+                    return -1;
+                }
+                int stagedId = activeTx.nextId(store.kind, store.maximum.getAsInt());
+                if (stagedId < 1 || !store.canStore(stagedId, value)) {
+                    return -1;
+                }
+                try {
+                    activeTx.batch.addReference(store.kind, 0, stagedId, value);
+                }
+                catch (Exception exception) {
+                    throw new IllegalStateException("Unable to stage " + store.kind.name().toLowerCase(Locale.ROOT) + " identifier for " + value, exception);
+                }
+                return stagedId;
+            }
+
             if (clickHouse) {
                 int foundId;
                 try {
@@ -1276,8 +2336,27 @@ public class ConfigHandler {
                     return foundId;
                 }
             }
+            else if (create && store.kind == ReferenceKind.BLOCK_DATA && Database.hasConnection()) {
+                try (Connection connection = Database.getConnection(true, 0)) {
+                    if (connection != null) {
+                        Integer existingId = Database.findBlockDataId(connection, ConfigHandler.prefix, DatabaseMappingCache.sha256Hex(value), value);
+                        if (existingId != null && existingId.intValue() > 0) {
+                            store.store(existingId.intValue(), value);
+                            return existingId.intValue();
+                        }
+                    }
+                }
+                catch (Exception exception) {
+                    if (!(exception instanceof SQLException && isMissingDatabaseLockTable((SQLException) exception))) {
+                        ErrorReporter.report(exception);
+                    }
+                }
+            }
             else if (create && !Config.getGlobal().DATABASE_LOCK && reloadIdentifierCache(store.kind)) {
                 cached = store.values.get().get(value);
+                if (cached == null) {
+                    cached = lookupMappingCacheId(store, value);
+                }
                 if (cached != null) {
                     return cached;
                 }
@@ -1367,7 +2446,7 @@ public class ConfigHandler {
                 throw new SQLException("Identifier mapping changed for " + store.table + " row " + id);
             }
             batch.addReference(kind, index, id, value);
-            if (!(databaseType != null && databaseType.isClickHouse())) {
+            if (!(batch instanceof RelationalConsumerWriteBatch || batch instanceof ClickHouseConsumerWriteBatch)) {
                 store.store(id, value);
             }
         }
@@ -1375,9 +2454,36 @@ public class ConfigHandler {
 
     public static String getIdentifierValue(CacheType type, int id) {
         IdentifierStore store = identifierStore(type.kind);
+        ActiveMappingTransaction activeTx = currentMappingTransaction();
+        if (activeTx != null) {
+            String staged = activeTx.stagedValue(store, id);
+            if (staged != null) {
+                return staged;
+            }
+        }
         String value = store.reversed.get().get(id);
-        if (value != null || id < 1 || databaseType == null || !databaseType.isClickHouse()) {
+        if (value == null && store.ownsCache()) {
+            value = lookupMappingCacheValue(store, id);
+        }
+        if (value != null || id < 1 || databaseType == null) {
             return value;
+        }
+        if (!databaseType.isClickHouse()) {
+            if (type != CacheType.BLOCKDATA) {
+                return null;
+            }
+            if (activeTx != null && activeTx.connection != null) {
+                return loadMissingBlockDataValue(store, activeTx.connection, id, activeTx);
+            }
+            if (!Database.hasConnection() || !Consumer.tryLockDatabaseAccess()) {
+                return null;
+            }
+            try {
+                return loadMissingBlockDataValue(store, null, id, null);
+            }
+            finally {
+                Consumer.unlockDatabaseAccess();
+            }
         }
         if (!Consumer.tryLockDatabaseAccess()) {
             return null;
@@ -1388,6 +2494,71 @@ public class ConfigHandler {
         finally {
             Consumer.unlockDatabaseAccess();
         }
+    }
+
+    private static synchronized String loadMissingBlockDataValue(IdentifierStore store, Connection txConnection, int id, ActiveMappingTransaction activeTx) {
+        String value = store.reversed.get().get(id);
+        if (value == null && store.ownsCache()) {
+            value = lookupMappingCacheValue(store, id);
+        }
+        if (value != null) {
+            return value;
+        }
+        if (databaseType == null || databaseType.isClickHouse()) {
+            return null;
+        }
+        if (txConnection != null) {
+            if (activeTx != null && activeTx.batch != null) {
+                try {
+                    activeTx.batch.flushDuckDBBlockAppenderIfNeeded();
+                }
+                catch (Exception e) {
+                    if (!(e instanceof SQLException && isMissingDatabaseLockTable((SQLException) e))) {
+                        ErrorReporter.report(e);
+                    }
+                    return null;
+                }
+            }
+            value = queryBlockDataValue(txConnection, id);
+            if (value != null && activeTx != null) {
+                activeTx.stageData(store.table, DatabaseMappingCache.sha256Hex(value), id, value);
+            }
+            return value;
+        }
+        try (Connection connection = Database.getConnection(true, 0)) {
+            if (connection == null) {
+                return null;
+            }
+            value = queryBlockDataValue(connection, id);
+            if (value != null) {
+                store.store(id, value);
+            }
+            return value;
+        }
+        catch (Exception e) {
+            if (!(e instanceof SQLException && isMissingDatabaseLockTable((SQLException) e))) {
+                ErrorReporter.report(e);
+            }
+            return null;
+        }
+    }
+
+    private static String queryBlockDataValue(Connection connection, int id) {
+        String sql = "SELECT data FROM " + prefix + "blockdata_map WHERE id = ? LIMIT 1";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setInt(1, id);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (resultSet != null && resultSet.next()) {
+                    return resultSet.getString(1);
+                }
+            }
+        }
+        catch (SQLException e) {
+            if (!isMissingDatabaseLockTable(e)) {
+                ErrorReporter.report(e);
+            }
+        }
+        return null;
     }
 
     private static synchronized String loadMissingIdentifierValue(IdentifierStore store, int id) {
@@ -1445,13 +2616,14 @@ public class ConfigHandler {
 
     private static synchronized boolean loadIdentifierCache(Statement statement, ReferenceKind kind, boolean preserveQueued) {
         IdentifierStore store = identifierStore(kind);
+        boolean boundedLru = kind == ReferenceKind.BLOCK_DATA;
         try {
-            IdentifierCache cache = loadIdentifierCache(statement, store.table, store.valueColumn);
+            IdentifierCache cache = loadIdentifierCache(statement, store.table, store.valueColumn, boundedLru);
             if (preserveQueued) {
                 Map<Integer, String> existing = store.reversed.get();
                 synchronized (existing) {
                     existing.forEach((id, value) -> {
-                        if (!cache.reversed.containsKey(id) && !cache.values.containsKey(value)) {
+                        if (value != null && !cache.reversed.containsKey(id) && !cache.values.containsKey(value)) {
                             cache.reversed.put(id, value);
                             cache.values.put(value, id);
                         }
@@ -1459,9 +2631,25 @@ public class ConfigHandler {
                 }
                 cache.maximumId = Math.max(cache.maximumId, store.maximum.getAsInt());
             }
-            store.valuesSetter.accept(syncMap(cache.values));
-            store.reversedSetter.accept(syncMap(cache.reversed));
-            store.maximumSetter.accept(cache.maximumId);
+            MAPPING_CACHE.invalidate(ConfigHandler.prefix, store.table);
+            if (boundedLru) {
+                synchronized (cache.reversed) {
+                    cache.reversed.forEach((id, value) -> {
+                        if (id != null && id.intValue() > 0 && value != null) {
+                            MAPPING_CACHE.putData(ConfigHandler.prefix, store.table, id.intValue(), value);
+                        }
+                    });
+                }
+                store.installMaps(cache.values, cache.reversed, cache.maximumId);
+            }
+            else {
+                cache.values.forEach((value, id) -> {
+                    if (id != null && id.intValue() > 0 && value != null) {
+                        MAPPING_CACHE.put(ConfigHandler.prefix, store.table, value, id.intValue());
+                    }
+                });
+                store.installMaps(syncMap(cache.values), syncMap(cache.reversed), cache.maximumId);
+            }
             return true;
         }
         catch (Exception e) {
@@ -1498,7 +2686,7 @@ public class ConfigHandler {
 
     private static synchronized boolean loadWorlds(Statement statement, List<String> worldNames) {
         try {
-            IdentifierCache cache = loadIdentifierCache(statement, "world", "world");
+            IdentifierCache cache = loadIdentifierCache(statement, "world", "world", false);
             Map<Integer, String> queuedWorlds = new HashMap<>();
             for (String worldname : worldNames) {
                 if (!cache.values.containsKey(worldname)) {
@@ -1516,9 +2704,13 @@ public class ConfigHandler {
             if (clickHouse) {
                 publishClickHouseIdentifiers(ReferenceKind.WORLD, queuedWorlds);
             }
-            ConfigHandler.worlds = syncMap(cache.values);
-            ConfigHandler.worldsReversed = syncMap(cache.reversed);
-            worldId = cache.maximumId;
+            MAPPING_CACHE.invalidate(ConfigHandler.prefix, "world");
+            cache.values.forEach((value, id) -> {
+                if (id != null && id.intValue() > 0 && value != null) {
+                    MAPPING_CACHE.put(ConfigHandler.prefix, "world", value, id.intValue());
+                }
+            });
+            identifierStore(ReferenceKind.WORLD).installMaps(syncMap(cache.values), syncMap(cache.reversed), cache.maximumId);
             if (!clickHouse) {
                 queueIdentifiers(ReferenceKind.WORLD, queuedWorlds);
             }

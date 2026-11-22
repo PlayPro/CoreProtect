@@ -4,7 +4,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,17 +34,15 @@ public final class DatabaseMappingCache {
     }
 
     public Integer dataId(String prefix, String table, String sha256Hex) {
-        if (sha256Hex == null) {
-            return null;
-        }
-        return committed.dataIds.get(new DataKey(prefix, table, sha256Hex));
+        return committed.dataId(prefix, table, sha256Hex);
     }
 
     public String dataValue(String prefix, String table, int id) {
-        if (id <= 0) {
-            return null;
-        }
-        return committed.dataValues.get(new IdKey(prefix, table, id));
+        return committed.dataValue(prefix, table, id);
+    }
+
+    public Integer dataValueId(String prefix, String table, String value) {
+        return committed.dataValueId(prefix, table, value);
     }
 
     public void put(String prefix, String table, String key, int id) {
@@ -131,17 +128,6 @@ public final class DatabaseMappingCache {
         return prefix == null ? "" : prefix;
     }
 
-    private static <K, V> Map<K, V> synchronizedLruMap(int maxEntries) {
-        return Collections.synchronizedMap(new LinkedHashMap<K, V>(16, 0.75f, true) {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
-                return size() > maxEntries;
-            }
-        });
-    }
-
     public static final class TransactionStaging {
 
         private final CommittedMappings committed;
@@ -183,7 +169,7 @@ public final class DatabaseMappingCache {
             }
             DataKey dataKey = new DataKey(prefix, table, sha256Hex);
             Integer pending = pendingDataIds.get(dataKey);
-            return pending != null ? pending : committed.dataIds.get(dataKey);
+            return pending != null ? pending : committed.dataId(prefix, table, sha256Hex);
         }
 
         public synchronized String dataValue(String prefix, String table, int id) {
@@ -192,7 +178,7 @@ public final class DatabaseMappingCache {
             }
             IdKey idKey = new IdKey(prefix, table, id);
             String pending = pendingDataValues.get(idKey);
-            return pending != null ? pending : committed.dataValues.get(idKey);
+            return pending != null ? pending : committed.dataValue(prefix, table, id);
         }
 
         public synchronized void put(String prefix, String table, String key, int id) {
@@ -354,8 +340,71 @@ public final class DatabaseMappingCache {
 
         private final Map<MappingKey, Integer> ids = new ConcurrentHashMap<>();
         private final Map<IdKey, String> names = new ConcurrentHashMap<>();
-        private final Map<DataKey, Integer> dataIds = synchronizedLruMap(BLOCK_DATA_LIMIT);
-        private final Map<IdKey, String> dataValues = synchronizedLruMap(BLOCK_DATA_LIMIT);
+        private final Object dataLock = new Object();
+        private final Map<IdKey, DataKey> dataKeysById = new HashMap<>();
+        private final Map<ValueKey, Integer> dataValueIds = new HashMap<>();
+        private final Map<DataKey, Integer> dataIds = new LinkedHashMap<DataKey, Integer>(16, 0.75f, true) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<DataKey, Integer> eldest) {
+                if (size() > BLOCK_DATA_LIMIT) {
+                    Integer evictedId = eldest.getValue();
+                    if (evictedId != null) {
+                        DataKey key = eldest.getKey();
+                        dataKeysById.remove(new IdKey(key.prefix, key.table, evictedId.intValue()), key);
+                    }
+                    return true;
+                }
+                return false;
+            }
+        };
+        private final Map<IdKey, String> dataValues = new LinkedHashMap<IdKey, String>(16, 0.75f, true) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<IdKey, String> eldest) {
+                if (size() > BLOCK_DATA_LIMIT) {
+                    String evictedValue = eldest.getValue();
+                    if (evictedValue != null) {
+                        IdKey key = eldest.getKey();
+                        dataValueIds.remove(new ValueKey(key.prefix, key.table, evictedValue), Integer.valueOf(key.id));
+                    }
+                    return true;
+                }
+                return false;
+            }
+        };
+
+        private Integer dataId(String prefix, String table, String sha256Hex) {
+            if (sha256Hex == null) {
+                return null;
+            }
+            DataKey key = new DataKey(prefix, table, sha256Hex);
+            synchronized (dataLock) {
+                return dataIds.get(key);
+            }
+        }
+
+        private String dataValue(String prefix, String table, int id) {
+            if (id <= 0) {
+                return null;
+            }
+            IdKey key = new IdKey(prefix, table, id);
+            synchronized (dataLock) {
+                return dataValues.get(key);
+            }
+        }
+
+        private Integer dataValueId(String prefix, String table, String value) {
+            if (value == null) {
+                return null;
+            }
+            ValueKey key = new ValueKey(prefix, table, value);
+            synchronized (dataLock) {
+                return dataValueIds.get(key);
+            }
+        }
 
         private void putMapping(MappingKey key, int id) {
             if (id <= 0) {
@@ -369,44 +418,96 @@ public final class DatabaseMappingCache {
             if (id <= 0) {
                 return;
             }
-            if (sha256Hex != null) {
-                dataIds.put(new DataKey(prefix, table, sha256Hex), id);
-            }
-            if (value != null) {
-                dataValues.put(new IdKey(prefix, table, id), value);
+            String normalizedPrefix = normalizePrefix(prefix);
+            IdKey idKey = new IdKey(normalizedPrefix, table, id);
+            DataKey dataKey = sha256Hex != null ? new DataKey(normalizedPrefix, table, sha256Hex) : null;
+            synchronized (dataLock) {
+                if (dataKey != null) {
+                    Integer previousId = dataIds.put(dataKey, id);
+                    if (previousId != null && previousId.intValue() != id) {
+                        IdKey prevIdKey = new IdKey(normalizedPrefix, table, previousId.intValue());
+                        dataKeysById.remove(prevIdKey, dataKey);
+                        String prevIdValue = dataValues.get(prevIdKey);
+                        if (prevIdValue != null && (value == null || value.equals(prevIdValue))) {
+                            dataValues.remove(prevIdKey);
+                            dataValueIds.remove(new ValueKey(normalizedPrefix, table, prevIdValue), previousId);
+                        }
+                    }
+                    if (value == null) {
+                        DataKey currentKeyForId = dataKeysById.get(idKey);
+                        if (currentKeyForId == null || !currentKeyForId.equals(dataKey)) {
+                            String existingAtId = dataValues.get(idKey);
+                            if (existingAtId != null && !sha256Hex.equals(sha256Hex(existingAtId))) {
+                                dataValues.remove(idKey);
+                                dataValueIds.remove(new ValueKey(normalizedPrefix, table, existingAtId), Integer.valueOf(id));
+                            }
+                        }
+                    }
+                }
+                if (value != null) {
+                    ValueKey valueKey = new ValueKey(normalizedPrefix, table, value);
+                    Integer prevIdForValue = dataValueIds.put(valueKey, id);
+                    if (prevIdForValue != null && prevIdForValue.intValue() != id) {
+                        IdKey prevValIdKey = new IdKey(normalizedPrefix, table, prevIdForValue.intValue());
+                        if (value.equals(dataValues.get(prevValIdKey))) {
+                            dataValues.remove(prevValIdKey);
+                        }
+                        DataKey staleDataKey = dataKeysById.remove(prevValIdKey);
+                        if (staleDataKey != null && !staleDataKey.equals(dataKey)) {
+                            dataIds.remove(staleDataKey, prevIdForValue);
+                        }
+                    }
+                    String previousValue = dataValues.put(idKey, value);
+                    if (previousValue != null && !previousValue.equals(value)) {
+                        dataValueIds.remove(new ValueKey(normalizedPrefix, table, previousValue), Integer.valueOf(id));
+                    }
+                }
+                if (dataKey != null) {
+                    DataKey prevKeyForId = dataKeysById.put(idKey, dataKey);
+                    if (prevKeyForId != null && !prevKeyForId.equals(dataKey)) {
+                        dataIds.remove(prevKeyForId, Integer.valueOf(id));
+                    }
+                }
+                else if (value != null) {
+                    DataKey prevKeyForId = dataKeysById.get(idKey);
+                    if (prevKeyForId != null && !prevKeyForId.sha256Hex.equals(sha256Hex(value))) {
+                        dataIds.remove(prevKeyForId, Integer.valueOf(id));
+                        dataKeysById.remove(idKey, prevKeyForId);
+                    }
+                }
             }
         }
 
         private void invalidate(String normalizedPrefix) {
             ids.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix));
             names.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix));
-            synchronized (dataIds) {
+            synchronized (dataLock) {
                 dataIds.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix));
-            }
-            synchronized (dataValues) {
                 dataValues.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix));
+                dataKeysById.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix));
+                dataValueIds.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix));
             }
         }
 
         private void invalidate(String normalizedPrefix, String table) {
             ids.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix) && key.table.equals(table));
             names.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix) && key.table.equals(table));
-            synchronized (dataIds) {
+            synchronized (dataLock) {
                 dataIds.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix) && key.table.equals(table));
-            }
-            synchronized (dataValues) {
                 dataValues.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix) && key.table.equals(table));
+                dataKeysById.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix) && key.table.equals(table));
+                dataValueIds.keySet().removeIf(key -> key.prefix.equals(normalizedPrefix) && key.table.equals(table));
             }
         }
 
         private void clear() {
             ids.clear();
             names.clear();
-            synchronized (dataIds) {
+            synchronized (dataLock) {
                 dataIds.clear();
-            }
-            synchronized (dataValues) {
                 dataValues.clear();
+                dataKeysById.clear();
+                dataValueIds.clear();
             }
         }
     }
@@ -508,6 +609,41 @@ public final class DatabaseMappingCache {
                     && this.prefix.equals(that.prefix)
                     && this.table.equals(that.table)
                     && this.sha256Hex.equals(that.sha256Hex);
+        }
+
+        @Override
+        public int hashCode() {
+            return hashCode;
+        }
+    }
+
+    private static final class ValueKey {
+
+        private final String prefix;
+        private final String table;
+        private final String value;
+        private final int hashCode;
+
+        private ValueKey(String prefix, String table, String value) {
+            this.prefix = normalizePrefix(prefix);
+            this.table = Objects.requireNonNull(table, "table");
+            this.value = Objects.requireNonNull(value, "value");
+            this.hashCode = Objects.hash(this.prefix, this.table, this.value);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof ValueKey)) {
+                return false;
+            }
+            ValueKey that = (ValueKey) other;
+            return this.hashCode == that.hashCode
+                    && this.prefix.equals(that.prefix)
+                    && this.table.equals(that.table)
+                    && this.value.equals(that.value);
         }
 
         @Override

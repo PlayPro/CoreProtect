@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
+import net.coreprotect.database.DatabaseMappingCache;
 
 public final class ClickHouseDatabase implements AutoCloseable {
 
@@ -41,7 +42,23 @@ public final class ClickHouseDatabase implements AutoCloseable {
     private final ClickHouseRetention retention;
     private final ClickHouseTargetResolver targetResolver;
     private final ClickHouseWriterRegistration writerRegistration;
+    private final DatabaseMappingCache blockDataCache = new DatabaseMappingCache();
     private boolean closed;
+
+    ClickHouseDatabase(ClickHouseJdbc jdbc, String database, String prefix) {
+        this.jdbc = jdbc;
+        this.nativeClient = null;
+        this.database = database;
+        this.prefix = prefix;
+        this.datasetId = UUID.randomUUID();
+        this.identityAllocator = null;
+        this.identifierReservation = null;
+        this.writerRegistration = null;
+        this.publisher = null;
+        this.highWaterPublisher = null;
+        this.retention = null;
+        this.targetResolver = null;
+    }
 
     private ClickHouseDatabase(ClickHouseJdbc jdbc, ClickHouseNativeClient nativeClient, String database, String prefix, UUID datasetId,
             ClickHouseIdentityAllocator identityAllocator, ClickHouseIdentityReservation identifierReservation, ClickHouseWriterRegistration writerRegistration, UUID lookupGateOwner) {
@@ -171,6 +188,23 @@ public final class ClickHouseDatabase implements AutoCloseable {
             }
             publish(batch);
         }
+        if (kind == ReferenceKind.BLOCK_DATA) {
+            cachePublishedBlockData(identifiers);
+        }
+    }
+
+    void cachePublishedBlockData(Map<Integer, String> identifiers) {
+        if (identifiers == null || identifiers.isEmpty()) {
+            return;
+        }
+        String tableName = ClickHouseFamily.BLOCKDATA_MAP.getTableName();
+        for (Map.Entry<Integer, String> entry : identifiers.entrySet()) {
+            Integer id = entry.getKey();
+            String value = entry.getValue();
+            if (id != null && id.intValue() > 0 && value != null) {
+                blockDataCache.putData(prefix, tableName, id.intValue(), value);
+            }
+        }
     }
 
     public int nextIdentifierId(ReferenceKind kind, String value, int currentMaximum) throws SQLException {
@@ -193,6 +227,12 @@ public final class ClickHouseDatabase implements AutoCloseable {
             throw new IllegalArgumentException("ClickHouse identifiers cannot be negative");
         }
         ClickHouseFamily family = ClickHouseConsumerWriteBatch.referenceFamily(kind);
+        if (kind == ReferenceKind.BLOCK_DATA && id > 0) {
+            String cached = blockDataCache.dataValue(prefix, family.getTableName(), id);
+            if (cached != null) {
+                return cached;
+            }
+        }
         String column = ClickHouseConsumerWriteBatch.referenceValueColumn(kind);
         String table = ClickHouseIdentifiers.qualified(database, prefix, family.getTableName());
         String sql = "SELECT id,`" + column + "` FROM " + table + " WHERE id=? GROUP BY id,`" + column + "` LIMIT 2";
@@ -209,6 +249,9 @@ public final class ClickHouseDatabase implements AutoCloseable {
                 if (resultSet.next()) {
                     throw new SQLIntegrityConstraintViolationException("ClickHouse " + family.getTableName() + " identifier " + id + " resolves to multiple values");
                 }
+                if (kind == ReferenceKind.BLOCK_DATA && id > 0) {
+                    blockDataCache.putData(prefix, family.getTableName(), id, value);
+                }
                 return value;
             }
         }
@@ -219,6 +262,16 @@ public final class ClickHouseDatabase implements AutoCloseable {
         Objects.requireNonNull(kind, "kind");
         Objects.requireNonNull(value, "value");
         ClickHouseFamily family = ClickHouseConsumerWriteBatch.referenceFamily(kind);
+        String dataHash = kind == ReferenceKind.BLOCK_DATA ? DatabaseMappingCache.sha256Hex(value) : null;
+        if (dataHash != null) {
+            Integer cachedId = blockDataCache.dataId(prefix, family.getTableName(), dataHash);
+            if (cachedId != null) {
+                String cachedValue = blockDataCache.dataValue(prefix, family.getTableName(), cachedId.intValue());
+                if (cachedValue == null || value.equals(cachedValue)) {
+                    return cachedId.intValue();
+                }
+            }
+        }
         String column = ClickHouseConsumerWriteBatch.referenceValueColumn(kind);
         String table = ClickHouseIdentifiers.qualified(database, prefix, family.getTableName());
         String sql = "SELECT id FROM " + table + " WHERE `" + column + "`=? AND id IS NOT NULL GROUP BY id LIMIT 2";
@@ -231,6 +284,9 @@ public final class ClickHouseDatabase implements AutoCloseable {
                 int id = toIdentifier(resultSet.getLong(1), family.getTableName());
                 if (resultSet.next()) {
                     throw new SQLIntegrityConstraintViolationException("ClickHouse " + family.getTableName() + " value resolves to multiple identifiers: " + value);
+                }
+                if (dataHash != null) {
+                    blockDataCache.putData(prefix, family.getTableName(), dataHash, id, value);
                 }
                 return id;
             }
@@ -471,15 +527,22 @@ public final class ClickHouseDatabase implements AutoCloseable {
             return;
         }
         closed = true;
+        blockDataCache.clear();
         try {
-            writerRegistration.close();
+            if (writerRegistration != null) {
+                writerRegistration.close();
+            }
         }
         finally {
             try {
-                nativeClient.close();
+                if (nativeClient != null) {
+                    nativeClient.close();
+                }
             }
             finally {
-                jdbc.close();
+                if (jdbc != null) {
+                    jdbc.close();
+                }
             }
         }
     }

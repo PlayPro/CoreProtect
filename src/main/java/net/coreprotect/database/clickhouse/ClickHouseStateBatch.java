@@ -162,6 +162,8 @@ final class ClickHouseStateBatch implements AutoCloseable {
     private void beginSparseRow(ClickHouseRowBinaryBuffer rows, ClickHouseFamily family, long rowId, int time, int worldId, int x, int z, int ordinal) {
         rows.beginRow();
         rows.set("write_version", ClickHouseSchema.VERSION);
+        rows.set("dataset_id", identity.getDatasetId());
+        rows.set("producer_id", identity.getProducerId());
         rows.set("batch_sequence", identity.getBatchSequence());
         rows.set("batch_id", identity.getBatchId());
         rows.set("batch_ordinal", ordinal);
@@ -191,7 +193,9 @@ final class ClickHouseStateBatch implements AutoCloseable {
     }
 
     private boolean isLocal(ClickHouseEventPointer pointer, int eventCount) {
-        return identity.getBatchSequence() == pointer.getBatchSequence()
+        return identity.getDatasetId().equals(pointer.getDatasetId())
+                && identity.getProducerId().equals(pointer.getProducerId())
+                && identity.getBatchSequence() == pointer.getBatchSequence()
                 && pointer.getBatchOrdinal() < eventCount;
     }
 

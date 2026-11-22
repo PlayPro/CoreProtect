@@ -74,6 +74,8 @@ final class ClickHouseHighWaterPublisher {
             LocalDateTime recordedAt = LocalDateTime.now(ZoneOffset.UTC);
             for (Map.Entry<ClickHouseFamily, Long> mark : marks.entrySet()) {
                 rows.beginRow();
+                rows.set("dataset_id", identity.getDatasetId());
+                rows.set("producer_id", identity.getProducerId());
                 rows.set("batch_sequence", identity.getBatchSequence());
                 rows.set("family", mark.getKey().getTableName());
                 rows.set("rowid", mark.getValue());
@@ -91,11 +93,13 @@ final class ClickHouseHighWaterPublisher {
 
     private Status readStatus(ClickHouseBatchIdentity identity) throws SQLException {
         String sql = "SELECT family,rowid,count() FROM " + table
-                + " WHERE batch_sequence=? GROUP BY family,rowid";
+                + " WHERE dataset_id=? AND producer_id=? AND batch_sequence=? GROUP BY family,rowid";
         EnumMap<ClickHouseFamily, Long> values = new EnumMap<>(ClickHouseFamily.class);
         boolean conflicting = false;
         try (Connection connection = jdbc.openConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setLong(1, identity.getBatchSequence());
+            statement.setObject(1, identity.getDatasetId());
+            statement.setObject(2, identity.getProducerId());
+            statement.setLong(3, identity.getBatchSequence());
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
                     ClickHouseFamily family;

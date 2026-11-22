@@ -14,7 +14,7 @@ public final class ClickHouseLookupIndex {
 
     public static final String FAMILIES = "'block','container','entity_container','item','entity_interaction'";
     public static final String METADATA_COLUMNS = "rowid,time,user_id,wid,x,y,z,wid_present,x_present,z_present,type,data,action,rolled_back,amount,entity_spawn_rowid";
-    private static final String[] RETAINED_COLUMNS = ("batch_sequence,batch_id,write_version,family," + METADATA_COLUMNS).split(",");
+    private static final String[] RETAINED_COLUMNS = ("dataset_id,producer_id,batch_sequence,batch_id,write_version,family," + METADATA_COLUMNS).split(",");
     private static final String LOOKUP_GATE = "family='version' AND lookup_kind=3";
 
     private ClickHouseLookupIndex() {
@@ -67,12 +67,17 @@ public final class ClickHouseLookupIndex {
     }
 
     public static void setReady(Connection connection, String table, UUID owner, boolean ready) throws SQLException {
+        setReady(connection, table, owner, ready, ClickHouseSchema.VERSION);
+    }
+
+    public static void setReady(Connection connection, String table, UUID owner, boolean ready, int writeVersion) throws SQLException {
+        Objects.requireNonNull(owner, "owner");
         long high = owner.getMostSignificantBits();
         long low = owner.getLeastSignificantBits();
         try (PreparedStatement statement = connection.prepareStatement("INSERT INTO " + table
                 + " (family,wid,x,z,rowid,lookup_kind,status,write_version,batch_id)"
                 + " SETTINGS insert_deduplication_token='lookup_gate_" + UUID.randomUUID() + "'"
-                + " VALUES ('version',?,?,?,?,3,?," + ClickHouseSchema.VERSION + ",toUUID(?))")) {
+                + " VALUES ('version',?,?,?,?,3,?," + writeVersion + ",toUUID(?))")) {
             statement.setLong(1, high >>> 32);
             statement.setInt(2, (int) high);
             statement.setInt(3, (int) (low >>> 32));
@@ -83,8 +88,35 @@ public final class ClickHouseLookupIndex {
         }
     }
 
+    public static void setReady(Connection connection, String table, UUID datasetId, UUID producerId, UUID owner, boolean ready) throws SQLException {
+        Objects.requireNonNull(datasetId, "datasetId");
+        Objects.requireNonNull(producerId, "producerId");
+        Objects.requireNonNull(owner, "owner");
+        long high = owner.getMostSignificantBits();
+        long low = owner.getLeastSignificantBits();
+        try (PreparedStatement statement = connection.prepareStatement("INSERT INTO " + table
+                + " (dataset_id,producer_id,family,wid,x,z,rowid,lookup_kind,status,write_version,batch_id)"
+                + " SETTINGS insert_deduplication_token='lookup_gate_" + UUID.randomUUID() + "'"
+                + " VALUES (toUUID(?),toUUID(?),'version',?,?,?,?,3,?," + ClickHouseSchema.VERSION + ",toUUID(?))")) {
+            statement.setString(1, datasetId.toString());
+            statement.setString(2, producerId.toString());
+            statement.setLong(3, high >>> 32);
+            statement.setInt(4, (int) high);
+            statement.setInt(5, (int) (low >>> 32));
+            statement.setLong(6, low & 0xffff_ffffL);
+            statement.setInt(7, ready ? 1 : 0);
+            statement.setString(8, owner.toString());
+            statement.executeUpdate();
+        }
+    }
+
     static void recover(Connection connection, String database, String prefix, UUID owner) throws SQLException {
-        recoverOwners(connection, database, prefix, List.of(owner), null);
+        recoverOwners(connection, database, prefix, null, null, List.of(owner), null);
+    }
+
+    static void recover(Connection connection, String database, String prefix, UUID datasetId, UUID producerId, UUID owner) throws SQLException {
+        recoverOwners(connection, database, prefix, Objects.requireNonNull(datasetId, "datasetId"),
+                Objects.requireNonNull(producerId, "producerId"), List.of(owner), null);
     }
 
     static void recoverStartup(Connection connection, String database, String prefix, UUID owner, UUID legacyOwner) throws SQLException {
@@ -93,11 +125,22 @@ public final class ClickHouseLookupIndex {
 
     static void recoverStartup(Connection connection, String database, String prefix, UUID owner, UUID legacyOwner,
             ClickHouseWriterRegistration writer) throws SQLException {
-        recoverOwners(connection, database, prefix, List.of(owner, legacyOwner), writer);
+        recoverOwners(connection, database, prefix, null, null, List.of(owner, legacyOwner), writer);
+    }
+
+    static void recoverStartup(Connection connection, String database, String prefix, UUID datasetId, UUID producerId,
+            UUID owner, UUID legacyOwner) throws SQLException {
+        recoverStartup(connection, database, prefix, datasetId, producerId, owner, legacyOwner, null);
+    }
+
+    static void recoverStartup(Connection connection, String database, String prefix, UUID datasetId, UUID producerId,
+            UUID owner, UUID legacyOwner, ClickHouseWriterRegistration writer) throws SQLException {
+        recoverOwners(connection, database, prefix, Objects.requireNonNull(datasetId, "datasetId"),
+                Objects.requireNonNull(producerId, "producerId"), List.of(owner, legacyOwner), writer);
     }
 
     static void recoverStale(Connection connection, String database, String prefix) throws SQLException {
-        recoverOwners(connection, database, prefix, List.of(), null);
+        recoverOwners(connection, database, prefix, null, null, List.of(), null);
     }
 
     static void recoverStale(Connection connection, String database, String prefix, ClickHouseWriterRegistration writer) throws SQLException {
@@ -105,24 +148,49 @@ public final class ClickHouseLookupIndex {
         if (!writer.hasExclusiveCatalogLock()) {
             throw new SQLException("Recovering all ClickHouse lookup gates requires the exclusive catalog lock");
         }
-        recoverOwners(connection, database, prefix, List.of(), writer);
+        recoverOwners(connection, database, prefix, null, null, List.of(), writer);
     }
 
-    private static void recoverOwners(Connection connection, String database, String prefix, List<UUID> owners,
+    static void recoverStale(Connection connection, String database, String prefix, UUID datasetId, UUID producerId) throws SQLException {
+        recoverOwners(connection, database, prefix, Objects.requireNonNull(datasetId, "datasetId"),
+                Objects.requireNonNull(producerId, "producerId"), List.of(), null);
+    }
+
+    static void recoverStale(Connection connection, String database, String prefix, UUID datasetId, UUID producerId,
             ClickHouseWriterRegistration writer) throws SQLException {
+        Objects.requireNonNull(writer, "writer");
+        if (!writer.hasExclusiveCatalogLock()) {
+            throw new SQLException("Recovering all ClickHouse lookup gates requires the exclusive catalog lock");
+        }
+        recoverOwners(connection, database, prefix, Objects.requireNonNull(datasetId, "datasetId"),
+                Objects.requireNonNull(producerId, "producerId"), List.of(), writer);
+    }
+
+    private static void recoverOwners(Connection connection, String database, String prefix, UUID datasetId, UUID producerId,
+            List<UUID> owners, ClickHouseWriterRegistration writer) throws SQLException {
         String tableName = prefix + "event_data";
         String table = ClickHouseIdentifiers.qualified(database, tableName);
-        String filter = "";
+        boolean scoped = datasetId != null && producerId != null;
+        String scopeFilter = scoped
+                ? " AND ((dataset_id=toUUID(?) AND producer_id=toUUID(?)) OR (dataset_id=toUUID('"
+                        + ClickHouseSchema.ZERO_UUID + "') AND write_version<" + ClickHouseSchema.VERSION + "))"
+                : "";
+        String ownerFilter = "";
         if (!owners.isEmpty()) {
             StringJoiner placeholders = new StringJoiner(",", " AND batch_id IN(", ")");
             owners.forEach(owner -> placeholders.add("toUUID(?)"));
-            filter = placeholders.toString();
+            ownerFilter = placeholders.toString();
         }
         List<UUID> closedGates = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT toString(batch_id) FROM " + table + " FINAL WHERE " + LOOKUP_GATE + " AND status=0" + filter)) {
-            for (int index = 0; index < owners.size(); index++) {
-                statement.setString(index + 1, owners.get(index).toString());
+                "SELECT toString(batch_id) FROM " + table + " FINAL WHERE " + LOOKUP_GATE + " AND status=0" + scopeFilter + ownerFilter)) {
+            int parameter = 1;
+            if (scoped) {
+                statement.setString(parameter++, datasetId.toString());
+                statement.setString(parameter++, producerId.toString());
+            }
+            for (UUID owner : owners) {
+                statement.setString(parameter++, owner.toString());
             }
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) {
@@ -147,7 +215,12 @@ public final class ClickHouseLookupIndex {
             writer.verifyWriteOwnership(connection);
         }
         for (UUID owner : closedGates) {
-            setReady(connection, table, owner, true);
+            if (scoped) {
+                setReady(connection, table, datasetId, producerId, owner, true);
+            }
+            else {
+                setReady(connection, table, owner, true);
+            }
         }
     }
 

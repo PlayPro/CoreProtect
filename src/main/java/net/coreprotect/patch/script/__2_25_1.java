@@ -26,6 +26,7 @@ public class __2_25_1 implements PatchScript {
     private static final String COPY_READ_SETTINGS = "max_threads=1,read_overflow_mode='throw',group_by_overflow_mode='throw',"
             + "sort_overflow_mode='throw',result_overflow_mode='throw',timeout_overflow_mode='throw'";
     private static final String MIGRATION_CLAIM = "coreprotect-25.1";
+    private static final int SCHEMA_VERSION_25_1 = ClickHouseSchema.V5;
 
     @Override
     public String version() {
@@ -85,7 +86,7 @@ public class __2_25_1 implements PatchScript {
         if (version == 0 || (version == ClickHouseSchema.VERSION && owner == null)) {
             return;
         }
-        if ((version != 4 && version != ClickHouseSchema.VERSION) || owner == null) {
+        if ((version != 4 && version != SCHEMA_VERSION_25_1 && version != ClickHouseSchema.VERSION) || owner == null) {
             throw new SQLException("ClickHouse schema " + version + " requires the 25.1 startup migration");
         }
         String sourceName = prefix + "event_data";
@@ -94,7 +95,7 @@ public class __2_25_1 implements PatchScript {
         String lock = ClickHouseIdentifiers.qualified(database, lockName);
         String ownerPrefix = MIGRATION_CLAIM + ":" + owner + ":";
         String existingClaim = tableProperty(connection, database, lockName, "comment");
-        if (version == ClickHouseSchema.VERSION && (existingClaim == null || !existingClaim.startsWith(ownerPrefix))) {
+        if (version >= SCHEMA_VERSION_25_1 && (existingClaim == null || !existingClaim.startsWith(ownerPrefix))) {
             return;
         }
         if (writer != null && !writer.hasExclusiveCatalogLock()) {
@@ -127,7 +128,7 @@ public class __2_25_1 implements PatchScript {
             throw claimFailure("migration ownership changed", lock, owner, sourceId, MigrationClaim.parse(actualClaim) == null ? null : actualClaim);
         }
         version = schemaVersion(connection, metadata);
-        if (version != 4 && version != ClickHouseSchema.VERSION) {
+        if (version != 4 && version != SCHEMA_VERSION_25_1) {
             throw new SQLException("ClickHouse schema changed while acquiring the 25.1 migration lock");
         }
         if (!sourceId.toString().equals(tableProperty(connection, database, sourceName, "uuid"))) {
@@ -168,14 +169,14 @@ public class __2_25_1 implements PatchScript {
             if (buildEntityIndex) {
                 execute(connection, "ALTER TABLE " + source + " MATERIALIZE INDEX entity_spawn_rowid_idx SETTINGS mutations_sync=2");
             }
-            execute(connection, "ALTER TABLE " + source + " ADD CONSTRAINT IF NOT EXISTS coreprotect_write_version CHECK write_version=" + ClickHouseSchema.VERSION);
+            execute(connection, "ALTER TABLE " + source + " ADD CONSTRAINT IF NOT EXISTS coreprotect_write_version CHECK write_version=" + SCHEMA_VERSION_25_1);
             ensurePublicationReceipt(connection, database, prefix);
-            ClickHouseSchema.validatePhysicalSchema(connection, database, prefix);
+            ClickHouseSchema.validateV5PhysicalSchema(connection, database, prefix);
             if (writer != null) {
                 writer.verifyWriteOwnership(connection);
             }
             execute(connection, "ALTER TABLE " + source + " DROP CONSTRAINT coreprotect_25_1_fence");
-            ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, false);
+            ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, false, SCHEMA_VERSION_25_1);
             requireUniqueEvents(connection, source);
             try (Statement statement = connection.createStatement(); ResultSet rows = statement.executeQuery(
                     "SELECT 1 FROM " + source + " WHERE lookup_kind IN(1,2) LIMIT 1")) {
@@ -187,12 +188,12 @@ public class __2_25_1 implements PatchScript {
             if (writer != null) {
                 writer.verifyWriteOwnership(connection);
             }
-            ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, true);
+            ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, true, SCHEMA_VERSION_25_1);
         }
         else {
             ensurePublicationReceipt(connection, database, prefix);
         }
-        ClickHouseSchema.validatePhysicalSchema(connection, database, prefix);
+        ClickHouseSchema.validateV5PhysicalSchema(connection, database, prefix);
         if (writer != null) {
             writer.verifyWriteOwnership(connection);
         }
@@ -201,9 +202,9 @@ public class __2_25_1 implements PatchScript {
                 execute(connection, ddl);
             }
         }
-        execute(connection, "ALTER TABLE " + metadata + " UPDATE schema_version=" + ClickHouseSchema.VERSION
+        execute(connection, "ALTER TABLE " + metadata + " UPDATE schema_version=" + SCHEMA_VERSION_25_1
                 + " WHERE schema_version=4 SETTINGS mutations_sync=2");
-        if (schemaVersion(connection, metadata) != ClickHouseSchema.VERSION) {
+        if (schemaVersion(connection, metadata) != SCHEMA_VERSION_25_1) {
             throw new SQLException("ClickHouse 25.1 schema version was not published");
         }
         if (writer != null) {
@@ -213,12 +214,9 @@ public class __2_25_1 implements PatchScript {
     }
 
     private static void ensurePublicationReceipt(Connection connection, String database, String prefix) throws SQLException {
-        String target = ClickHouseIdentifiers.qualified(database, prefix + "publication_receipt");
-        for (String ddl : ClickHouseSchema.createStatements(database, prefix)) {
-            if (ddl.startsWith("CREATE TABLE IF NOT EXISTS " + target + " ")) {
-                execute(connection, ddl);
-                return;
-            }
+        String ddl = ClickHouseSchema.createV5PublicationReceipt(database, prefix);
+        if (ddl != null && !ddl.isEmpty()) {
+            execute(connection, ddl);
         }
     }
 
@@ -385,7 +383,7 @@ public class __2_25_1 implements PatchScript {
             }
             String sourceRows = source + " FINAL" + range + " WHERE " + families;
             execute(connection, "INSERT INTO " + source + " (" + targets + ",family,wid,x,z,lookup_kind,write_version) SELECT " + columns
-                    + ",family,ifNull(user_id,0),0,0,1," + ClickHouseSchema.VERSION + " FROM " + sourceRows
+                    + ",family,ifNull(user_id,0),0,0,1," + SCHEMA_VERSION_25_1 + " FROM " + sourceRows
                     + " SETTINGS " + COPY_READ_SETTINGS + ",max_insert_threads=1,max_block_size=8192,min_insert_block_size_rows=1000000,"
                     + "min_insert_block_size_bytes=0,max_bytes_before_external_sort=67108864,max_partitions_per_insert_block=0,optimize_on_insert=0,insert_deduplicate=0");
             ranges++;

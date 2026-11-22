@@ -36,6 +36,7 @@ public final class ClickHouseDatabase implements AutoCloseable {
     private final String database;
     private final String prefix;
     private final UUID datasetId;
+    private final UUID producerId;
     private final ClickHouseIdentityAllocator identityAllocator;
     private final ClickHouseIdentityReservation identifierReservation;
     private final ClickHouseNativeClient nativeClient;
@@ -55,6 +56,7 @@ public final class ClickHouseDatabase implements AutoCloseable {
         this.database = database;
         this.prefix = prefix;
         this.datasetId = UUID.randomUUID();
+        this.producerId = ClickHouseStorageIdentity.producerIdFor(this.datasetId);
         this.identityAllocator = null;
         this.identifierReservation = null;
         this.writerRegistration = null;
@@ -68,11 +70,19 @@ public final class ClickHouseDatabase implements AutoCloseable {
     private ClickHouseDatabase(ClickHouseJdbc jdbc, ClickHouseNativeClient nativeClient, String database, String prefix, UUID datasetId,
             ClickHouseIdentityAllocator identityAllocator, ClickHouseIdentityReservation identifierReservation, ClickHouseWriterRegistration writerRegistration,
             ClickHouseCatalogLock catalogLock, UUID lookupGateOwner) {
+        this(jdbc, nativeClient, database, prefix, datasetId, ClickHouseStorageIdentity.producerIdFor(datasetId), identityAllocator,
+                identifierReservation, writerRegistration, catalogLock, lookupGateOwner);
+    }
+
+    private ClickHouseDatabase(ClickHouseJdbc jdbc, ClickHouseNativeClient nativeClient, String database, String prefix, UUID datasetId,
+            UUID producerId, ClickHouseIdentityAllocator identityAllocator, ClickHouseIdentityReservation identifierReservation,
+            ClickHouseWriterRegistration writerRegistration, ClickHouseCatalogLock catalogLock, UUID lookupGateOwner) {
         this.jdbc = jdbc;
         this.nativeClient = nativeClient;
         this.database = database;
         this.prefix = prefix;
         this.datasetId = datasetId;
+        this.producerId = producerId;
         this.identityAllocator = identityAllocator;
         this.identifierReservation = identifierReservation;
         this.writerRegistration = writerRegistration;
@@ -80,7 +90,7 @@ public final class ClickHouseDatabase implements AutoCloseable {
         publisher = new ClickHouseBatchPublisher(jdbc, nativeClient, writerRegistration, database, prefix);
         highWaterPublisher = new ClickHouseHighWaterPublisher(jdbc, nativeClient, writerRegistration, database, prefix);
         retention = new ClickHouseRetention(jdbc, database, prefix, lookupGateOwner, writerRegistration);
-        targetResolver = new ClickHouseTargetResolver(jdbc, database, prefix, datasetId);
+        targetResolver = new ClickHouseTargetResolver(jdbc, database, prefix, datasetId, producerId);
     }
 
     public static ClickHouseDatabase initialize(ClickHouseJdbcConfig config, String prefix) throws SQLException {
@@ -127,10 +137,12 @@ public final class ClickHouseDatabase implements AutoCloseable {
                     writerRegistration.verifyWriteOwnership(patch);
                     net.coreprotect.patch.script.__2_25_1.upgradeClickHouseSchema(patch, config.getDatabase(), validatedPrefix,
                             sharedAccess ? null : schemaOwner, writerRegistration);
+                    ClickHouseSchemaUpgrade.upgrade(patch, config.getDatabase(), validatedPrefix, writerRegistration);
                 }
                 ClickHouseSchema.validatePhysicalSchema(connection, config.getDatabase(), validatedPrefix);
                 storageIdentity = loadStorageIdentity(connection, config.getDatabase(), validatedPrefix);
-                ClickHouseLookupIndex.recoverStartup(connection, config.getDatabase(), validatedPrefix, lookupGateOwner, schemaOwner, writerRegistration);
+                ClickHouseLookupIndex.recoverStartup(connection, config.getDatabase(), validatedPrefix,
+                        storageIdentity.getDatasetId(), storageIdentity.getProducerId(), lookupGateOwner, schemaOwner, writerRegistration);
                 for (int index = ClickHouseSchema.PHYSICAL_TABLE_COUNT; index < statements.size(); index++) {
                     jdbc.executeDdl(connection, statements.get(index));
                 }
@@ -141,9 +153,10 @@ public final class ClickHouseDatabase implements AutoCloseable {
                 remoteMarks = ClickHouseStartupReconciler.readRemote(connection, config.getDatabase(), validatedPrefix);
             }
             ClickHouseIdentityReservation reservation = new ClickHouseIdentityReservation(jdbc, config.getDatabase(), validatedPrefix, writerId, writerRegistration);
-            ClickHouseIdentityAllocator identityAllocator = new ClickHouseIdentityAllocator(storageIdentity.getDatasetId(), reservation, remoteMarks);
-            return new ClickHouseDatabase(jdbc, nativeClient, config.getDatabase(), validatedPrefix, storageIdentity.getDatasetId(), identityAllocator, reservation,
-                    writerRegistration, catalogLock, lookupGateOwner);
+            ClickHouseIdentityAllocator identityAllocator = new ClickHouseIdentityAllocator(
+                    storageIdentity.getDatasetId(), storageIdentity.getProducerId(), reservation, remoteMarks);
+            return new ClickHouseDatabase(jdbc, nativeClient, config.getDatabase(), validatedPrefix, storageIdentity.getDatasetId(),
+                    storageIdentity.getProducerId(), identityAllocator, reservation, writerRegistration, catalogLock, lookupGateOwner);
         }
         catch (SQLException | RuntimeException exception) {
             try {
@@ -546,6 +559,10 @@ public final class ClickHouseDatabase implements AutoCloseable {
 
     UUID getDatasetId() {
         return datasetId;
+    }
+
+    UUID getProducerId() {
+        return producerId;
     }
 
     public void ensureCoreData(String currentVersion) throws SQLException {

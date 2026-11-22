@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -16,7 +17,9 @@ import java.util.StringJoiner;
 
 public final class ClickHouseSchema {
 
-    public static final int VERSION = 5;
+    public static final int V5 = 5;
+    public static final int VERSION = 6;
+    static final String ZERO_UUID = "00000000-0000-0000-0000-000000000000";
     public static final String BATCH_RECEIPT_FAMILY = "_batch_receipt";
 
     private static final String INTEGER_CODEC = " CODEC(Delta, ZSTD(3))";
@@ -37,13 +40,29 @@ public final class ClickHouseSchema {
             { "entity_kill_rowid_idx", "kill_rowid", "bloom_filter(0.01)", "1" },
             ENTITY_SPAWN_INDEX
     };
-    private static final String[][] STORAGE_METADATA_COLUMN_DEFINITIONS = {
+    static final String V5_PUBLICATION_RECEIPT_SORTING_KEY = "(dataset_id,batch_sequence,partition_id,batch_id,row_count)";
+    static final String PUBLICATION_RECEIPT_SORTING_KEY = "(dataset_id,producer_id,batch_sequence,partition_id,batch_id,row_count)";
+    private static final String[][] V5_STORAGE_METADATA_COLUMN_DEFINITIONS = {
             { "dataset_id", "UUID" + VALUE_CODEC },
             { "schema_version", "UInt32" + INTEGER_CODEC },
             { "created_at", "DateTime64(3, 'UTC')" + INTEGER_CODEC }
     };
+    private static final String[][] STORAGE_METADATA_COLUMN_DEFINITIONS = {
+            { "dataset_id", "UUID" + VALUE_CODEC },
+            { "producer_id", "UUID" + VALUE_CODEC },
+            { "schema_version", "UInt32" + INTEGER_CODEC },
+            { "created_at", "DateTime64(3, 'UTC')" + INTEGER_CODEC }
+    };
+    private static final String[][] V5_PUBLICATION_RECEIPT_COLUMN_DEFINITIONS = {
+            { "dataset_id", "UUID" + VALUE_CODEC },
+            { "batch_sequence", "UInt64" + INTEGER_CODEC },
+            { "batch_id", "UUID" + VALUE_CODEC },
+            { "partition_id", "UInt32" + INTEGER_CODEC },
+            { "row_count", "UInt32" + INTEGER_CODEC }
+    };
     private static final String[][] PUBLICATION_RECEIPT_COLUMN_DEFINITIONS = {
             { "dataset_id", "UUID" + VALUE_CODEC },
+            { "producer_id", "UUID" + VALUE_CODEC },
             { "batch_sequence", "UInt64" + INTEGER_CODEC },
             { "batch_id", "UUID" + VALUE_CODEC },
             { "partition_id", "UInt32" + INTEGER_CODEC },
@@ -54,13 +73,23 @@ public final class ClickHouseSchema {
             { "block_start", "UInt64" + INTEGER_CODEC },
             { "writer_id", "UUID" + VALUE_CODEC }
     };
+    private static final String[][] V5_RETENTION_HIGH_WATER_COLUMN_DEFINITIONS = {
+            { "batch_sequence", "UInt64" + INTEGER_CODEC },
+            { "family", "LowCardinality(String)" + VALUE_CODEC },
+            { "rowid", "UInt64" + INTEGER_CODEC },
+            { "recorded_at", "DateTime64(3, 'UTC')" + INTEGER_CODEC }
+    };
     private static final String[][] RETENTION_HIGH_WATER_COLUMN_DEFINITIONS = {
+            { "dataset_id", "UUID" + VALUE_CODEC },
+            { "producer_id", "UUID" + VALUE_CODEC },
             { "batch_sequence", "UInt64" + INTEGER_CODEC },
             { "family", "LowCardinality(String)" + VALUE_CODEC },
             { "rowid", "UInt64" + INTEGER_CODEC },
             { "recorded_at", "DateTime64(3, 'UTC')" + INTEGER_CODEC }
     };
     private static final String[][] EVENT_COLUMN_DEFINITIONS = {
+            { "dataset_id", "UUID" + VALUE_CODEC },
+            { "producer_id", "UUID" + VALUE_CODEC },
             { "batch_sequence", "UInt64" + INTEGER_CODEC },
             { "batch_id", "UUID" + VALUE_CODEC },
             { "batch_ordinal", "UInt32" + INTEGER_CODEC },
@@ -161,33 +190,74 @@ public final class ClickHouseSchema {
     }
 
     public static void validatePhysicalSchema(Connection connection, String database, String prefix) throws SQLException {
-        validatePhysicalSchema(connection, database, prefix, false);
+        validatePhysicalSchema(connection, database, prefix, false, VERSION);
+    }
+
+    public static void validateV5PhysicalSchema(Connection connection, String database, String prefix) throws SQLException {
+        validatePhysicalSchema(connection, database, prefix, false, V5);
     }
 
     public static void validateLegacyPhysicalSchema(Connection connection, String database, String prefix) throws SQLException {
-        validatePhysicalSchema(connection, database, prefix, true);
+        validatePhysicalSchema(connection, database, prefix, true, V5);
     }
 
-    private static void validatePhysicalSchema(Connection connection, String database, String prefix, boolean legacy) throws SQLException {
+    private static void validatePhysicalSchema(Connection connection, String database, String prefix, boolean legacy, int version) throws SQLException {
         Names names = new Names(database, prefix);
-        validateTable(connection, database, names.rawTable("storage_metadata"), "MergeTree", "tuple()", "", STORAGE_METADATA_COLUMN_DEFINITIONS,
+        boolean v5OrLegacy = legacy || version == V5;
+        validateTable(connection, database, names.rawTable("storage_metadata"), "MergeTree", "tuple()", "",
+                v5OrLegacy ? V5_STORAGE_METADATA_COLUMN_DEFINITIONS : STORAGE_METADATA_COLUMN_DEFINITIONS,
                 "fsync_after_insert=1", "fsync_part_directory=1");
         validateTable(connection, database, names.rawTable("identity_reservation"), "MergeTree", "(sequence,block_start,writer_id)", "",
                 IDENTITY_RESERVATION_COLUMN_DEFINITIONS, "fsync_after_insert=1", "fsync_part_directory=1", "enable_block_number_column=1");
-        validateTable(connection, database, names.rawTable("retention_high_water"), "MergeTree", "(batch_sequence,family,rowid)", "", RETENTION_HIGH_WATER_COLUMN_DEFINITIONS,
+        validateTable(connection, database, names.rawTable("retention_high_water"), "MergeTree", "(batch_sequence,family,rowid)", "",
+                v5OrLegacy ? V5_RETENTION_HIGH_WATER_COLUMN_DEFINITIONS : RETENTION_HIGH_WATER_COLUMN_DEFINITIONS,
                 "fsync_after_insert=1", "fsync_part_directory=1", "non_replicated_deduplication_window=1000");
-        validateEventTable(connection, database, names.rawTable("event_data"), legacy);
+        validateEventTable(connection, database, names.rawTable("event_data"), legacy, version);
         if (!legacy) {
-            validateTable(connection, database, names.rawTable("publication_receipt"), "MergeTree",
-                    "(dataset_id,batch_sequence,partition_id,batch_id,row_count)", "", PUBLICATION_RECEIPT_COLUMN_DEFINITIONS,
-                    "fsync_after_insert=1", "fsync_part_directory=1");
+            String receiptTable = names.rawTable("publication_receipt");
+            if (version == V5) {
+                try {
+                    validateTable(connection, database, receiptTable, "MergeTree",
+                            V5_PUBLICATION_RECEIPT_SORTING_KEY, "", V5_PUBLICATION_RECEIPT_COLUMN_DEFINITIONS,
+                            "fsync_after_insert=1", "fsync_part_directory=1");
+                }
+                catch (SQLException v5Failure) {
+                    try {
+                        validateTable(connection, database, receiptTable, "MergeTree",
+                                PUBLICATION_RECEIPT_SORTING_KEY, "", PUBLICATION_RECEIPT_COLUMN_DEFINITIONS,
+                                "fsync_after_insert=1", "fsync_part_directory=1");
+                    }
+                    catch (SQLException v6Failure) {
+                        v5Failure.addSuppressed(v6Failure);
+                        throw v5Failure;
+                    }
+                }
+            }
+            else {
+                validateTable(connection, database, receiptTable, "MergeTree",
+                        PUBLICATION_RECEIPT_SORTING_KEY, "", PUBLICATION_RECEIPT_COLUMN_DEFINITIONS,
+                        "fsync_after_insert=1", "fsync_part_directory=1");
+            }
         }
     }
 
     public static void validateEventTable(Connection connection, String database, String table, boolean legacy) throws SQLException {
+        validateEventTable(connection, database, table, legacy, VERSION);
+    }
+
+    private static void validateEventTable(Connection connection, String database, String table, boolean legacy, int expectedVersion) throws SQLException {
+        String[][] expectedColumns;
+        if (legacy) {
+            expectedColumns = Arrays.copyOfRange(EVENT_COLUMN_DEFINITIONS, 2, EVENT_COLUMN_DEFINITIONS.length - 5);
+        }
+        else if (expectedVersion == V5) {
+            expectedColumns = Arrays.copyOfRange(EVENT_COLUMN_DEFINITIONS, 2, EVENT_COLUMN_DEFINITIONS.length);
+        }
+        else {
+            expectedColumns = EVENT_COLUMN_DEFINITIONS;
+        }
         validateTable(connection, database, table, "CoalescingMergeTree", legacy ? EVENT_PRIMARY_KEY : EVENT_SORTING_KEY,
-                EVENT_PARTITION_KEY,
-                legacy ? java.util.Arrays.copyOf(EVENT_COLUMN_DEFINITIONS, EVENT_COLUMN_DEFINITIONS.length - 5) : EVENT_COLUMN_DEFINITIONS,
+                EVENT_PARTITION_KEY, expectedColumns,
                 "fsync_after_insert=1", "fsync_part_directory=1", "non_replicated_deduplication_window=1000", SPARSE_SERIALIZATION_SETTING);
         if (!legacy) {
             String sql = "SELECT primary_key,create_table_query FROM system.tables WHERE database=? AND name=?";
@@ -202,7 +272,7 @@ public final class ClickHouseSchema {
                         throw new SQLException("ClickHouse event table has an incompatible primary key: " + table);
                     }
                     String definition = normalizeSql(result.getString(2));
-                    for (String required : new String[] { "CONSTRAINT coreprotect_write_version CHECK write_version=" + VERSION }) {
+                    for (String required : new String[] { "CONSTRAINT coreprotect_write_version CHECK write_version=" + expectedVersion }) {
                         if (!definition.contains(normalizeSql(required))) {
                             throw new SQLException("ClickHouse event table is missing required definition: " + required);
                         }
@@ -211,6 +281,36 @@ public final class ClickHouseSchema {
             }
         }
         validateDataSkippingIndexes(connection, database, table, EVENT_DATA_SKIPPING_INDEX_DEFINITIONS, legacy);
+    }
+
+    public static String createV5PublicationReceipt(String database, String prefix) {
+        Names names = new Names(database, prefix);
+        return table(names.publicationReceipt, columnDefinitions(V5_PUBLICATION_RECEIPT_COLUMN_DEFINITIONS))
+                + " ENGINE = MergeTree"
+                + " ORDER BY " + V5_PUBLICATION_RECEIPT_SORTING_KEY
+                + " SETTINGS fsync_after_insert=1,fsync_part_directory=1";
+    }
+
+    static String createPublicationReceiptTable(String qualifiedTable) {
+        return table(qualifiedTable, columnDefinitions(PUBLICATION_RECEIPT_COLUMN_DEFINITIONS))
+                + " ENGINE = MergeTree"
+                + " ORDER BY " + PUBLICATION_RECEIPT_SORTING_KEY
+                + " SETTINGS fsync_after_insert=1,fsync_part_directory=1";
+    }
+
+    static String storageMetadataProducerColumnDefinition() {
+        return "producer_id UUID" + VALUE_CODEC;
+    }
+
+    static List<String> datasetColumnDefinitions() {
+        return List.of("dataset_id UUID" + VALUE_CODEC, "producer_id UUID" + VALUE_CODEC);
+    }
+
+    static List<String> compatibilityViewStatements(String database, String prefix) {
+        Names names = new Names(database, prefix);
+        List<String> statements = new ArrayList<>();
+        addCompatibilityViews(statements, names);
+        return Collections.unmodifiableList(statements);
     }
 
     public static List<String> lookupColumnDefinitions() {
@@ -311,10 +411,7 @@ public final class ClickHouseSchema {
     }
 
     private static String createPublicationReceipt(Names names) {
-        return table(names.publicationReceipt, columnDefinitions(PUBLICATION_RECEIPT_COLUMN_DEFINITIONS))
-                + " ENGINE = MergeTree"
-                + " ORDER BY (dataset_id,batch_sequence,partition_id,batch_id,row_count)"
-                + " SETTINGS fsync_after_insert=1,fsync_part_directory=1";
+        return createPublicationReceiptTable(names.publicationReceipt);
     }
 
     private static String createIdentityReservation(Names names) {
@@ -554,7 +651,7 @@ public final class ClickHouseSchema {
         return families.toString();
     }
 
-    private static String normalizeKey(String value) {
+    static String normalizeKey(String value) {
         String normalized = normalizeExpression(value);
         if (normalized.startsWith("tuple(") && normalized.endsWith(")")) {
             normalized = normalized.substring("tuple".length());
@@ -591,7 +688,7 @@ public final class ClickHouseSchema {
         return normalized;
     }
 
-    private static String normalizeSql(String value) {
+    static String normalizeSql(String value) {
         if (value == null || value.isEmpty()) {
             return "";
         }

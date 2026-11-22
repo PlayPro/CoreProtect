@@ -422,6 +422,8 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         currentWorldId = 0;
         currentX = 0;
         currentZ = 0;
+        set("dataset_id", identity.getDatasetId());
+        set("producer_id", identity.getProducerId());
         set("batch_sequence", identity.getBatchSequence());
         set("batch_id", identity.getBatchId());
         set("batch_ordinal", physicalCount);
@@ -529,7 +531,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         if (isVersionedFamily(family) && !versionRowIds.computeIfAbsent(family, ignored -> new HashSet<>()).add(rowId)) {
             duplicateVersionCount++;
         }
-        lastPointer = new ClickHouseEventPointer(identity.getDatasetId(), family, identity.getBatchSequence(), physicalCount, rowId, currentTime, currentWorldId, currentX, currentZ);
+        lastPointer = new ClickHouseEventPointer(identity.getDatasetId(), family, identity.getProducerId(), identity.getBatchSequence(), physicalCount, rowId, currentTime, currentWorldId, currentX, currentZ);
         physicalCount += rowCount;
         eventCount++;
     }
@@ -548,6 +550,8 @@ public final class ClickHouseEventBatch implements AutoCloseable {
 
     private static boolean isReservedCompatibilityColumn(String column) {
         switch (column) {
+            case "dataset_id":
+            case "producer_id":
             case "batch_sequence":
             case "batch_id":
             case "batch_ordinal":

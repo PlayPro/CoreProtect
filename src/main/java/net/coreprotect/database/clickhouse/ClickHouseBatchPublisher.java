@@ -260,13 +260,15 @@ final class ClickHouseBatchPublisher {
                 + "countIf(NOT ((lookup_kind=0 AND family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND batch_id=toUUID(?))"
                 + " OR (lookup_kind IN(1,2) AND family IN(" + ClickHouseLookupIndex.FAMILIES + ") AND batch_id=toUUID(?))))"
                 + " FROM " + eventTable
-                + " WHERE batch_sequence=? AND _partition_id=?";
+                + " WHERE dataset_id=toUUID(?) AND producer_id=toUUID(?) AND batch_sequence=? AND _partition_id=?";
         try (Connection connection = jdbc.openConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, batchId);
             statement.setString(2, batchId);
             statement.setString(3, batchId);
-            statement.setLong(4, identity.getBatchSequence());
-            statement.setString(5, Integer.toString(partitionId));
+            statement.setString(4, identity.getDatasetId().toString());
+            statement.setString(5, identity.getProducerId().toString());
+            statement.setLong(6, identity.getBatchSequence());
+            statement.setString(7, Integer.toString(partitionId));
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) {
                     throw new SQLException("ClickHouse did not return partition reconciliation data");
@@ -287,15 +289,16 @@ final class ClickHouseBatchPublisher {
     }
 
     private void writeReceipt(ClickHouseBatchIdentity identity, int partitionId, int rowCount) throws SQLException {
-        String sql = "INSERT INTO " + receiptTable + " (dataset_id,batch_sequence,batch_id,partition_id,row_count) VALUES (?,?,?,?,?)";
+        String sql = "INSERT INTO " + receiptTable + " (dataset_id,producer_id,batch_sequence,batch_id,partition_id,row_count) VALUES (?,?,?,?,?,?)";
         try (Connection connection = jdbc.openConnection()) {
             writerRegistration.verifyWriteOwnership(connection);
             try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 statement.setObject(1, identity.getDatasetId());
-                statement.setLong(2, identity.getBatchSequence());
-                statement.setObject(3, identity.getBatchId());
-                statement.setInt(4, partitionId);
-                statement.setInt(5, rowCount);
+                statement.setObject(2, identity.getProducerId());
+                statement.setLong(3, identity.getBatchSequence());
+                statement.setObject(4, identity.getBatchId());
+                statement.setInt(5, partitionId);
+                statement.setInt(6, rowCount);
                 statement.executeUpdate();
             }
         }
@@ -303,12 +306,13 @@ final class ClickHouseBatchPublisher {
 
     private ReceiptStatus readReceiptStatus(ClickHouseBatchIdentity identity, int partitionId) throws SQLException {
         String sql = "SELECT toString(batch_id),row_count FROM " + receiptTable
-                + " WHERE dataset_id=? AND batch_sequence=? AND partition_id=?"
+                + " WHERE dataset_id=? AND producer_id=? AND batch_sequence=? AND partition_id=?"
                 + " GROUP BY batch_id,row_count LIMIT 2";
         try (Connection connection = jdbc.openConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setObject(1, identity.getDatasetId());
-            statement.setLong(2, identity.getBatchSequence());
-            statement.setInt(3, partitionId);
+            statement.setObject(2, identity.getProducerId());
+            statement.setLong(3, identity.getBatchSequence());
+            statement.setInt(4, partitionId);
             try (ResultSet resultSet = statement.executeQuery()) {
                 if (!resultSet.next()) {
                     return ReceiptStatus.EMPTY;

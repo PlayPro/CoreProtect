@@ -1,10 +1,12 @@
 package net.coreprotect.database;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Statement;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -16,9 +18,11 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.IntSupplier;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -43,6 +47,7 @@ import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.ItemUtils;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.Throwables;
 import net.coreprotect.utility.VersionUtils;
 
 public class Database extends Queue {
@@ -359,7 +364,57 @@ public class Database extends Queue {
     }
 
     public static boolean hasReturningKeys() {
-        return ConfigHandler.databaseType.isDuckDB() || (ConfigHandler.databaseType.isSQLite() && ConfigHandler.SERVER_VERSION >= 20);
+        return hasReturningKeys(ConfigHandler.databaseType);
+    }
+
+    static boolean hasReturningKeys(DatabaseType databaseType) {
+        DatabaseType resolved = databaseType != null ? databaseType : DatabaseType.SQLITE;
+        return resolved.isDuckDB() || (resolved.isSQLite() && ConfigHandler.SERVER_VERSION >= 20);
+    }
+
+    static DatabaseType resolveDatabaseType(Connection connection) {
+        if (connection != null) {
+            try {
+                DatabaseMetaData metadata = connection.getMetaData();
+                if (metadata != null) {
+                    DatabaseType matched = matchDatabaseType(metadata.getDatabaseProductName());
+                    if (matched != null) {
+                        return matched;
+                    }
+                    matched = matchDatabaseType(metadata.getURL());
+                    if (matched != null) {
+                        return matched;
+                    }
+                    matched = matchDatabaseType(metadata.getDriverName());
+                    if (matched != null) {
+                        return matched;
+                    }
+                }
+            }
+            catch (SQLException ignored) {
+            }
+        }
+        return ConfigHandler.databaseType != null ? ConfigHandler.databaseType : DatabaseType.SQLITE;
+    }
+
+    private static DatabaseType matchDatabaseType(String descriptor) {
+        if (descriptor == null || descriptor.isEmpty()) {
+            return null;
+        }
+        String lower = descriptor.toLowerCase(Locale.ROOT);
+        if (lower.contains("duckdb")) {
+            return DatabaseType.DUCKDB;
+        }
+        if (lower.contains("clickhouse")) {
+            return DatabaseType.CLICKHOUSE;
+        }
+        if (lower.contains("sqlite")) {
+            return DatabaseType.SQLITE;
+        }
+        if (lower.contains("mysql") || lower.contains("mariadb")) {
+            return DatabaseType.MYSQL;
+        }
+        return null;
     }
 
     public static void handleWriteFailure(Exception exception) {
@@ -925,8 +980,9 @@ public class Database extends Queue {
         try {
             String query = SQL_QUERIES.get(type);
             if (query != null) {
+                DatabaseType databaseType = resolveDatabaseType(connection);
                 query = query.replace("%sprefix%", ConfigHandler.prefix);
-                query = query.replace("%user%", ConfigHandler.databaseType.getUserColumn());
+                query = query.replace("%user%", databaseType.getUserColumn());
                 preparedStatement = prepareStatement(connection, query, keys);
             }
         }
@@ -937,19 +993,24 @@ public class Database extends Queue {
         return preparedStatement;
     }
 
-    private static PreparedStatement prepareStatement(Connection connection, String query, boolean keys) {
+    static PreparedStatement prepareStatement(Connection connection, String query, boolean keys) {
         PreparedStatement preparedStatement = null;
         try {
+            if (query == null) {
+                return null;
+            }
+            DatabaseType databaseType = resolveDatabaseType(connection);
+            String rewrittenQuery = DatabaseSqlDialect.rewrite(query, databaseType);
             if (keys) {
-                if (hasReturningKeys()) {
-                    preparedStatement = connection.prepareStatement(query + " RETURNING rowid");
+                if (hasReturningKeys(databaseType)) {
+                    preparedStatement = connection.prepareStatement(rewrittenQuery + " RETURNING rowid");
                 }
                 else {
-                    preparedStatement = connection.prepareStatement(query, Statement.RETURN_GENERATED_KEYS);
+                    preparedStatement = connection.prepareStatement(rewrittenQuery, Statement.RETURN_GENERATED_KEYS);
                 }
             }
             else {
-                preparedStatement = connection.prepareStatement(query);
+                preparedStatement = connection.prepareStatement(rewrittenQuery);
             }
         }
         catch (Exception e) {
@@ -957,6 +1018,177 @@ public class Database extends Queue {
         }
 
         return preparedStatement;
+    }
+
+    public static Integer findBlockDataId(Connection connection, String prefix, String dataHash, String data) throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        if (data == null) {
+            return null;
+        }
+        String table = (prefix == null ? "" : prefix) + "blockdata_map";
+        if (dataHash != null) {
+            String hashedQuery = "SELECT id FROM " + table + " WHERE data_hash = ? AND data = ? ORDER BY id ASC LIMIT 1";
+            try (PreparedStatement statement = connection.prepareStatement(hashedQuery)) {
+                statement.setString(1, dataHash);
+                statement.setString(2, data);
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    if (resultSet.next()) {
+                        int id = resultSet.getInt(1);
+                        if (!resultSet.wasNull() && id > 0) {
+                            return id;
+                        }
+                    }
+                }
+            }
+        }
+
+        String legacyQuery = "SELECT id FROM " + table + " WHERE data_hash IS NULL AND data = ? ORDER BY id ASC LIMIT 1";
+        try (PreparedStatement statement = connection.prepareStatement(legacyQuery)) {
+            statement.setString(1, data);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (resultSet.next()) {
+                    int id = resultSet.getInt(1);
+                    if (!resultSet.wasNull() && id > 0) {
+                        return id;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    public static int insertBlockData(Connection connection, DatabaseType databaseType, String prefix, int id, String dataHash, String data) throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        Objects.requireNonNull(data, "data");
+        if (id <= 0) {
+            throw new IllegalArgumentException("blockdata_map id must be positive: " + id);
+        }
+        DatabaseType resolvedType = databaseType != null ? databaseType : resolveDatabaseType(connection);
+        String resolvedPrefix = prefix == null ? "" : prefix;
+        String table = resolvedPrefix + "blockdata_map";
+
+        if (resolvedType.isDuckDB() || (resolvedType.isSQLite() && hasReturningKeys(resolvedType))) {
+            String sql = "INSERT INTO " + table + " (id, data_hash, data) VALUES (?, ?, ?) ON CONFLICT (data_hash) DO NOTHING RETURNING rowid";
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setInt(1, id);
+                statement.setString(2, dataHash);
+                statement.setString(3, data);
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    if (resultSet.next()) {
+                        return id;
+                    }
+                }
+            }
+        }
+        else if (resolvedType.isSQLite()) {
+            String sql = "INSERT OR IGNORE INTO " + table + " (id, data_hash, data) VALUES (?, ?, ?)";
+            try (PreparedStatement statement = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                statement.setInt(1, id);
+                statement.setString(2, dataHash);
+                statement.setString(3, data);
+                if (statement.executeUpdate() > 0) {
+                    try (ResultSet keys = statement.getGeneratedKeys()) {
+                        keys.next();
+                    }
+                    return id;
+                }
+            }
+        }
+        else {
+            String sql = "INSERT INTO " + table + " (id, data_hash, data) VALUES (?, ?, ?)";
+            try (PreparedStatement statement = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                statement.setInt(1, id);
+                statement.setString(2, dataHash);
+                statement.setString(3, data);
+                if (statement.executeUpdate() > 0) {
+                    try (ResultSet keys = statement.getGeneratedKeys()) {
+                        keys.next();
+                    }
+                    return id;
+                }
+            }
+            catch (SQLException exception) {
+                if (!isUniqueConstraintViolation(exception)) {
+                    throw exception;
+                }
+            }
+        }
+
+        Integer existing = findBlockDataId(connection, resolvedPrefix, dataHash, data);
+        if (existing != null) {
+            return existing.intValue();
+        }
+        throw new SQLException("Unable to resolve or insert blockdata_map row for hash " + dataHash);
+    }
+
+    public static int resolveOrInsertBlockDataId(Connection connection, DatabaseType databaseType, String prefix, String data, boolean create, IntSupplier idAllocator) throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        Objects.requireNonNull(data, "data");
+        DatabaseType resolvedType = databaseType != null ? databaseType : resolveDatabaseType(connection);
+        String resolvedPrefix = prefix == null ? "" : prefix;
+        String dataHash = DatabaseMappingCache.sha256Hex(data);
+        Integer existing = findBlockDataId(connection, resolvedPrefix, dataHash, data);
+        if (existing != null) {
+            return existing.intValue();
+        }
+        if (!create) {
+            return -1;
+        }
+        Objects.requireNonNull(idAllocator, "idAllocator");
+        int candidateId = idAllocator.getAsInt();
+        return insertBlockData(connection, resolvedType, resolvedPrefix, candidateId, dataHash, data);
+    }
+
+    public static boolean isUniqueConstraintViolation(Throwable failure) {
+        return Throwables.anyMatch(failure, current -> {
+            if (current instanceof SQLIntegrityConstraintViolationException) {
+                return true;
+            }
+            if (!(current instanceof SQLException)) {
+                return false;
+            }
+            SQLException sqlException = (SQLException) current;
+            String sqlState = sqlException.getSQLState();
+            if (sqlState != null && sqlState.startsWith("23")) {
+                return true;
+            }
+            int errorCode = sqlException.getErrorCode();
+            if (errorCode == 1062 || errorCode == 1586) {
+                return true;
+            }
+            String message = sqlException.getMessage();
+            String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+            if ((errorCode == 19 || errorCode == 2067) && (lower.contains("unique") || lower.contains("constraint"))) {
+                return true;
+            }
+            return lower.contains("violates unique constraint")
+                    || lower.contains("unique constraint failed")
+                    || lower.contains("duplicate key")
+                    || lower.contains("duplicate entry");
+        });
+    }
+
+    public static void ensureBlockDataHashSchema(Connection connection, DatabaseType databaseType, String prefix) throws SQLException {
+        Objects.requireNonNull(connection, "connection");
+        DatabaseType resolvedType = databaseType != null ? databaseType : resolveDatabaseType(connection);
+        String resolvedPrefix = prefix == null ? "" : prefix;
+        if (resolvedType.isClickHouse()) {
+            return;
+        }
+        try (Statement statement = connection.createStatement()) {
+            if (resolvedType.isDuckDB()) {
+                DuckDBDatabase.ensureBlockDataHashSchema(statement, resolvedPrefix);
+            }
+            else if (resolvedType.isMySQL()) {
+                ensureMySQLBlockDataHashSchema(statement, resolvedPrefix);
+            }
+            else {
+                int prefixStart = resolvedPrefix.lastIndexOf('.') + 1;
+                String attachDatabase = resolvedPrefix.substring(0, prefixStart);
+                String tablePrefix = resolvedPrefix.substring(prefixStart);
+                ensureSQLiteBlockDataHashSchema(statement, attachDatabase, tablePrefix);
+            }
+        }
     }
 
     private static void initializeTables(String prefix, Statement statement, DatabaseType databaseType) throws SQLException {
@@ -1020,6 +1252,7 @@ public class Database extends Queue {
             }
             try (Statement statement = connection.createStatement()) {
                 createMySQLTableStructures(prefix, statement);
+                ensureMySQLBlockDataHashSchema(statement, prefix);
                 createMySQLIndexes(prefix, statement, purge);
                 if (!purge && forceConnection == null) {
                     initializeTables(prefix, statement, DatabaseType.MYSQL);
@@ -1085,8 +1318,8 @@ public class Database extends Queue {
         statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + "material_map(rowid int NOT NULL AUTO_INCREMENT,PRIMARY KEY(rowid),id int,material varchar(255)" + index + ") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4");
 
         // Blockdata map
-        index = ", INDEX(id)";
-        statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + "blockdata_map(rowid int NOT NULL AUTO_INCREMENT,PRIMARY KEY(rowid),id int,data varchar(255)" + index + ") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4");
+        index = ", INDEX(id), UNIQUE INDEX(data_hash)";
+        statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + "blockdata_map(rowid int NOT NULL AUTO_INCREMENT,PRIMARY KEY(rowid),id int,data_hash char(64),data longtext" + index + ") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4");
 
         // Session
         index = ", INDEX(wid,x,z,time), INDEX(action,time), INDEX(user,time), INDEX(time)";
@@ -1166,6 +1399,9 @@ public class Database extends Queue {
         Map<String, TreeMap<Integer, String>> indexData = new HashMap<>();
 
         try (ResultSet resultSet = statement.executeQuery("SHOW INDEX FROM " + tableName)) {
+            if (resultSet == null) {
+                return false;
+            }
             while (resultSet.next()) {
                 String keyName = resultSet.getString("Key_name");
                 int sequence = resultSet.getInt("Seq_in_index");
@@ -1229,6 +1465,78 @@ public class Database extends Queue {
         return candidate.substring(0, maxPrefixLength) + "_" + hash;
     }
 
+    static void ensureMySQLBlockDataHashSchema(Statement statement, String prefix) throws SQLException {
+        String tableName = prefix + "blockdata_map";
+        boolean hasDataHash = false;
+        String dataColumnType = null;
+        try (ResultSet columns = statement.executeQuery("SHOW COLUMNS FROM " + tableName)) {
+            if (columns == null) {
+                return;
+            }
+            while (columns.next()) {
+                String field = columns.getString("Field");
+                if ("data_hash".equalsIgnoreCase(field)) {
+                    hasDataHash = true;
+                }
+                else if ("data".equalsIgnoreCase(field)) {
+                    dataColumnType = columns.getString("Type");
+                }
+            }
+        }
+        if (!hasDataHash) {
+            try {
+                statement.executeUpdate("ALTER TABLE " + tableName + " ADD COLUMN data_hash CHAR(64) NULL");
+            }
+            catch (SQLException exception) {
+                if (exception.getErrorCode() != 1060) {
+                    throw exception;
+                }
+            }
+        }
+        if (dataColumnType != null && !"longtext".equalsIgnoreCase(dataColumnType)) {
+            statement.executeUpdate("ALTER TABLE " + tableName + " MODIFY COLUMN data LONGTEXT");
+        }
+        if (!hasMySQLUniqueSingleColumnIndex(statement, tableName, "data_hash")) {
+            String indexName = createMySQLIndexName(tableName, "data_hash");
+            try {
+                statement.executeUpdate("CREATE UNIQUE INDEX " + indexName + " ON " + tableName + "(data_hash)");
+            }
+            catch (SQLException exception) {
+                if (exception.getErrorCode() != 1061) {
+                    throw exception;
+                }
+            }
+        }
+    }
+
+    private static boolean hasMySQLUniqueSingleColumnIndex(Statement statement, String tableName, String expectedColumn) throws SQLException {
+        Map<String, TreeMap<Integer, String>> uniqueIndexes = new HashMap<>();
+        try (ResultSet resultSet = statement.executeQuery("SHOW INDEX FROM " + tableName)) {
+            if (resultSet == null) {
+                return false;
+            }
+            while (resultSet.next()) {
+                if (resultSet.getInt("Non_unique") != 0) {
+                    continue;
+                }
+                String keyName = resultSet.getString("Key_name");
+                int sequence = resultSet.getInt("Seq_in_index");
+                String columnName = resultSet.getString("Column_name");
+                if (keyName == null || columnName == null) {
+                    continue;
+                }
+                uniqueIndexes.computeIfAbsent(keyName, key -> new TreeMap<>()).put(sequence, columnName.toLowerCase(Locale.ROOT));
+            }
+        }
+        String normalizedExpected = expectedColumn.toLowerCase(Locale.ROOT);
+        for (TreeMap<Integer, String> columns : uniqueIndexes.values()) {
+            if (columns.size() == 1 && normalizedExpected.equals(columns.firstEntry().getValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void createSQLiteTables(String prefix, Connection forceConnection, boolean purge) {
         try (Connection openedConnection = forceConnection == null ? Database.getConnection(true, 0) : null) {
             Connection connection = forceConnection == null ? openedConnection : forceConnection;
@@ -1256,6 +1564,7 @@ public class Database extends Queue {
                 boolean createCommandMessagePrefixIndex = !tableData.contains(tablePrefix + "command");
                 boolean createSignMessagePrefixIndexes = !tableData.contains(tablePrefix + "sign");
                 createSQLiteTableStructures(tablePrefix, attachDatabase, statement, tableData);
+                ensureSQLiteBlockDataHashSchema(statement, attachDatabase, tablePrefix);
                 createSQLiteIndexes(tablePrefix, statement, indexData, attachDatabase, purge, createChatMessagePrefixIndex, createCommandMessagePrefixIndex, createSignMessagePrefixIndexes);
 
                 if (!purge && forceConnection == null) {
@@ -1325,7 +1634,7 @@ public class Database extends Queue {
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + "material_map (id INTEGER, material TEXT);");
         }
         if (!tableData.contains(tablePrefix + "blockdata_map")) {
-            statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + "blockdata_map (id INTEGER, data TEXT);");
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + "blockdata_map (id INTEGER, data_hash TEXT, data TEXT);");
         }
         if (!tableData.contains(tablePrefix + "session")) {
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + "session (time INTEGER, user INTEGER, wid INTEGER, x INTEGER, y INTEGER, z INTEGER, action INTEGER);");
@@ -1358,6 +1667,7 @@ public class Database extends Queue {
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "block_type_index", prefix + "block(type,time)");
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "block_rolled_back_index", prefix + "block(rolled_back,time,action)");
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "blockdata_map_id_index", prefix + "blockdata_map(id)");
+            createSQLiteIndex(statement, indexData, attachDatabase, prefix, "blockdata_map_hash_index", prefix + "blockdata_map(data_hash)", true);
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "chat_index", prefix + "chat(time)");
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "chat_user_index", prefix + "chat(user,time)");
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "chat_wid_index", prefix + "chat(wid,x,y,z,time)");
@@ -1418,6 +1728,61 @@ public class Database extends Queue {
                 ErrorReporter.report(e);
             }
         }
+    }
+
+    static void ensureSQLiteBlockDataHashSchema(Statement statement, String attachDatabase, String tablePrefix) throws SQLException {
+        String attach = attachDatabase == null ? "" : attachDatabase;
+        String prefix = tablePrefix == null ? "" : tablePrefix;
+        String tableName = prefix + "blockdata_map";
+        boolean tableExists = false;
+        boolean hasDataHash = false;
+        try (ResultSet columns = statement.executeQuery("PRAGMA " + attach + "table_info('" + tableName + "')")) {
+            while (columns.next()) {
+                tableExists = true;
+                if ("data_hash".equalsIgnoreCase(columns.getString("name"))) {
+                    hasDataHash = true;
+                }
+            }
+        }
+        if (!tableExists) {
+            return;
+        }
+        if (!hasDataHash) {
+            statement.executeUpdate("ALTER TABLE " + attach + tableName + " ADD COLUMN data_hash TEXT;");
+        }
+        if (!hasSQLiteUniqueSingleColumnIndex(statement, attach, tableName, "data_hash")) {
+            String scopedName = ("co_".equalsIgnoreCase(prefix) ? "" : prefix) + "blockdata_map_hash_index";
+            statement.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS " + attach + scopedName + " ON " + tableName + "(data_hash);");
+        }
+    }
+
+    private static boolean hasSQLiteUniqueSingleColumnIndex(Statement statement, String attachDatabase, String tableName, String expectedColumn) throws SQLException {
+        List<String> uniqueIndexNames = new ArrayList<>();
+        try (ResultSet indexes = statement.executeQuery("PRAGMA " + attachDatabase + "index_list('" + tableName + "')")) {
+            while (indexes.next()) {
+                if (indexes.getInt("unique") == 1) {
+                    String name = indexes.getString("name");
+                    if (name != null) {
+                        uniqueIndexNames.add(name);
+                    }
+                }
+            }
+        }
+        for (String indexName : uniqueIndexNames) {
+            int columnCount = 0;
+            String singleColumn = null;
+            String escapedIndex = indexName.replace("'", "''");
+            try (ResultSet info = statement.executeQuery("PRAGMA " + attachDatabase + "index_info('" + escapedIndex + "')")) {
+                while (info.next()) {
+                    columnCount++;
+                    singleColumn = info.getString("name");
+                }
+            }
+            if (columnCount == 1 && expectedColumn.equalsIgnoreCase(singleColumn)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void createSQLiteIndex(Statement statement, Map<String, String> indexData, String attachDatabase, String tablePrefix,

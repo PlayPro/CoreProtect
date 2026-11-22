@@ -273,6 +273,9 @@ public final class ClickHouseEventBatch implements AutoCloseable {
                 value = blockMetadata(value);
             }
             String physicalColumn = compatibilityColumn(family, canonicalColumn);
+            if (physicalColumn.equals("user_id") && value instanceof Integer) {
+                value = Integer.toUnsignedLong((Integer) value);
+            }
             set(physicalColumn, value);
             if (family == ClickHouseFamily.ENTITY_SPAWN) {
                 if (canonicalColumn.equals("block_rowid")) {
@@ -432,7 +435,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
     }
 
     private void setLocation(int userId, int worldId, int x, int y, int z) {
-        set("user_id", userId);
+        set("user_id", Integer.toUnsignedLong(userId));
         set("wid", worldId);
         set("x", x);
         set("y", y);

@@ -30,7 +30,6 @@ final class ClickHouseBatchPublisher {
     private static final int NOT_ENOUGH_SPACE = 243;
     private static final int TOO_MANY_PARTS = 252;
     private static final int ACCESS_DENIED = 497;
-    private static final String ZERO_UUID = new UUID(0L, 0L).toString();
 
     private final ClickHouseJdbc jdbc;
     private final ClickHouseNativeClient nativeClient;
@@ -259,8 +258,7 @@ final class ClickHouseBatchPublisher {
         String sql = "SELECT count(),uniqExact(batch_ordinal),"
                 + "countIf(lookup_kind=0 AND family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND batch_id=toUUID(?)),"
                 + "countIf(NOT ((lookup_kind=0 AND family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND batch_id=toUUID(?))"
-                + " OR (lookup_kind IN(1,2) AND family='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY
-                + "' AND batch_id IN(toUUID(?),toUUID('" + ZERO_UUID + "')))))"
+                + " OR (lookup_kind IN(1,2) AND family IN(" + ClickHouseLookupIndex.FAMILIES + ") AND batch_id=toUUID(?))))"
                 + " FROM " + eventTable
                 + " WHERE batch_sequence=? AND _partition_id=?";
         try (Connection connection = jdbc.openConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {

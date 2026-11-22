@@ -146,7 +146,14 @@ public class __2_25_1 implements PatchScript {
             requireFence(connection, database, sourceName);
             awaitInserts(connection, database);
             for (String column : ClickHouseSchema.lookupColumnDefinitions()) {
-                execute(connection, "ALTER TABLE " + source + " ADD COLUMN IF NOT EXISTS " + column);
+                if (!column.startsWith("lookup_kind ")) {
+                    execute(connection, "ALTER TABLE " + source + " ADD COLUMN IF NOT EXISTS " + column);
+                }
+            }
+            String sortingKey = tableProperty(connection, database, sourceName, "sorting_key");
+            if (!normalizeKey(ClickHouseSchema.EVENT_SORTING_KEY).equals(normalizeKey(sortingKey))) {
+                execute(connection, "ALTER TABLE " + source + " ADD COLUMN IF NOT EXISTS "
+                        + ClickHouseSchema.LOOKUP_KIND_COLUMN_DEFINITION + ", MODIFY ORDER BY " + ClickHouseSchema.EVENT_SORTING_KEY);
             }
             boolean buildEntityIndex;
             try (PreparedStatement statement = connection.prepareStatement(
@@ -171,9 +178,9 @@ public class __2_25_1 implements PatchScript {
             ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, false);
             requireUniqueEvents(connection, source);
             try (Statement statement = connection.createStatement(); ResultSet rows = statement.executeQuery(
-                    "SELECT 1 FROM " + source + " WHERE family='_batch_receipt' AND lookup_kind IN(1,2) LIMIT 1")) {
+                    "SELECT 1 FROM " + source + " WHERE lookup_kind IN(1,2) LIMIT 1")) {
                 if (rows.next()) {
-                    execute(connection, "ALTER TABLE " + source + " DELETE WHERE family='_batch_receipt' AND lookup_kind IN(1,2) SETTINGS mutations_sync=2");
+                    execute(connection, "ALTER TABLE " + source + " DELETE WHERE lookup_kind IN(1,2) SETTINGS mutations_sync=2");
                 }
             }
             copyMetadata(connection, source, "tuple(" + tableProperty(connection, database, sourceName, "sorting_key") + ")", writer);
@@ -351,7 +358,7 @@ public class __2_25_1 implements PatchScript {
     private static void copyMetadata(Connection connection, String source, String key, ClickHouseWriterRegistration writer) throws SQLException {
         String columns = ClickHouseLookupIndex.METADATA_COLUMNS;
         String targets = columns.replace("wid,x,y,z,", "lookup_wid,lookup_x,y,lookup_z,");
-        String families = "family IN(" + ClickHouseLookupIndex.FAMILIES + ")";
+        String families = "lookup_kind=0 AND family IN(" + ClickHouseLookupIndex.FAMILIES + ")";
         String lower = null;
         int ranges = 0;
         java.util.logging.Logger logger = java.util.logging.Logger.getLogger("CoreProtect");
@@ -378,8 +385,7 @@ public class __2_25_1 implements PatchScript {
             }
             String sourceRows = source + " FINAL" + range + " WHERE " + families;
             execute(connection, "INSERT INTO " + source + " (" + targets + ",family,wid,x,z,lookup_kind,write_version) SELECT " + columns
-                    + ",'_batch_receipt',toYYYYMM(toDateTime(time,'UTC')),transform(family,[" + ClickHouseLookupIndex.FAMILIES
-                    + "],[1,2,3,4,5],0),toInt32(ifNull(user_id,0)),1," + ClickHouseSchema.VERSION + " FROM " + sourceRows
+                    + ",family,ifNull(user_id,0),0,0,1," + ClickHouseSchema.VERSION + " FROM " + sourceRows
                     + " SETTINGS " + COPY_READ_SETTINGS + ",max_insert_threads=1,max_block_size=8192,min_insert_block_size_rows=1000000,"
                     + "min_insert_block_size_bytes=0,max_bytes_before_external_sort=67108864,max_partitions_per_insert_block=0,optimize_on_insert=0,insert_deduplicate=0");
             ranges++;
@@ -390,16 +396,23 @@ public class __2_25_1 implements PatchScript {
             lower = upper;
         }
         logger.info("ClickHouse 25.1: verifying lookup metadata.");
-        String indexed = "(SELECT p.* REPLACE(" + ClickHouseLookupIndex.logicalFamily()
-                + " AS family,p.lookup_wid AS wid,p.lookup_x AS x,p.lookup_z AS z) FROM " + source
-                + " AS p WHERE p.family='_batch_receipt' AND p.lookup_kind=1)";
+        String indexed = "(SELECT p.* REPLACE(p.lookup_wid AS wid,p.lookup_x AS x,p.lookup_z AS z) FROM " + source
+                + " AS p WHERE p.lookup_kind=1)";
         if (!fingerprint(connection, source + " FINAL WHERE " + families, columns).equals(fingerprint(connection, indexed, columns))) {
             throw new SQLException("ClickHouse 25.1 lookup metadata verification failed; original data remains intact");
         }
     }
 
     private static String keyPrefix(String key, boolean lower) {
-        String[] columns = {"family", "wid", "x", "z", "if(family IN ('database_lock','user','version'),0,time)", "rowid"};
+        String[] columns = {
+                "family",
+                "wid",
+                "x",
+                "z",
+                "if(family IN ('database_lock','user','version'),0,time)",
+                "rowid",
+                "if(family='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "',toString(batch_id),'')"
+        };
         java.util.StringJoiner branches = new java.util.StringJoiner(" OR ", "(", ")");
         String equal = "";
         for (int index = 0; index < columns.length; index++) {
@@ -416,7 +429,7 @@ public class __2_25_1 implements PatchScript {
 
     private static void requireUniqueEvents(Connection connection, String table) throws SQLException {
         String sql = "SELECT family FROM " + table + " FINAL"
-                + " WHERE family IN(" + ClickHouseLookupIndex.FAMILIES + ")"
+                + " WHERE lookup_kind=0 AND family IN(" + ClickHouseLookupIndex.FAMILIES + ")"
                 + " GROUP BY family HAVING count()!=groupBitmap(rowid) LIMIT 1 SETTINGS " + COPY_READ_SETTINGS + ",max_block_size=8192";
         try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(sql)) {
             if (result.next()) {
@@ -441,6 +454,38 @@ public class __2_25_1 implements PatchScript {
         try (Statement statement = connection.createStatement()) {
             statement.execute(sql);
         }
+    }
+
+    private static String normalizeKey(String value) {
+        String normalized = normalizeDefinition(value);
+        int offset = 0;
+        while ((offset = normalized.indexOf("if((", offset)) >= 0) {
+            int open = offset + 3;
+            int depth = 0;
+            int close = -1;
+            for (int index = open; index < normalized.length(); index++) {
+                char character = normalized.charAt(index);
+                if (character == '(') {
+                    depth++;
+                }
+                else if (character == ')' && --depth == 0) {
+                    close = index;
+                    break;
+                }
+            }
+            if (close < 0 || close + 1 >= normalized.length() || normalized.charAt(close + 1) != ',') {
+                offset = open + 1;
+                continue;
+            }
+            normalized = normalized.substring(0, open) + normalized.substring(open + 1, close) + normalized.substring(close + 1);
+        }
+        if (normalized.startsWith("tuple(") && normalized.endsWith(")")) {
+            normalized = normalized.substring("tuple".length());
+        }
+        if (normalized.startsWith("(") && normalized.endsWith(")")) {
+            normalized = normalized.substring(1, normalized.length() - 1);
+        }
+        return normalized;
     }
 
     private static String normalizeDefinition(String value) {

@@ -17,16 +17,18 @@ import java.util.StringJoiner;
 public final class ClickHouseSchema {
 
     public static final int VERSION = 5;
-    static final String BATCH_RECEIPT_FAMILY = "_batch_receipt";
+    public static final String BATCH_RECEIPT_FAMILY = "_batch_receipt";
 
     private static final String INTEGER_CODEC = " CODEC(Delta, ZSTD(3))";
     private static final String VALUE_CODEC = " CODEC(ZSTD(3))";
+    public static final String LOOKUP_KIND_COLUMN_DEFINITION = "lookup_kind UInt8" + VALUE_CODEC;
     private static final String SPARSE_SERIALIZATION_SETTING = "ratio_of_defaults_for_sparse_serialization=0.9";
     static final String PURGEABLE_FAMILIES = purgeableFamilies();
     private static final String EVENT_PARTITION_KEY = "if(family='" + BATCH_RECEIPT_FAMILY + "',wid,if(family IN (" + PURGEABLE_FAMILIES
             + "),toYYYYMM(toDateTime(time,'UTC')),0))";
-    private static final String EVENT_SORTING_KEY = "(family,wid,x,z,if(family IN ('database_lock','user','version'),0,time),rowid,if(family='"
+    static final String EVENT_PRIMARY_KEY = "(family,wid,x,z,if(family IN ('database_lock','user','version'),0,time),rowid,if(family='"
             + BATCH_RECEIPT_FAMILY + "',toString(batch_id),''))";
+    public static final String EVENT_SORTING_KEY = EVENT_PRIMARY_KEY.substring(0, EVENT_PRIMARY_KEY.length() - 1) + ",lookup_kind)";
     private static final String[] ENTITY_SPAWN_INDEX = { "entity_spawn_rowid_idx", "entity_spawn_rowid", "bloom_filter(0.01)", "1" };
     private static final String[][] EVENT_DATA_SKIPPING_INDEX_DEFINITIONS = {
             { "batch_sequence_idx", "batch_sequence", "minmax", "1" },
@@ -183,12 +185,12 @@ public final class ClickHouseSchema {
     }
 
     public static void validateEventTable(Connection connection, String database, String table, boolean legacy) throws SQLException {
-        validateTable(connection, database, table, "CoalescingMergeTree", EVENT_SORTING_KEY,
+        validateTable(connection, database, table, "CoalescingMergeTree", legacy ? EVENT_PRIMARY_KEY : EVENT_SORTING_KEY,
                 EVENT_PARTITION_KEY,
                 legacy ? java.util.Arrays.copyOf(EVENT_COLUMN_DEFINITIONS, EVENT_COLUMN_DEFINITIONS.length - 5) : EVENT_COLUMN_DEFINITIONS,
                 "fsync_after_insert=1", "fsync_part_directory=1", "non_replicated_deduplication_window=1000", SPARSE_SERIALIZATION_SETTING);
         if (!legacy) {
-            String sql = "SELECT create_table_query FROM system.tables WHERE database=? AND name=?";
+            String sql = "SELECT primary_key,create_table_query FROM system.tables WHERE database=? AND name=?";
             try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 statement.setString(1, database);
                 statement.setString(2, table);
@@ -196,7 +198,10 @@ public final class ClickHouseSchema {
                     if (!result.next()) {
                         throw new SQLException("ClickHouse event table is missing");
                     }
-                    String definition = normalizeSql(result.getString(1));
+                    if (!normalizeKey(EVENT_PRIMARY_KEY).equals(normalizeKey(result.getString(1)))) {
+                        throw new SQLException("ClickHouse event table has an incompatible primary key: " + table);
+                    }
+                    String definition = normalizeSql(result.getString(2));
                     for (String required : new String[] { "CONSTRAINT coreprotect_write_version CHECK write_version=" + VERSION }) {
                         if (!definition.contains(normalizeSql(required))) {
                             throw new SQLException("ClickHouse event table is missing required definition: " + required);
@@ -338,6 +343,7 @@ public final class ClickHouseSchema {
         return table(names.eventData, tableElements)
                 + " ENGINE = CoalescingMergeTree"
                 + " PARTITION BY " + EVENT_PARTITION_KEY
+                + " PRIMARY KEY " + EVENT_PRIMARY_KEY
                 + " ORDER BY " + EVENT_SORTING_KEY
                 + " SETTINGS fsync_after_insert=1,fsync_part_directory=1,non_replicated_deduplication_window=1000," + SPARSE_SERIALIZATION_SETTING;
     }
@@ -426,7 +432,7 @@ public final class ClickHouseSchema {
     public static String eventSource(String eventData, String table, String keyPredicate) {
         String prewhere = keyPredicate.isEmpty() ? "" : " PREWHERE " + keyPredicate.replace("_key_time", "time")
                 .replace("_key_wid", "wid").replace("_key_x", "x").replace("_key_z", "z");
-        return "SELECT * FROM " + eventData + " FINAL" + prewhere + " WHERE family='" + table + "' AND action IS NOT NULL";
+        return "SELECT * FROM " + eventData + " FINAL" + prewhere + " WHERE family='" + table + "' AND lookup_kind=0 AND action IS NOT NULL";
     }
 
     static String rollbackProjection(String table) {
@@ -473,11 +479,11 @@ public final class ClickHouseSchema {
     }
 
     private static String events(Names names, ClickHouseFamily family) {
-        return "(SELECT * FROM " + names.eventData + " WHERE family='" + family.getTableName() + "')";
+        return "(SELECT * FROM " + names.eventData + " WHERE family='" + family.getTableName() + "' AND lookup_kind=0)";
     }
 
     private static String currentEvents(Names names, ClickHouseFamily family) {
-        return "(SELECT * FROM " + names.eventData + " FINAL WHERE family='" + family.getTableName() + "')";
+        return "(SELECT * FROM " + names.eventData + " FINAL WHERE family='" + family.getTableName() + "' AND lookup_kind=0)";
     }
 
     private static String table(String name, String... columns) {

@@ -70,7 +70,7 @@ final class ClickHouseTargetResolver {
             placeholders.add("?");
         }
         String sql = "SELECT rowid,batch_sequence,batch_ordinal,time,wid,x,z" + (actions == null ? "" : ",action") + " FROM " + eventTable + " FINAL"
-                + " WHERE family=?"
+                + " WHERE family=? AND lookup_kind=0"
                 + (family == ClickHouseFamily.ENTITY_SPAWN ? " AND origin_x IS NOT NULL"
                         : ClickHouseSchema.rollbackProjection(family.getTableName()) != null ? " AND action IS NOT NULL" : "")
                 + " AND rowid IN(" + placeholders + ")";

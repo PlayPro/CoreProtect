@@ -243,7 +243,7 @@ final class ClickHouseRetention {
         String sql = "INSERT INTO " + highWaterTable
                 + " (batch_sequence,family,rowid,recorded_at)"
                 + " SELECT max(batch_sequence),family,max(rowid),now64(3, 'UTC')"
-                + " FROM " + eventTable + " WHERE family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' GROUP BY family";
+                + " FROM " + eventTable + " WHERE family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND lookup_kind<3 GROUP BY family";
         verifyWriteOwnership(connection);
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.execute();
@@ -341,7 +341,7 @@ final class ClickHouseRetention {
     }
 
     private void deletePrimaryRows(Connection connection, long startTime, long endTime) throws SQLException {
-        String sql = "ALTER TABLE " + eventTable + " DELETE WHERE " + ClickHouseLookupIndex.logicalFamily() + " IN(" + ClickHouseSchema.PURGEABLE_FAMILIES + ") AND time>=" + startTime + " AND time<" + endTime
+        String sql = "ALTER TABLE " + eventTable + " DELETE WHERE family IN(" + ClickHouseSchema.PURGEABLE_FAMILIES + ") AND time>=" + startTime + " AND time<" + endTime
                 + MUTATION_SETTINGS;
         execute(connection, sql);
     }
@@ -384,7 +384,7 @@ final class ClickHouseRetention {
         if (countTargets(connection, targetTable) == 0) {
             return;
         }
-        String sql = "ALTER TABLE " + eventTable + " DELETE WHERE (" + ClickHouseLookupIndex.logicalFamily() + ",rowid) IN(SELECT family,rowid FROM " + targetTable + ")" + MUTATION_SETTINGS;
+        String sql = "ALTER TABLE " + eventTable + " DELETE WHERE (family,rowid) IN(SELECT family,rowid FROM " + targetTable + ")" + MUTATION_SETTINGS;
         execute(connection, sql);
     }
 

@@ -27,11 +27,10 @@ public final class ClickHouseLookup {
     }
 
     public String lookupTable(String table, String predicate) {
-        int code = ClickHouseLookupIndex.familyCode(table);
-        if (!metadata || code == 0) {
+        if (!metadata || !ClickHouseLookupIndex.indexed(table)) {
             return ClickHouseSchema.lookupTable(prefix, table, predicate);
         }
-        joined |= state && code != 5;
+        joined |= state && !table.equals("entity_interaction");
         String eventTable = ClickHouseIdentifiers.quote(prefix + "event_data", "ClickHouse table");
         return "(SELECT " + ClickHouseSchema.rollbackProjection(table) + ",e.rolled_back AS rolled_back"
                 + ClickHouseSchema.locationKeys(ClickHouseFamily.fromTableName(table)) + " FROM ("

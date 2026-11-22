@@ -19,6 +19,7 @@ import net.coreprotect.database.Database;
 import net.coreprotect.database.DuckDBLookupQuery;
 import net.coreprotect.database.LocationQuery;
 import net.coreprotect.database.statement.UserStatement;
+import net.coreprotect.model.item.InventorySources;
 import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.DatabaseUtils;
@@ -215,14 +216,14 @@ public class BlockAPI {
 
                 StringBuilder query = new StringBuilder("SELECT * FROM (");
                 String userColumn = ConfigHandler.databaseType.getUserColumn();
-                query.append("SELECT 0 AS source,container_rows.rowid AS id,container_rows.time AS time,container_rows.")
+                query.append("SELECT ").append(InventorySources.CONTAINER).append(" AS source,container_rows.rowid AS id,container_rows.time AS time,container_rows.")
                         .append(userColumn).append(" AS ").append(userColumn)
                         .append(",container_rows.wid AS wid,container_rows.x AS x,container_rows.y AS y,container_rows.z AS z,")
                         .append("container_rows.action AS action,container_rows.type AS type,container_rows.data AS data,container_rows.amount AS amount,")
                         .append("container_rows.metadata AS metadata,container_rows.rolled_back AS rolled_back FROM ")
                         .append(filter.table(connection, "container", "container_rows")).append(' ').append(containerWhere);
                 query.append(" UNION ALL ");
-                query.append("SELECT 1 AS source,entity_rows.rowid AS id,entity_rows.time AS time,entity_rows.").append(userColumn).append(" AS ").append(userColumn)
+                query.append("SELECT ").append(InventorySources.ENTITY_CONTAINER).append(" AS source,entity_rows.rowid AS id,entity_rows.time AS time,entity_rows.").append(userColumn).append(" AS ").append(userColumn)
                         .append(",spawn_rows.current_wid AS wid,spawn_rows.x AS x,spawn_rows.y AS y,spawn_rows.z AS z,")
                         .append("entity_rows.action AS action,entity_rows.type AS type,entity_rows.data AS data,entity_rows.amount AS amount,")
                         .append("entity_rows.metadata AS metadata,entity_rows.rolled_back AS rolled_back FROM ")

@@ -72,7 +72,7 @@ public class BlockLookup {
                 String placedEntityPredicate = ConfigHandler.databaseType.isDuckDB()
                         ? "list_contains([" + placedEntityTypes + "],type)"
                         : "type IN(" + placedEntityTypes + ")";
-                String actionPredicate = "(action IN(0,1," + LookupActions.ENTITY_SPAWN + ") OR (action=" + LookupActions.ENTITY_KILL + " AND " + placedEntityPredicate + "))";
+                String actionPredicate = "(action IN(" + LookupActions.BLOCK_BREAK + "," + LookupActions.BLOCK_PLACE + "," + LookupActions.ENTITY_SPAWN + ") OR (action=" + LookupActions.ENTITY_KILL + " AND " + placedEntityPredicate + "))";
                 where = LocationQuery.predicate("wid", " = " + worldId) + " AND " + LocationQuery.predicate("x", " = " + x) + " AND " + LocationQuery.predicate("z", " = " + z) + " AND y = " + y + " AND " + actionPredicate + " AND time >= " + checkTime;
                 index = WorldUtils.getWidIndex("block");
             }
@@ -127,15 +127,15 @@ public class BlockLookup {
                         selector = Selector.SECOND;
                         tag = Color.RED + "-";
                     }
-                    else if (resultAction == 2 || resultAction == 3) {
+                    else if (resultAction == LookupActions.INTERACTION || resultAction == LookupActions.ENTITY_KILL) {
                         phrase = Phrase.LOOKUP_INTERACTION; // {clicked|killed}
-                        selector = (resultAction != 3 ? Selector.FIRST : Selector.SECOND);
-                        tag = (resultAction != 3 ? Color.WHITE + "-" : Color.RED + "-");
+                        selector = (resultAction != LookupActions.ENTITY_KILL ? Selector.FIRST : Selector.SECOND);
+                        tag = (resultAction != LookupActions.ENTITY_KILL ? Color.WHITE + "-" : Color.RED + "-");
                     }
                     else {
                         phrase = Phrase.LOOKUP_BLOCK; // {placed|broke}
-                        selector = (resultAction != 0 ? Selector.FIRST : Selector.SECOND);
-                        tag = (resultAction != 0 ? Color.GREEN + "+" : Color.RED + "-");
+                        selector = (resultAction != LookupActions.BLOCK_BREAK ? Selector.FIRST : Selector.SECOND);
+                        tag = (resultAction != LookupActions.BLOCK_BREAK ? Color.GREEN + "+" : Color.RED + "-");
                     }
 
                     String rbFormat = "";
@@ -144,7 +144,7 @@ public class BlockLookup {
                     }
 
                     String target;
-                    if (resultAction == 3 || resultAction == LookupActions.ENTITY_SPAWN) {
+                    if (resultAction == LookupActions.ENTITY_KILL || resultAction == LookupActions.ENTITY_SPAWN) {
                         target = EntityInteractionLookup.entityName(resultType);
                     }
                     else {

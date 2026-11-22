@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -69,6 +70,11 @@ public class Database extends Queue {
     public static final int DUCKDB_BLOCK_SIZE = 128 * 1024;
     public static final String DUCKDB_WAL_AUTOCHECKPOINT = "64MiB";
 
+    public enum LockClaimOutcome {
+        CLAIMED,
+        DISABLED
+    }
+
     private static final int ROLLED_BACK_UPDATE_BATCH_SIZE = 1000;
     private static final int DUCKDB_ROLLED_BACK_UPDATE_BATCH_SIZE = 5000;
     private static final long CLICKHOUSE_CONNECTION_ERROR_INTERVAL_NANOS = 30_000_000_000L;
@@ -78,6 +84,8 @@ public class Database extends Queue {
     private static final ThreadLocal<Boolean> TRANSACTION_ROLLBACK_ONLY = ThreadLocal.withInitial(() -> false);
     private static final ThreadLocal<Boolean> TRANSACTION_ROLLBACK_ACKNOWLEDGED = ThreadLocal.withInitial(() -> false);
     private static volatile ClickHouseDatabase clickHouseDatabase;
+    private static volatile RelationalDatabaseLock activeRelationalLock;
+    private static volatile boolean migrationLeaseActive;
     private static long nextClickHouseConnectionErrorReport;
 
     static {
@@ -601,7 +609,132 @@ public class Database extends Queue {
         return DuckDBDatabase.isOpen();
     }
 
+    public static Connection openRelationalLockConnection() throws SQLException {
+        if (ConfigHandler.databaseType == null || ConfigHandler.databaseType.isClickHouse()) {
+            return null;
+        }
+        if (ConfigHandler.databaseType.isMySQL()) {
+            Properties properties = ConfigHandler.mysqlConnectionProperties();
+            if (ConfigHandler.username != null) {
+                properties.setProperty("user", ConfigHandler.username);
+            }
+            if (ConfigHandler.password != null) {
+                properties.setProperty("password", ConfigHandler.password);
+            }
+            properties.setProperty("connectTimeout", "5000");
+            properties.setProperty("socketTimeout", "5000");
+            properties.setProperty("sessionVariables", "innodb_lock_wait_timeout=4,lock_wait_timeout=4");
+            return DriverManager.getConnection(ConfigHandler.mysqlJdbcUrl(), properties);
+        }
+        if (ConfigHandler.databaseType.isDuckDB()) {
+            try {
+                return DuckDBDatabase.getConnection();
+            }
+            catch (SQLException exception) {
+                throw exception;
+            }
+            catch (Exception exception) {
+                throw new SQLException("Unable to open DuckDB database lock connection", exception);
+            }
+        }
+        Properties properties = new Properties();
+        properties.setProperty("busy_timeout", "5000");
+        return DriverManager.getConnection("jdbc:sqlite:" + ConfigHandler.path + ConfigHandler.sqlite, properties);
+    }
+
+    public static LockClaimOutcome claimRelationalDatabaseLock(boolean enabled, Long retainedTime, boolean wait) throws SQLException {
+        if (ConfigHandler.databaseType == null || ConfigHandler.databaseType.isClickHouse()) {
+            return null;
+        }
+        RelationalDatabaseLock lock = RelationalDatabaseLock.claim(
+                Database::openRelationalLockConnection, ConfigHandler.prefix, enabled, retainedTime, wait, Consumer::haltPersistence);
+        if (!enabled) {
+            return LockClaimOutcome.DISABLED;
+        }
+        if (lock == null) {
+            return null;
+        }
+        RelationalDatabaseLock previous = activeRelationalLock;
+        activeRelationalLock = lock;
+        if (previous != null && previous != lock) {
+            try {
+                previous.close(false);
+            }
+            catch (Exception exception) {
+                reportDatabaseFailure(exception);
+            }
+        }
+        return LockClaimOutcome.CLAIMED;
+    }
+
+    public static boolean hasActiveRelationalLock() {
+        return activeRelationalLock != null;
+    }
+
+    public static boolean isRelationalLockLost() {
+        RelationalDatabaseLock lock = activeRelationalLock;
+        return Config.getGlobal().DATABASE_LOCK && lock != null && !lock.isOwned();
+    }
+
+    public static void suspendRelationalLock() {
+        releaseRelationalLock(false);
+    }
+
+    public static void setMigrationLeaseActive(boolean active) {
+        migrationLeaseActive = active;
+    }
+
+    public static boolean isMigrationLeaseActive() {
+        return migrationLeaseActive;
+    }
+
+    public static boolean isLockOwnershipFailure(Throwable failure) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<Throwable> pending = new ArrayDeque<>();
+        if (failure != null) {
+            pending.add(failure);
+        }
+        while (!pending.isEmpty()) {
+            Throwable current = pending.removeLast();
+            if (!visited.add(current)) {
+                continue;
+            }
+            if (current instanceof RelationalDatabaseLock.DatabaseLockOwnershipException) {
+                return true;
+            }
+            if (current instanceof SQLException) {
+                SQLException next = ((SQLException) current).getNextException();
+                if (next != null) {
+                    pending.add(next);
+                }
+            }
+            if (current.getCause() != null) {
+                pending.add(current.getCause());
+            }
+            for (Throwable suppressed : current.getSuppressed()) {
+                if (suppressed != null) {
+                    pending.add(suppressed);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void releaseRelationalLock(boolean releaseOwnership) {
+        RelationalDatabaseLock lock = activeRelationalLock;
+        activeRelationalLock = null;
+        if (lock != null) {
+            try {
+                lock.close(releaseOwnership);
+            }
+            catch (Exception e) {
+                reportDatabaseFailure(e);
+            }
+        }
+    }
+
     public static void closeConnection() {
+        releaseRelationalLock(true);
         if (ConfigHandler.hikariDataSource != null) {
             try {
                 ConfigHandler.hikariDataSource.close();
@@ -690,7 +823,7 @@ public class Database extends Queue {
         if (ConfigHandler.databaseType.isClickHouse()) {
             return new ClickHouseConsumerWriteBatch(requireClickHouseDatabase(), ConfigHandler.prefix);
         }
-        return new RelationalConsumerWriteBatch(connection, ConfigHandler.databaseType);
+        return new RelationalConsumerWriteBatch(connection, ConfigHandler.databaseType, activeRelationalLock);
     }
 
     public static void publishClickHouseIdentifiers(ConsumerWriteBatch.ReferenceKind kind, Map<Integer, String> identifiers) throws SQLException {

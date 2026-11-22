@@ -677,6 +677,7 @@ public class PurgeCommand {
             resumePersistence = false;
             handoffStarted = true;
             if (ConfigHandler.databaseType.isSQLite()) {
+                Database.closeConnection();
                 replaceSQLiteDatabase(sqliteTemporary);
                 sqliteTemporary = null;
             }

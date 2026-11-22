@@ -252,6 +252,10 @@ public class Process {
     }
 
     private static boolean isLockUpdateDue(boolean lastRun) {
+        if (ConfigHandler.databaseType != null && !ConfigHandler.databaseType.isClickHouse()
+                && Database.hasActiveRelationalLock()) {
+            return false;
+        }
         if (lastRun) {
             return true;
         }
@@ -260,6 +264,10 @@ public class Process {
     }
 
     protected static void updateLockTable(ConsumerWriteBatch batch, int locked) {
+        if (ConfigHandler.databaseType != null && !ConfigHandler.databaseType.isClickHouse()
+                && Database.hasActiveRelationalLock()) {
+            return;
+        }
         try {
             int unixTimestamp = (int) (System.currentTimeMillis() / 1000L);
             int timeSinceLastUpdate = unixTimestamp - lastLockUpdate;
@@ -297,6 +305,10 @@ public class Process {
         int previousLockUpdate = lastLockUpdate;
         boolean lockUpdatePending = false;
         int processedThrough = 0;
+        if (Database.isRelationalLockLost()) {
+            Consumer.haltPersistence();
+            return;
+        }
         consumerData = Consumer.consumer.get(processId);
         if (consumerData != null && consumerData.isEmpty() && ConfigHandler.databaseType.isDuckDB()
                 && ConfigHandler.databaseReachable && !isLockUpdateDue(lastRun)) {
@@ -327,7 +339,10 @@ public class Process {
             currentConsumerSize = consumerDataSize;
 
             if (currentConsumerSize == 0) { // No data, skip processing
-                if (!ConfigHandler.databaseType.isDuckDB() || isLockUpdateDue(lastRun)) {
+                boolean shouldUpdateIdleLock = ConfigHandler.databaseType == null || ConfigHandler.databaseType.isClickHouse()
+                        || (!Database.hasActiveRelationalLock()
+                                && (!ConfigHandler.databaseType.isDuckDB() || isLockUpdateDue(lastRun)));
+                if (shouldUpdateIdleLock) {
                     writeBatch = Database.openConsumerWriteBatch(connection);
                     if (!beginConsumerTransaction(writeBatch)) {
                         deferConsumerRetry();
@@ -828,6 +843,9 @@ public class Process {
             consumerDataCleared = true;
         }
         catch (Exception e) {
+            if (Database.isLockOwnershipFailure(e)) {
+                Consumer.haltPersistence();
+            }
             boolean recoveryRequested = DuckDBRecovery.request(e);
             if (writeBatch != null && Consumer.transacting) {
                 writeBatch.rollback();
@@ -1307,6 +1325,9 @@ public class Process {
     }
 
     private static boolean shouldLimitEventRetries(Throwable failure) {
+        if (Database.isLockOwnershipFailure(failure)) {
+            return false;
+        }
         if (!ConfigHandler.databaseType.isDuckDB()) {
             return isPermanentPreparationFailure(failure);
         }
@@ -1526,9 +1547,15 @@ public class Process {
             if (committed) {
                 return TransactionOutcome.COMMITTED;
             }
+            if (Database.isLockOwnershipFailure(batch.getCommitFailure())) {
+                Consumer.haltPersistence();
+            }
             return failedCommitOutcome(batch);
         }
         catch (Exception e) {
+            if (Database.isLockOwnershipFailure(e)) {
+                Consumer.haltPersistence();
+            }
             Database.reportDatabaseFailure(e);
             batch.rollback();
             return failedCommitOutcome(batch);

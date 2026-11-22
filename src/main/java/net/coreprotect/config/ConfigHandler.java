@@ -14,11 +14,13 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -59,6 +61,7 @@ import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBNativeSupport;
+import net.coreprotect.database.RelationalDatabaseLock;
 import net.coreprotect.database.clickhouse.ClickHouseDatabase;
 import net.coreprotect.database.clickhouse.ClickHouseJdbcConfig;
 import net.coreprotect.database.statement.UserStatement;
@@ -885,6 +888,9 @@ public class ConfigHandler {
         catch (Exception exception) {
             Database.closeConnection();
             ConfigHandler.databaseReachable = false;
+            if (isIncompleteMigrationException(exception)) {
+                throw new IllegalStateException("Database contains an incomplete CoreProtect migration and cannot be activated", exception);
+            }
             if (exception instanceof RuntimeException) {
                 throw (RuntimeException) exception;
             }
@@ -1017,7 +1023,46 @@ public class ConfigHandler {
     }
 
     private static boolean initializeSchema(boolean startup) throws SQLException {
-        if (startup && ConfigHandler.databaseType.isMySQL() && Config.getGlobal().DATABASE_LOCK) {
+        boolean lockManagedByRelationalLease = !ConfigHandler.databaseType.isClickHouse() && !Database.isMigrationLeaseActive();
+        Long retainedTime = lockManagedByRelationalLease ? resolveRetainedLockTime() : null;
+        boolean needsPostSchemaClaim = false;
+        boolean lockEnabled = Config.getGlobal().DATABASE_LOCK;
+        boolean fallbackToLegacyCheck = false;
+
+        if (lockManagedByRelationalLease) {
+            try {
+                Database.LockClaimOutcome outcome = Database.claimRelationalDatabaseLock(lockEnabled, retainedTime, startup);
+                if (outcome == null) {
+                    fallbackToLegacyCheck = true;
+                }
+            }
+            catch (RelationalDatabaseLock.DatabaseMigrationIncompleteException incompleteException) {
+                throw incompleteException;
+            }
+            catch (RelationalDatabaseLock.DatabaseLockClaimException claimException) {
+                if (startup) {
+                    return false;
+                }
+                throw claimException;
+            }
+            catch (RelationalDatabaseLock.DatabaseLockMissingRowException missingRowException) {
+                needsPostSchemaClaim = lockEnabled;
+            }
+            catch (SQLException exception) {
+                if (isMissingDatabaseLockTable(exception)) {
+                    needsPostSchemaClaim = lockEnabled;
+                }
+                else if (startup && ConfigHandler.databaseType.isMySQL()) {
+                    ErrorReporter.report(exception);
+                    return false;
+                }
+                else {
+                    throw exception;
+                }
+            }
+        }
+
+        if (fallbackToLegacyCheck && startup && ConfigHandler.databaseType.isMySQL() && lockEnabled) {
             try (Connection connection = Database.getConnection(true, 0)) {
                 if (connection == null) {
                     return false;
@@ -1029,8 +1074,112 @@ public class ConfigHandler {
                 }
             }
         }
+
         Database.createDatabaseTables(ConfigHandler.prefix, false, null, ConfigHandler.databaseType, false);
+
+        if (needsPostSchemaClaim && !Database.isMigrationLeaseActive()) {
+            try {
+                Database.claimRelationalDatabaseLock(true, retainedTime, startup);
+            }
+            catch (RelationalDatabaseLock.DatabaseLockClaimException claimException) {
+                if (startup) {
+                    return false;
+                }
+                throw claimException;
+            }
+        }
         return true;
+    }
+
+    public static void acquireRelationalLockAfterMigration(Long retainedTime) throws SQLException {
+        if (ConfigHandler.databaseType == null || ConfigHandler.databaseType.isClickHouse() || !Config.getGlobal().DATABASE_LOCK) {
+            return;
+        }
+        Database.claimRelationalDatabaseLock(true, retainedTime, false);
+    }
+
+    private static Long resolveRetainedLockTime() {
+        CoreProtectRuntime.RetainedDatabaseLockTarget retainedTarget = CoreProtectRuntime.active().retainedDatabaseLockTarget();
+        if (retainedTarget == null || retainedTarget.lockTime() == null
+                || !ConfigHandler.databaseType.isDuckDB()
+                || ConfigHandler.duckdb == null || ConfigHandler.duckdb.isBlank()) {
+            return null;
+        }
+        if (!retainedTarget.matches(ConfigHandler.databaseType, resolveDatabasePath(ConfigHandler.duckdb), ConfigHandler.prefix)) {
+            return null;
+        }
+        return retainedTarget.lockTime();
+    }
+
+    private static boolean isIncompleteMigrationException(Throwable failure) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<Throwable> pending = new ArrayDeque<>();
+        if (failure != null) {
+            pending.add(failure);
+        }
+        while (!pending.isEmpty()) {
+            Throwable current = pending.removeLast();
+            if (!visited.add(current)) {
+                continue;
+            }
+            if (current instanceof RelationalDatabaseLock.DatabaseMigrationIncompleteException) {
+                return true;
+            }
+            if (current instanceof SQLException) {
+                SQLException next = ((SQLException) current).getNextException();
+                if (next != null) {
+                    pending.add(next);
+                }
+            }
+            if (current.getCause() != null) {
+                pending.add(current.getCause());
+            }
+            for (Throwable suppressed : current.getSuppressed()) {
+                if (suppressed != null) {
+                    pending.add(suppressed);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isMissingDatabaseLockTable(SQLException exception) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        ArrayDeque<Throwable> pending = new ArrayDeque<>();
+        if (exception != null) {
+            pending.add(exception);
+        }
+        while (!pending.isEmpty()) {
+            Throwable current = pending.removeLast();
+            if (!visited.add(current)) {
+                continue;
+            }
+            if (current instanceof SQLException) {
+                SQLException sqlException = (SQLException) current;
+                if (sqlException.getErrorCode() == 1146 && "42S02".equals(sqlException.getSQLState())) {
+                    return true;
+                }
+                String message = sqlException.getMessage();
+                if (message != null) {
+                    String lower = message.toLowerCase(Locale.ROOT);
+                    if (lower.contains("no such table") || lower.contains("does not exist") || lower.contains("catalog error")) {
+                        return true;
+                    }
+                }
+                if (sqlException.getNextException() != null) {
+                    pending.add(sqlException.getNextException());
+                }
+            }
+            if (current.getCause() != null) {
+                pending.add(current.getCause());
+            }
+            for (Throwable suppressed : current.getSuppressed()) {
+                if (suppressed != null) {
+                    pending.add(suppressed);
+                }
+            }
+        }
+        return false;
     }
 
     public static boolean loadMaterials(Statement statement) {
@@ -1546,7 +1695,7 @@ public class ConfigHandler {
                     }
                 });
 
-                return !startup || checkDatabaseLock(statement);
+                return !startup || Database.hasActiveRelationalLock() || checkDatabaseLock(statement);
             }
         }
     }

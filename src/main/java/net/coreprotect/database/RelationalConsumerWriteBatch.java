@@ -46,6 +46,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
 
     private final Connection connection;
     private final DatabaseType databaseType;
+    private final RelationalDatabaseLock relationalLock;
     private final Statement transactionStatement;
     private final PreparedStatement[] batchStatements = new PreparedStatement[16];
     private final int[] pendingBatchCounts = new int[batchStatements.length];
@@ -76,8 +77,13 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     private Throwable commitFailure;
 
     public RelationalConsumerWriteBatch(Connection connection, DatabaseType databaseType) throws SQLException {
+        this(connection, databaseType, null);
+    }
+
+    RelationalConsumerWriteBatch(Connection connection, DatabaseType databaseType, RelationalDatabaseLock relationalLock) throws SQLException {
         this.connection = Objects.requireNonNull(connection, "connection");
         this.databaseType = Objects.requireNonNull(databaseType, "databaseType");
+        this.relationalLock = relationalLock;
         transactionStatement = connection.createStatement();
     }
 
@@ -112,6 +118,9 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
                 }
             }
             boolean rollbackOnly = Database.isTransactionRollbackOnly();
+            if (relationalLock != null) {
+                relationalLock.requireCurrent();
+            }
             boolean committed = Database.commitTransactionChecked(transactionStatement, databaseType, () -> commitAttempted = true);
             if (!committed) {
                 boolean rolledBack = !rollbackOnly && Database.rollbackTransaction(transactionStatement, databaseType);
@@ -322,6 +331,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         PreparedStatement statement = databaseLockStatement();
         statement.setInt(1, status);
         statement.setInt(2, time);
+        statement.setInt(3, Database.DATABASE_LOCK_MIGRATION_INCOMPLETE);
         statement.executeUpdate();
     }
 
@@ -737,7 +747,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
 
     private PreparedStatement databaseLockStatement() throws SQLException {
         if (databaseLockStatement == null) {
-            databaseLockStatement = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "database_lock SET status=?,time=? WHERE rowid=1"));
+            databaseLockStatement = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "database_lock SET status=?,time=? WHERE rowid=1 AND status<>?"));
         }
         return databaseLockStatement;
     }

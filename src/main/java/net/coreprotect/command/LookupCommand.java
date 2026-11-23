@@ -303,7 +303,7 @@ public class LookupCommand {
 
                 StandardLookupRequest.Scope container = containerScope(player.getName());
                 if (container != null) {
-                    if (!near && !player.hasPermission("coreprotect.lookup.container")) {
+                    if (!player.hasPermission("coreprotect.lookup.container")) {
                         sendNoPermission(player);
                         return;
                     }

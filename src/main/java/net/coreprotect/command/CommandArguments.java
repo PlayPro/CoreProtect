@@ -118,6 +118,9 @@ public final class CommandArguments {
     }
 
     private static boolean isReservedUserToken(String normalized) {
+        if (normalized.contains(":")) {
+            return false;
+        }
         return "#global".equals(normalized)
                 || "#container".equals(normalized)
                 || ActionParser.isModifier(normalized)

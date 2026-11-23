@@ -271,34 +271,41 @@ public final class CommandRouter {
                 return;
             }
             List<String> merged = CommandArguments.mergeSeparatedValues(remaining);
-            boolean hasRadius = false;
-            boolean hasCoordinate = false;
-            for (String token : merged) {
-                String normalized = CommandArguments.normalize(token);
-                if (normalized.startsWith("r:") || normalized.startsWith("radius:")) {
-                    hasRadius = true;
-                }
-                else if (LocationParser.stripCoordinatePrefix(normalized) != null) {
-                    hasCoordinate = true;
-                }
-            }
+            boolean hasRadius = containsRadiusFlag(remaining) || containsRadiusFlag(merged);
+            boolean hasCoordinate = containsCoordinateFlag(remaining) || containsCoordinateFlag(merged);
             if ((hasRadius || hasCoordinate) && !sender.hasPermission("coreprotect.lookup")) {
                 Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
                 return;
             }
-            String[] routedArgs;
-            if (hasRadius) {
-                routedArgs = fullArgs;
+            String[] routedArgs = new String[merged.size() + (hasRadius ? 1 : 2)];
+            routedArgs[0] = fullArgs[0];
+            int dest = 1;
+            if (!hasRadius) {
+                routedArgs[dest++] = "r:5x5";
             }
-            else {
-                routedArgs = new String[fullArgs.length + 1];
-                routedArgs[0] = fullArgs[0];
-                routedArgs[1] = "r:5x5";
-                if (fullArgs.length > 1) {
-                    System.arraycopy(fullArgs, 1, routedArgs, 2, fullArgs.length - 1);
-                }
+            for (String token : merged) {
+                routedArgs[dest++] = token;
             }
             LookupCommand.runCommand(sender, command, label, true, routedArgs);
+        }
+
+        private static boolean containsRadiusFlag(List<String> tokens) {
+            for (String token : tokens) {
+                String normalized = CommandArguments.normalize(token);
+                if (normalized.startsWith("r:") || normalized.startsWith("radius:")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean containsCoordinateFlag(List<String> tokens) {
+            for (String token : tokens) {
+                if (LocationParser.stripCoordinatePrefix(CommandArguments.normalize(token)) != null) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

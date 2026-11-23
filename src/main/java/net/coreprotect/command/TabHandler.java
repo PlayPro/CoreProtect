@@ -33,6 +33,9 @@ public class TabHandler implements TabCompleter {
     private static final String[] ACTIONS = new String[] { "block", "+block", "-block", "click", "kill", "spawn", "+container", "-container", "container", "chat", "command", "+inventory", "-inventory", "inventory", "item", "+item", "-item", "sign", "session", "+session", "-session", "username" };
     private static final String[] NUMBERS = new String[] { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
     private static final String[] TIMES = new String[] { "w", "d", "h", "m", "s" };
+    private static final String[] MATERIAL_PREFIXES = {
+            "i:", "include:", "item:", "items:", "b:", "block:", "blocks:", "type:", "e:", "exclude:"
+    };
     private static volatile List<String> materials = null;
 
     @Override
@@ -156,7 +159,12 @@ public class TabHandler implements TabCompleter {
     }
 
     private boolean isMaterialParam(String lastArg, String currentArg) {
-        return lastArg.equals("i:") || lastArg.equals("include:") || lastArg.equals("item:") || lastArg.equals("items:") || lastArg.equals("b:") || lastArg.equals("block:") || lastArg.equals("blocks:") || currentArg.startsWith("i:") || currentArg.startsWith("include:") || currentArg.startsWith("item:") || currentArg.startsWith("items:") || currentArg.startsWith("b:") || currentArg.startsWith("block:") || currentArg.startsWith("blocks:") || lastArg.equals("e:") || lastArg.equals("exclude:") || currentArg.startsWith("e:") || currentArg.startsWith("exclude:");
+        for (String prefix : MATERIAL_PREFIXES) {
+            if (lastArg.equals(prefix) || currentArg.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static class ParamState {

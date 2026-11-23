@@ -31,6 +31,7 @@ public class MaterialParser {
             "block:",
             "items:",
             "item:",
+            "type:",
             "i:",
             "b:"
     };

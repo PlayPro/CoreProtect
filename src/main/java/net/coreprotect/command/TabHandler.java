@@ -468,17 +468,29 @@ public class TabHandler implements TabCompleter {
     private static boolean isCompletedSpacedPurgeValue(String prefix, String value) {
         String normalizedPrefix = ParserUtils.normalize(prefix);
         String normalizedValue = ParserUtils.normalize(value);
-        if (normalizedValue.isEmpty() || normalizedValue.endsWith(",") || CommandArguments.isLookupTerminator(normalizedValue)) {
+        if (normalizedValue.isEmpty() || normalizedValue.endsWith(",")
+                || "#worldedit".equals(normalizedValue) || "#we".equals(normalizedValue)) {
+            return false;
+        }
+        boolean isRadiusPrefix = normalizedPrefix.equals("r:") || normalizedPrefix.equals("radius:");
+        boolean isMaterialPrefix = MaterialParser.stripIncludePrefix(normalizedPrefix) != null
+                || MaterialParser.stripExcludePrefix(normalizedPrefix) != null;
+        if (CommandArguments.isLookupTerminator(normalizedValue)) {
+            if (isRadiusPrefix && "#global".equals(normalizedValue)) {
+                return true;
+            }
+            if (isMaterialPrefix && "#container".equals(normalizedValue)) {
+                return true;
+            }
             return false;
         }
         if (normalizedValue.indexOf(':') < 0) {
             return true;
         }
-        if (normalizedPrefix.equals("r:") || normalizedPrefix.equals("radius:")) {
+        if (isRadiusPrefix) {
             return normalizedValue.startsWith("#");
         }
-        return MaterialParser.stripIncludePrefix(normalizedPrefix) != null
-                || MaterialParser.stripExcludePrefix(normalizedPrefix) != null;
+        return isMaterialPrefix;
     }
 
     private List<String> handleGenericLookupCompletions(String cmd, String currentArg, ParamState paramState) {

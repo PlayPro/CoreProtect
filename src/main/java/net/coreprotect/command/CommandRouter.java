@@ -87,6 +87,10 @@ public final class CommandRouter {
         return Collections.unmodifiableSet(byName.keySet());
     }
 
+    public Subcommand find(String key) {
+        return key == null ? null : byName.get(key.toLowerCase(Locale.ROOT));
+    }
+
     public List<String> subcommandNames() {
         List<String> names = new ArrayList<>();
         for (Map.Entry<String, Subcommand> entry : byName.entrySet()) {

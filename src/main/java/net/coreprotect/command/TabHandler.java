@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -26,7 +27,6 @@ import net.coreprotect.config.ConfigHandler;
 
 public class TabHandler implements TabCompleter {
 
-    // private static String[] COMMANDS = new String[] { "help", "inspect", "rollback", "restore", "lookup", "purge", "reload", "status", "near", "undo" }; // max 10!
     private static final String[] HELP = { "inspect", "i", "rollback", "restore", "lookup", "near", "page", "purge", "teleport", "tp", "status", "stats", "version",
             "params", "users", "time", "radius", "c:", "coord:", "coords:", "location:", "action", "include", "i:", "exclude", "filter" };
     private static final String[] PARAMS = new String[] { "user:", "time:", "radius:", "action:", "include:", "exclude:", "filter:", "#container" };
@@ -37,6 +37,15 @@ public class TabHandler implements TabCompleter {
             "i:", "include:", "item:", "items:", "b:", "block:", "blocks:", "type:", "e:", "exclude:"
     };
     private static volatile List<String> materials = null;
+    private final CommandRouter router;
+
+    public TabHandler() {
+        this(CommandRouter.createDefault());
+    }
+
+    TabHandler(CommandRouter router) {
+        this.router = Objects.requireNonNull(router, "router");
+    }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String label, String[] args) {
@@ -95,27 +104,13 @@ public class TabHandler implements TabCompleter {
     private List<String> getFirstLevelCompletions(CommandSender sender, String argument) {
         String arg = argument.toLowerCase(Locale.ROOT);
         List<String> completions = new ArrayList<>();
-
-        addCompletionIfPermitted(sender, "coreprotect.help", "help", completions);
-        addCompletionIfPermitted(sender, "coreprotect.inspect", "inspect", completions);
-        addCompletionIfPermitted(sender, "coreprotect.rollback", "rollback", completions);
-        addCompletionIfPermitted(sender, "coreprotect.restore", "restore", completions);
-        addCompletionIfPermitted(sender, "coreprotect.lookup", "lookup", completions);
-        addCompletionIfPermitted(sender, "coreprotect.purge", "purge", completions);
-        addCompletionIfPermitted(sender, "coreprotect.reload", "reload", completions);
-        addCompletionIfPermitted(sender, "coreprotect.status", "status", completions);
-        addCompletionIfPermitted(sender, "coreprotect.lookup.near", "near", completions);
-        if (sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore")) {
-            completions.add("undo");
+        for (String name : router.subcommandNames()) {
+            Subcommand subcommand = router.find(name);
+            if (subcommand != null && subcommand.canUse(sender)) {
+                completions.add(name);
+            }
         }
-
         return StringUtil.copyPartialMatches(arg, completions, new ArrayList<>(completions.size()));
-    }
-
-    private void addCompletionIfPermitted(CommandSender sender, String permission, String completion, List<String> completions) {
-        if (sender.hasPermission(permission)) {
-            completions.add(completion);
-        }
     }
 
     private boolean hasLookupPermission(String baseCommand, CommandSender sender) {

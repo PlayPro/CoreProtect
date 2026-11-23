@@ -73,56 +73,75 @@ public class MaterialParser {
     public static List<Object> parseRestricted(CommandSender player, String[] inputArguments, List<Integer> argAction) {
         List<Object> restricted = new ArrayList<>();
         int next = 0;
-        String pendingPrefix = null;
+        String activePrefix = null;
+        boolean hasResolvedItem = false;
 
         for (int index = 1; index < inputArguments.length; index++) {
             String argument = ParserUtils.normalize(inputArguments[index]);
 
             if (ParserUtils.equalsAny(argument, INCLUDE_PREFIXES)) {
-                if (pendingPrefix != null) {
-                    rejectTarget(player, pendingPrefix);
+                if (activePrefix != null && !hasResolvedItem) {
+                    rejectTarget(player, activePrefix);
                     return null;
                 }
-                pendingPrefix = argument;
+                activePrefix = argument;
+                hasResolvedItem = false;
                 next = 4;
                 continue;
             }
 
             String stripped = stripIncludePrefix(argument);
             boolean startsParameter = argument.indexOf(':') >= 0 && MessageFilterParser.isLookupTerminator(argument);
-            if (pendingPrefix != null && startsParameter) {
-                rejectTarget(player, pendingPrefix);
+            if (activePrefix != null && !hasResolvedItem && (startsParameter || stripped != null)) {
+                rejectTarget(player, activePrefix);
                 return null;
             }
             if (stripped == null && next == 4 && startsParameter) {
+                activePrefix = null;
+                hasResolvedItem = false;
                 next = 0;
                 continue;
             }
             if (next == 4 || stripped != null) {
-                pendingPrefix = null;
+                if (stripped != null) {
+                    activePrefix = argument.substring(0, argument.length() - stripped.length());
+                    hasResolvedItem = false;
+                }
                 String spec = (stripped != null) ? stripped : argument;
                 if (spec.contains(",")) {
                     for (String part : spec.split(",")) {
                         String candidate = part.trim();
-                        if (!candidate.isEmpty() && !addRestrictedTarget(player, candidate, argAction, restricted)) {
-                            return null;
+                        if (!candidate.isEmpty()) {
+                            if (!addRestrictedTarget(player, candidate, argAction, restricted)) {
+                                return null;
+                            }
+                            hasResolvedItem = true;
                         }
                     }
                     next = spec.endsWith(",") ? 4 : 0;
                 }
                 else {
+                    if (spec.isEmpty() && activePrefix != null && !hasResolvedItem) {
+                        rejectTarget(player, activePrefix);
+                        return null;
+                    }
                     if (!addRestrictedTarget(player, spec, argAction, restricted)) {
                         return null;
                     }
+                    hasResolvedItem = true;
                     next = 0;
+                }
+                if (next == 0) {
+                    activePrefix = null;
+                    hasResolvedItem = false;
                 }
             }
             else {
                 next = 0;
             }
         }
-        if (pendingPrefix != null) {
-            rejectTarget(player, pendingPrefix);
+        if (activePrefix != null && !hasResolvedItem) {
+            rejectTarget(player, activePrefix);
             return null;
         }
         return restricted;
@@ -142,56 +161,75 @@ public class MaterialParser {
     public static Map<Object, Boolean> parseExcluded(CommandSender player, String[] inputArguments, List<Integer> argAction) {
         Map<Object, Boolean> excluded = new HashMap<>();
         int next = 0;
-        String pendingPrefix = null;
+        String activePrefix = null;
+        boolean hasCandidate = false;
 
         for (int index = 1; index < inputArguments.length; index++) {
             String argument = ParserUtils.normalize(inputArguments[index]);
 
             if (ParserUtils.equalsAny(argument, EXCLUDE_PREFIXES)) {
-                if (pendingPrefix != null) {
-                    rejectTarget(player, pendingPrefix);
+                if (activePrefix != null && !hasCandidate) {
+                    rejectTarget(player, activePrefix);
                     return null;
                 }
-                pendingPrefix = argument;
+                activePrefix = argument;
+                hasCandidate = false;
                 next = 5;
                 continue;
             }
 
             String stripped = stripExcludePrefix(argument);
             boolean startsParameter = argument.indexOf(':') >= 0 && MessageFilterParser.isLookupTerminator(argument);
-            if (pendingPrefix != null && startsParameter) {
-                rejectTarget(player, pendingPrefix);
+            if (activePrefix != null && !hasCandidate && (startsParameter || stripped != null)) {
+                rejectTarget(player, activePrefix);
                 return null;
             }
             if (stripped == null && next == 5 && startsParameter) {
+                activePrefix = null;
+                hasCandidate = false;
                 next = 0;
                 continue;
             }
             if (next == 5 || stripped != null) {
-                pendingPrefix = null;
+                if (stripped != null) {
+                    activePrefix = argument.substring(0, argument.length() - stripped.length());
+                    hasCandidate = false;
+                }
                 String spec = (stripped != null) ? stripped : argument;
                 if (spec.contains(",")) {
                     for (String part : spec.split(",")) {
                         String candidate = part.trim();
-                        if (!candidate.isEmpty() && !addExcludedTarget(player, candidate, argAction, excluded)) {
-                            return null;
+                        if (!candidate.isEmpty()) {
+                            if (!addExcludedTarget(player, candidate, argAction, excluded)) {
+                                return null;
+                            }
+                            hasCandidate = true;
                         }
                     }
                     next = spec.endsWith(",") ? 5 : 0;
                 }
                 else {
+                    if (spec.isEmpty() && activePrefix != null && !hasCandidate) {
+                        rejectTarget(player, activePrefix);
+                        return null;
+                    }
                     if (!addExcludedTarget(player, spec, argAction, excluded)) {
                         return null;
                     }
+                    hasCandidate = true;
                     next = 0;
+                }
+                if (next == 0) {
+                    activePrefix = null;
+                    hasCandidate = false;
                 }
             }
             else {
                 next = 0;
             }
         }
-        if (pendingPrefix != null) {
-            rejectTarget(player, pendingPrefix);
+        if (activePrefix != null && !hasCandidate) {
+            rejectTarget(player, activePrefix);
             return null;
         }
         return excluded;

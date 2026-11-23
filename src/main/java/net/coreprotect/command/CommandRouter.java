@@ -58,9 +58,12 @@ public final class CommandRouter {
                 (sender, command, label, fullArgs) -> NetworkDebugCommand.runCommand(sender, sender.hasPermission("coreprotect.networking"), fullArgs)));
         router.register(new SimpleSubcommand("give", Collections.emptySet(), "coreprotect.give",
                 (sender, command, label, fullArgs) -> GiveCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.give"), fullArgs)));
-        router.register(new SimpleSubcommand("migrate-db", Collections.emptySet(), "",
+        router.register(new SimpleSubcommand("migrate-db", Collections.emptySet(), "coreprotect.migrate",
                 (sender, command, label, fullArgs) -> {
-                    if (!VersionUtils.validDonationKey()) {
+                    if (!sender.hasPermission("coreprotect.migrate")) {
+                        Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+                    }
+                    else if (!VersionUtils.validDonationKey()) {
                         Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DONATION_KEY_REQUIRED));
                     }
                     else {

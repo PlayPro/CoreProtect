@@ -56,6 +56,7 @@ permissions:
             coreprotect.status: true
             coreprotect.consumer: true
             coreprotect.networking: true
+            coreprotect.migrate: true
             coreprotect.give: false
     coreprotect.co:
         description: Has permission to access the CoreProtect /co command
@@ -151,6 +152,9 @@ permissions:
         default: op
     coreprotect.networking:
         description: Has permission to use the networking API
+        default: op
+    coreprotect.migrate:
+        description: Has permission to migrate the database
         default: op
     coreprotect.give:
         description: Has permission to use the give command

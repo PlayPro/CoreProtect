@@ -143,6 +143,10 @@ public class CommandParser {
         return LocationParser.parseLocation(user, argumentArray);
     }
 
+    static String findUnknownKeyValueArgument(String[] args, boolean allowMessageFilter, boolean allowPaginationKeys) {
+        return CommandArguments.findUnknownKeyValueArgument(args, allowMessageFilter, allowPaginationKeys);
+    }
+
     static boolean validateCoordinates(CommandSender player, String[] args) {
         String invalid = LocationParser.findInvalidCoordinateArgument(args);
         if (invalid == null) {

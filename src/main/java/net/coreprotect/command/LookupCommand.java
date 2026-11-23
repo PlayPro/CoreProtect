@@ -84,6 +84,11 @@ public class LookupCommand {
         MessageFilterParser.ParseResult messageFilterResult = CommandParser.parseMessageFilters(args);
         args = messageFilterResult.getArguments();
         List<String> argFilters = messageFilterResult.getFilters();
+        String unknownArgument = CommandParser.findUnknownKeyValueArgument(args, true, true);
+        if (unknownArgument != null) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, unknownArgument));
+            return;
+        }
         if (!CommandParser.validateCoordinates(player, args)) {
             return;
         }

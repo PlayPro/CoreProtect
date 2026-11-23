@@ -12,6 +12,13 @@ import net.coreprotect.command.parser.RollbackStateParser;
 
 public final class CommandArguments {
     private static final Set<String> USER_KEYS = Set.of("u:", "user:", "users:", "p:");
+    private static final Set<String> LIST_KEYS = Set.of("i:", "include:", "b:", "block:", "blocks:", "item:", "items:", "type:", "e:", "exclude:");
+    private static final Set<String> SINGLE_KEYS = Set.of(
+            "a:", "action:", "t:", "time:", "r:", "radius:",
+            "c:", "coord:", "coords:", "cord:", "cords:", "coordinate:", "coordinates:", "cordinate:", "cordinates:", "location:", "position:"
+    );
+    private static final Set<String> FILTER_KEYS = Set.of("f:", "filter:");
+    private static final Set<String> PAGINATION_KEYS = Set.of("rows:", "row:", "limit:", "page:");
     private static final List<String> VALUE_KEYS = List.of(
             "a:",
             "action:",
@@ -130,6 +137,108 @@ public final class CommandArguments {
 
     public static boolean isCountFlag(String normalized) {
         return "#count".equals(normalized) || "#sum".equals(normalized) || "count".equals(normalized) || "sum".equals(normalized);
+    }
+
+    public static String findUnknownKeyValueArgument(String[] args, boolean allowMessageFilter, boolean allowPaginationKeys) {
+        if (args == null || args.length <= 1) {
+            return null;
+        }
+        KeyContinuation continuation = KeyContinuation.NONE;
+        for (int index = 1; index < args.length; index++) {
+            String raw = args[index];
+            String normalized = normalize(raw);
+            if (normalized.isEmpty()) {
+                continue;
+            }
+            if (continuation == KeyContinuation.LIST) {
+                if (!startsWithKey(normalized, VALUE_KEYS)) {
+                    continuation = normalized.endsWith(",") ? KeyContinuation.LIST : KeyContinuation.NONE;
+                    continue;
+                }
+                continuation = KeyContinuation.NONE;
+            }
+            else if (continuation == KeyContinuation.USER) {
+                if (!isLookupTerminator(normalized)) {
+                    continuation = normalized.endsWith(",") ? KeyContinuation.USER : KeyContinuation.NONE;
+                    continue;
+                }
+                continuation = KeyContinuation.NONE;
+            }
+            else if (continuation == KeyContinuation.SINGLE) {
+                if (!startsWithKey(normalized, VALUE_KEYS)) {
+                    continuation = KeyContinuation.NONE;
+                    continue;
+                }
+                continuation = KeyContinuation.NONE;
+            }
+
+            if (normalized.indexOf(':') < 0) {
+                continue;
+            }
+
+            String matchedPrefix = findMatchingPrefix(normalized, USER_KEYS);
+            if (matchedPrefix != null) {
+                String value = normalized.substring(matchedPrefix.length());
+                if (value.isEmpty() || value.endsWith(",")) {
+                    continuation = KeyContinuation.USER;
+                }
+                continue;
+            }
+
+            matchedPrefix = findMatchingPrefix(normalized, LIST_KEYS);
+            if (matchedPrefix != null) {
+                String value = normalized.substring(matchedPrefix.length());
+                if (value.isEmpty() || value.endsWith(",")) {
+                    continuation = KeyContinuation.LIST;
+                }
+                continue;
+            }
+
+            matchedPrefix = findMatchingPrefix(normalized, SINGLE_KEYS);
+            if (matchedPrefix != null) {
+                if (normalized.length() == matchedPrefix.length()) {
+                    continuation = KeyContinuation.SINGLE;
+                }
+                continue;
+            }
+
+            if (allowMessageFilter && findMatchingPrefix(normalized, FILTER_KEYS) != null) {
+                continue;
+            }
+
+            if (allowPaginationKeys) {
+                matchedPrefix = findMatchingPrefix(normalized, PAGINATION_KEYS);
+                if (matchedPrefix != null) {
+                    if (normalized.length() == matchedPrefix.length()) {
+                        continuation = KeyContinuation.SINGLE;
+                    }
+                    continue;
+                }
+            }
+
+            return raw.trim();
+        }
+        return null;
+    }
+
+    private static boolean startsWithKey(String normalized, Iterable<String> keys) {
+        return findMatchingPrefix(normalized, keys) != null;
+    }
+
+    private static String findMatchingPrefix(String normalized, Iterable<String> prefixes) {
+        for (String prefix : prefixes) {
+            if (normalized.startsWith(prefix)) {
+                return prefix;
+            }
+        }
+        return null;
+    }
+
+    private enum KeyContinuation {
+        NONE,
+        LIST,
+        USER,
+        SINGLE
     }
 
     static String normalize(String raw) {

@@ -54,6 +54,11 @@ public class RollbackRestoreCommand {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, lookupOnlyFlag));
             return;
         }
+        String unknownArgument = CommandParser.findUnknownKeyValueArgument(args, false, false);
+        if (unknownArgument != null) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, unknownArgument));
+            return;
+        }
         if (!CommandParser.validateCoordinates(player, args)) {
             return;
         }

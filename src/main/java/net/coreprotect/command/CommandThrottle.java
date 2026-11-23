@@ -174,7 +174,9 @@ public final class CommandThrottle {
         }
 
         public boolean isCurrent() {
-            return throttleMap.get(identity) == entry;
+            synchronized (throttleMap) {
+                return throttleMap.get(identity) == entry;
+            }
         }
 
         @Override

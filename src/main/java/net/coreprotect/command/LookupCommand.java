@@ -152,7 +152,7 @@ public class LookupCommand {
         boolean pageLookup = isTextOrSessionLookup(argAction);
 
         if (!permission) {
-            if (!pageLookup || !player.hasPermission("coreprotect.inspect")) {
+            if (args[0].equalsIgnoreCase("near") || !pageLookup || !player.hasPermission("coreprotect.inspect")) {
                 Chat.sendMessage(player, new ChatMessage(Phrase.build(Phrase.NO_PERMISSION)).build());
                 return;
             }
@@ -195,8 +195,8 @@ public class LookupCommand {
         if (!checkLookupThrottle(player)) {
             return;
         }
-        boolean near = args[0].equals("near") && player.hasPermission("coreprotect.lookup.near");
-        if (!near && !hasLookupActionPermissions(player, argAction)) {
+        boolean near = args[0].equalsIgnoreCase("near") && player.hasPermission("coreprotect.lookup.near");
+        if ((!near || !argAction.isEmpty()) && !hasLookupActionPermissions(player, argAction)) {
             sendNoPermission(player);
             return;
         }

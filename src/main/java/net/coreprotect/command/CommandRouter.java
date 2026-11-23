@@ -1,6 +1,7 @@
 package net.coreprotect.command;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -13,7 +14,9 @@ import java.util.Set;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 
+import net.coreprotect.command.parser.LocationParser;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.model.lookup.PageRequest;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ChatUtils;
 import net.coreprotect.utility.Color;
@@ -44,8 +47,7 @@ public final class CommandRouter {
         router.register(new SimpleSubcommand("lookup", Set.of("l"), "coreprotect.lookup",
                 (sender, command, label, fullArgs) -> LookupCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.lookup"), fullArgs)));
         router.register(new PageSubcommand());
-        router.register(new SimpleSubcommand("near", Collections.emptySet(), "coreprotect.lookup.near",
-                (sender, command, label, fullArgs) -> LookupCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.lookup.near"), new String[] { "near", "r:5x5" })));
+        router.register(new NearSubcommand());
         router.register(new SimpleSubcommand("teleport", Set.of("tp"), "coreprotect.teleport",
                 (sender, command, label, fullArgs) -> TeleportCommand.runCommand(sender, label, sender.hasPermission("coreprotect.teleport"), fullArgs)));
         router.register(new SimpleSubcommand("status", Set.of("stats", "version"), "coreprotect.status",
@@ -241,6 +243,62 @@ public final class CommandRouter {
         @Override
         public void execute(CommandSender sender, Command command, String label, String[] fullArgs) {
             LookupCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.lookup"), fullArgs);
+        }
+    }
+
+    private static final class NearSubcommand implements Subcommand {
+        @Override
+        public String name() {
+            return "near";
+        }
+
+        @Override
+        public String permission() {
+            return "coreprotect.lookup.near";
+        }
+
+        @Override
+        public void execute(CommandSender sender, Command command, String label, String[] fullArgs) {
+            if (!canUse(sender)) {
+                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+                return;
+            }
+            List<String> remaining = fullArgs.length > 1
+                    ? Arrays.asList(fullArgs).subList(1, fullArgs.length)
+                    : Collections.emptyList();
+            if (PageRequest.fromArgs(remaining).pageOnly) {
+                LookupCommand.runCommand(sender, command, label, true, fullArgs);
+                return;
+            }
+            List<String> merged = CommandArguments.mergeSeparatedValues(remaining);
+            boolean hasRadius = false;
+            boolean hasCoordinate = false;
+            for (String token : merged) {
+                String normalized = CommandArguments.normalize(token);
+                if (normalized.startsWith("r:") || normalized.startsWith("radius:")) {
+                    hasRadius = true;
+                }
+                else if (LocationParser.stripCoordinatePrefix(normalized) != null) {
+                    hasCoordinate = true;
+                }
+            }
+            if ((hasRadius || hasCoordinate) && !sender.hasPermission("coreprotect.lookup")) {
+                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+                return;
+            }
+            String[] routedArgs;
+            if (hasRadius) {
+                routedArgs = fullArgs;
+            }
+            else {
+                routedArgs = new String[fullArgs.length + 1];
+                routedArgs[0] = fullArgs[0];
+                routedArgs[1] = "r:5x5";
+                if (fullArgs.length > 1) {
+                    System.arraycopy(fullArgs, 1, routedArgs, 2, fullArgs.length - 1);
+                }
+            }
+            LookupCommand.runCommand(sender, command, label, true, routedArgs);
         }
     }
 }

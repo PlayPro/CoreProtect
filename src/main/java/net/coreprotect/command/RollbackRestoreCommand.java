@@ -19,6 +19,7 @@ import org.bukkit.entity.Player;
 
 import net.coreprotect.command.parser.ActionParser;
 import net.coreprotect.command.parser.ParserUtils;
+import net.coreprotect.command.parser.RollbackStateParser;
 import net.coreprotect.command.parser.TimeParser;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
@@ -508,7 +509,8 @@ public class RollbackRestoreCommand {
         for (int index = 1; index < args.length; index++) {
             String raw = args[index];
             String argument = ParserUtils.normalize(raw);
-            if (argument.equals("#count") || argument.equals("#sum") || argument.equals("#summary") || argument.equals("count") || argument.equals("sum")) {
+            if (argument.equals("#count") || argument.equals("#sum") || argument.equals("#summary") || argument.equals("count") || argument.equals("sum")
+                    || RollbackStateParser.isModifier(argument)) {
                 return raw.trim();
             }
         }

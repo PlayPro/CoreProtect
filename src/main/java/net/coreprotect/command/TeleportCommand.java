@@ -26,7 +26,7 @@ public class TeleportCommand {
 
     protected static void runCommand(CommandSender player, String label, boolean permission, String[] args) {
         String safeLabel = (label == null || label.trim().isEmpty()) ? "co" : label.trim();
-        int resultc = args.length;
+        int resultc = args == null ? 0 : args.length;
 
         if (!permission) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
@@ -49,7 +49,7 @@ public class TeleportCommand {
         }
 
         Server server = Bukkit.getServer();
-        String firstArgument = args[1].trim();
+        String firstArgument = args[1] == null ? "" : args[1].trim();
         boolean coordinateFirst = resultc == 4 && isCoordinateCharactersOnly(firstArgument);
         World exactWorld = coordinateFirst ? server.getWorld(firstArgument) : null;
         boolean hasWorldArg = resultc == 5 || (resultc == 4 && (!coordinateFirst || exactWorld != null));
@@ -112,6 +112,9 @@ public class TeleportCommand {
     }
 
     private static double parseCoordinate(String value) {
+        if (value == null) {
+            return Double.NaN;
+        }
         String trimmed = value.trim();
         if (!ParserUtils.isSignedDecimal(trimmed)) {
             return Double.NaN;

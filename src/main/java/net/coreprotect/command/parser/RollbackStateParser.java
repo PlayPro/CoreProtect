@@ -14,13 +14,15 @@ public final class RollbackStateParser {
         boolean rolledBack = false;
         boolean restored = false;
 
-        for (int index = 1; index < inputArguments.length; index++) {
-            String argument = normalize(inputArguments[index]);
-            if (isRolledBackModifier(argument)) {
-                rolledBack = true;
-            }
-            else if (isRestoredModifier(argument)) {
-                restored = true;
+        if (inputArguments != null) {
+            for (int index = 1; index < inputArguments.length; index++) {
+                String argument = normalize(inputArguments[index]);
+                if (isRolledBackModifier(argument)) {
+                    rolledBack = true;
+                }
+                else if (isRestoredModifier(argument)) {
+                    restored = true;
+                }
             }
         }
 
@@ -48,6 +50,9 @@ public final class RollbackStateParser {
     }
 
     private static String normalize(String argument) {
+        if (argument == null) {
+            return "";
+        }
         return argument.trim().toLowerCase(Locale.ROOT).replace("\\", "").replace("'", "");
     }
 

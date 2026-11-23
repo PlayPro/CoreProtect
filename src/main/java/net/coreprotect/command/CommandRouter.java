@@ -105,7 +105,8 @@ public final class CommandRouter {
             return executeDefault(sender, command, safeLabel);
         }
 
-        String rawKey = fullArgs[0] == null ? "" : fullArgs[0];
+        String[] safeArgs = sanitizeArgs(fullArgs);
+        String rawKey = safeArgs[0];
         String key = rawKey.toLowerCase(Locale.ROOT);
         Subcommand subcommand = byName.get(key);
         if (subcommand == null) {
@@ -114,8 +115,21 @@ public final class CommandRouter {
             return true;
         }
 
-        subcommand.execute(sender, command, safeLabel, fullArgs);
+        subcommand.execute(sender, command, safeLabel, safeArgs);
         return true;
+    }
+
+    private static String[] sanitizeArgs(String[] args) {
+        for (String arg : args) {
+            if (arg == null) {
+                String[] copy = new String[args.length];
+                for (int i = 0; i < args.length; i++) {
+                    copy[i] = args[i] == null ? "" : args[i];
+                }
+                return copy;
+            }
+        }
+        return args;
     }
 
     private boolean executeDefault(CommandSender sender, Command command, String label) {

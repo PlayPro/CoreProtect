@@ -17,7 +17,7 @@ public class NetworkDebugCommand {
         }
 
         try {
-            PluginChannelListener.getInstance().sendTest(player, args.length == 2 ? args[1] : "");
+            PluginChannelListener.getInstance().sendTest(player, args != null && args.length == 2 ? args[1] : "");
         }
         catch (Exception e) {
             ErrorReporter.report(e);

@@ -12,13 +12,13 @@ import net.coreprotect.utility.Color;
 
 public class HelpCommand {
     protected static void runCommand(CommandSender player, boolean permission, String label, String[] args) {
-        int resultc = args.length;
+        int resultc = args == null ? 0 : args.length;
         String safeLabel = (label == null || label.trim().isEmpty()) ? "co" : label.trim();
         String root = "/" + safeLabel;
         if (permission) {
             if (resultc > 1) {
-                String helpcommand_original = args[1];
-                String helpcommand = args[1].toLowerCase(Locale.ROOT);
+                String helpcommand_original = args[1] == null ? "" : args[1];
+                String helpcommand = helpcommand_original.toLowerCase(Locale.ROOT);
                 helpcommand = helpcommand.replaceAll("[^a-zA-Z]", "");
                 Chat.sendMessage(player, Color.WHITE + "----- " + Color.DARK_AQUA + Phrase.build(Phrase.HELP_HEADER, "CoreProtect") + Color.WHITE + " -----");
                 if (helpcommand.equals("help")) {

@@ -152,6 +152,9 @@ public class PurgeCommand {
     }
 
     static String findUnsupportedPurgeArgument(String[] args) {
+        if (args == null || args.length <= 1) {
+            return null;
+        }
         boolean listContinuation = false;
         String emptyList = null; // an include or exclude argument that has no value yet
         boolean hasRadius = false;
@@ -159,7 +162,7 @@ public class PurgeCommand {
         String coordinateArgument = null;
         String timeRangeArgument = null;
         for (int i = 1; i < args.length; i++) {
-            String token = args[i].trim();
+            String token = args[i] == null ? "" : args[i].trim();
             if (token.length() == 0) {
                 continue;
             }
@@ -208,7 +211,8 @@ public class PurgeCommand {
             String prefix = argument.substring(0, valueStart);
             String value = argument.substring(valueStart);
             if (value.isEmpty() && i + 1 < args.length) {
-                value = args[++i].trim().toLowerCase(Locale.ROOT);
+                String nextArg = args[++i];
+                value = (nextArg == null ? "" : nextArg.trim()).toLowerCase(Locale.ROOT);
                 if (hasEscapedCharacters(value) || !value.startsWith("#") && value.indexOf(':') >= 0) {
                     return token;
                 }
@@ -301,7 +305,7 @@ public class PurgeCommand {
         if (!CoreProtectRuntime.checkCommandReadiness(player, false)) {
             return;
         }
-        if (args.length <= 1) {
+        if (args == null || args.length <= 1) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " purge t:<time>"));
             return;
         }
@@ -477,7 +481,7 @@ public class PurgeCommand {
 
         boolean optimizeCheck = false;
         for (String arg : args) {
-            if (arg.trim().equalsIgnoreCase("#optimize")) {
+            if (arg != null && arg.trim().equalsIgnoreCase("#optimize")) {
                 optimizeCheck = true;
                 break;
             }

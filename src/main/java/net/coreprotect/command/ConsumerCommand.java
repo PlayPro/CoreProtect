@@ -49,7 +49,7 @@ public class ConsumerCommand {
             return;
         }
 
-        if (args.length == 2) {
+        if (args != null && args.length == 2 && args[1] != null) {
             String action = args[1].toLowerCase(Locale.ROOT);
             boolean pauseCommand = (action.equals("pause") || action.equals("disable") || action.equals("stop"));
             boolean resumeCommand = (action.equals("resume") || action.equals("enable") || action.equals("start"));

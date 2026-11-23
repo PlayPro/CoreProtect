@@ -45,6 +45,9 @@ public class RollbackRestoreCommand {
     }
 
     public static void runCommand(CommandSender player, Command command, boolean permission, String[] args, Location argLocation, long forceStart, long forceEnd, List<Object> savedRollback) {
+        if (args == null) {
+            args = new String[0];
+        }
         String lookupOnlyFlag = findLookupOnlyFlag(args);
         if (lookupOnlyFlag != null) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, lookupOnlyFlag));
@@ -78,7 +81,7 @@ public class RollbackRestoreCommand {
         boolean worldedit = CommandParser.parseWorldEdit(args);
         boolean forceglobal = CommandParser.parseForceGlobal(args);
         int preview = CommandParser.parsePreview(args);
-        String corecommand = args[0].toLowerCase(Locale.ROOT);
+        String corecommand = args.length > 0 && args[0] != null ? args[0].toLowerCase(Locale.ROOT) : "";
 
         if (argBlocks == null || argExclude == null || argExcludeUsers == null) {
             return;
@@ -499,6 +502,9 @@ public class RollbackRestoreCommand {
     }
 
     private static String findLookupOnlyFlag(String[] args) {
+        if (args == null) {
+            return null;
+        }
         for (int index = 1; index < args.length; index++) {
             String raw = args[index];
             String argument = ParserUtils.normalize(raw);

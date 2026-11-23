@@ -22,4 +22,22 @@ public class GivableItemIdParser {
         }
         return null;
     }
+
+    public static Long parseStrictGivableItemId(String[] inputArguments) {
+        if (inputArguments == null || inputArguments.length != 2) {
+            return null;
+        }
+        String argument = inputArguments[1] == null ? "" : inputArguments[1].trim();
+        Matcher matcher = PATTERN.matcher(argument);
+        if (!matcher.matches()) {
+            return null;
+        }
+        try {
+            long parsed = Long.parseLong(matcher.group(1));
+            return parsed > 0L ? parsed : null;
+        }
+        catch (NumberFormatException e) {
+            return null;
+        }
+    }
 }

@@ -30,7 +30,7 @@ public class ItemUtils {
     private static final int MAX_GIVABLE_ITEMS = 4096;
     private static final Map<Integer, ItemStack> GIVABLE_ITEMS = new LinkedHashMap<>(16, 0.75f, true);
     private static final Map<ItemStack, Integer> GIVABLE_ITEM_IDS = new HashMap<>();
-    private static long nextGivableItemId;
+    private static long nextGivableItemId = 1L;
 
     private static final Object UNSERIALIZABLE_VALUE = new Object();
     private static final Logger LOGGER = Logger.getLogger("CoreProtect");

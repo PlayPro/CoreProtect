@@ -20,6 +20,11 @@ import net.coreprotect.utility.WorldUtils;
 public class TeleportCommand {
 
     protected static void runCommand(CommandSender player, boolean permission, String[] args) {
+        runCommand(player, "co", permission, args);
+    }
+
+    protected static void runCommand(CommandSender player, String label, boolean permission, String[] args) {
+        String safeLabel = (label == null || label.trim().isEmpty()) ? "co" : label.trim();
         int resultc = args.length;
 
         if (!permission) {
@@ -38,7 +43,7 @@ public class TeleportCommand {
         }
 
         if (resultc < 3 || resultc > 5) {
-            sendUsage(player);
+            sendUsage(player, safeLabel);
             return;
         }
 
@@ -53,7 +58,7 @@ public class TeleportCommand {
         double y = hasY ? parseCoordinate(args[coordStart + 1]) : 0.0;
         double z = parseCoordinate(args[resultc - 1]);
         if (Double.isNaN(x) || Double.isNaN(y) || Double.isNaN(z)) {
-            sendUsage(player);
+            sendUsage(player, safeLabel);
             return;
         }
 
@@ -95,8 +100,8 @@ public class TeleportCommand {
         CommandThrottle.recordTeleport(player.getName());
     }
 
-    private static void sendUsage(CommandSender player) {
-        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/co teleport <world> <x> <y> <z>"));
+    private static void sendUsage(CommandSender player, String label) {
+        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + label + " teleport <world> <x> <y> <z>"));
     }
 
     private static double parseCoordinate(String value) {

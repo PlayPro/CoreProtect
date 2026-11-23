@@ -13,7 +13,8 @@ import net.coreprotect.utility.Color;
 public class HelpCommand {
     protected static void runCommand(CommandSender player, boolean permission, String label, String[] args) {
         int resultc = args.length;
-        String root = "/" + label;
+        String safeLabel = (label == null || label.trim().isEmpty()) ? "co" : label.trim();
+        String root = "/" + safeLabel;
         if (permission) {
             if (resultc > 1) {
                 String helpcommand_original = args[1];
@@ -47,7 +48,7 @@ public class HelpCommand {
                     Chat.sendMessage(player, Color.DARK_AQUA + root + " lookup <page[:rows]> " + Color.WHITE + "- " + Phrase.build(Phrase.HELP_LOOKUP_2));
                     Chat.sendMessage(player, Color.GREY + Color.ITALIC + Phrase.build(Phrase.HELP_PARAMETER, root + " help params"));
                 }
-                else if (helpcommand.equals("page")) {
+                else if (helpcommand.equals("page") || helpcommand.equals("pg")) {
                     Chat.sendMessage(player, Color.DARK_AQUA + root + " page <page[:rows]> " + Color.WHITE + "- " + Phrase.build(Phrase.HELP_LOOKUP_2));
                 }
                 else if (helpcommand.equals("near")) {

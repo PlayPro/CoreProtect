@@ -281,6 +281,11 @@ public class PurgeCommand {
     }
 
     protected static void runCommand(final CommandSender player, boolean permission, String[] args) {
+        runCommand(player, "co", permission, args);
+    }
+
+    protected static void runCommand(final CommandSender player, String label, boolean permission, String[] args) {
+        String safeLabel = (label == null || label.trim().isEmpty()) ? "co" : label.trim();
         if (ConfigHandler.converterRunning || ConfigHandler.migrationRunning) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.UPGRADE_IN_PROGRESS));
             return;
@@ -297,13 +302,13 @@ public class PurgeCommand {
             return;
         }
         if (args.length <= 1) {
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/co purge t:<time>"));
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " purge t:<time>"));
             return;
         }
         String unsupportedArgument = findUnsupportedPurgeArgument(args);
         if (unsupportedArgument != null) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, unsupportedArgument));
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/co help purge"));
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " help purge"));
             return;
         }
 
@@ -331,7 +336,7 @@ public class PurgeCommand {
             }
         }
         if (startTime == 0L && endTime == 0L) {
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/co purge t:<time>"));
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " purge t:<time>"));
             return;
         }
         if (CommandParser.parseWorldEdit(args)) {
@@ -466,7 +471,7 @@ public class PurgeCommand {
         }
         if (argRadius != null && !hasBlock && !entity && !killsOnly) {
             // A radius only limits co_block rows, so the purge must be restricted to them
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/co purge t:<time> r:<radius> i:<include>"));
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " purge t:<time> r:<radius> i:<include>"));
             return;
         }
 

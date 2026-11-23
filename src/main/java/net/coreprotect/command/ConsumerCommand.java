@@ -20,6 +20,11 @@ public class ConsumerCommand {
     }
 
     protected static void runCommand(final CommandSender player, boolean permission, String[] args) {
+        runCommand(player, "co", permission, args);
+    }
+
+    protected static void runCommand(final CommandSender player, String label, boolean permission, String[] args) {
+        String safeLabel = (label == null || label.trim().isEmpty()) ? "co" : label.trim();
         if (!permission) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
             return;
@@ -64,7 +69,7 @@ public class ConsumerCommand {
             }
         }
 
-        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, Color.WHITE, "/co consumer <pause|resume>"));
+        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, Color.WHITE, "/" + safeLabel + " consumer <pause|resume>"));
     }
 
 }

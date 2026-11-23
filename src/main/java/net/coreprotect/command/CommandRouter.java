@@ -1,0 +1,243 @@
+package net.coreprotect.command;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
+
+import net.coreprotect.language.Phrase;
+import net.coreprotect.utility.Chat;
+import net.coreprotect.utility.ChatUtils;
+import net.coreprotect.utility.Color;
+import net.coreprotect.utility.Extensions;
+import net.coreprotect.utility.VersionUtils;
+
+public final class CommandRouter {
+    private final Map<String, Subcommand> byName = new HashMap<>();
+
+    public static CommandRouter createDefault() {
+        CommandRouter router = new CommandRouter();
+        router.register(new SimpleSubcommand("help", Collections.emptySet(), "coreprotect.help",
+                (sender, command, label, fullArgs) -> HelpCommand.runCommand(sender, sender.hasPermission("coreprotect.help"), label, fullArgs)));
+        router.register(new SimpleSubcommand("rollback", Set.of("rb", "ro"), "coreprotect.rollback",
+                (sender, command, label, fullArgs) -> RollbackRestoreCommand.runCommand(sender, command, sender.hasPermission("coreprotect.rollback"), fullArgs, null, 0, 0)));
+        router.register(new SimpleSubcommand("restore", Set.of("rs", "re"), "coreprotect.restore",
+                (sender, command, label, fullArgs) -> RollbackRestoreCommand.runCommand(sender, command, sender.hasPermission("coreprotect.restore"), fullArgs, null, 0, 0)));
+        router.register(new RollbackOrRestoreSubcommand("apply",
+                (sender, command, label, fullArgs) -> ApplyCommand.runCommand(sender, command, sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore"), fullArgs)));
+        router.register(new RollbackOrRestoreSubcommand("cancel",
+                (sender, command, label, fullArgs) -> CancelCommand.runCommand(sender, command, sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore"), fullArgs)));
+        router.register(new SimpleSubcommand("undo", Collections.emptySet(), "coreprotect.restore",
+                (sender, command, label, fullArgs) -> UndoCommand.runCommand(sender, command, sender.hasPermission("coreprotect.restore"), fullArgs)));
+        router.register(new SimpleSubcommand("purge", Collections.emptySet(), "coreprotect.purge",
+                (sender, command, label, fullArgs) -> PurgeCommand.runCommand(sender, label, sender.hasPermission("coreprotect.purge"), fullArgs)));
+        router.register(new SimpleSubcommand("inspect", Set.of("i", "inspector"), "coreprotect.inspect",
+                (sender, command, label, fullArgs) -> InspectCommand.runCommand(sender, sender.hasPermission("coreprotect.inspect"), fullArgs)));
+        router.register(new SimpleSubcommand("lookup", Set.of("l"), "coreprotect.lookup",
+                (sender, command, label, fullArgs) -> LookupCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.lookup"), fullArgs)));
+        router.register(new PageSubcommand());
+        router.register(new SimpleSubcommand("near", Collections.emptySet(), "coreprotect.lookup.near",
+                (sender, command, label, fullArgs) -> LookupCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.lookup.near"), new String[] { "near", "r:5x5" })));
+        router.register(new SimpleSubcommand("teleport", Set.of("tp"), "coreprotect.teleport",
+                (sender, command, label, fullArgs) -> TeleportCommand.runCommand(sender, label, sender.hasPermission("coreprotect.teleport"), fullArgs)));
+        router.register(new SimpleSubcommand("status", Set.of("stats", "version"), "coreprotect.status",
+                (sender, command, label, fullArgs) -> StatusCommand.runCommand(sender, sender.hasPermission("coreprotect.status"), fullArgs)));
+        router.register(new SimpleSubcommand("reload", Collections.emptySet(), "coreprotect.reload",
+                (sender, command, label, fullArgs) -> ReloadCommand.runCommand(sender, sender.hasPermission("coreprotect.reload"), fullArgs)));
+        router.register(new SimpleSubcommand("consumer", Collections.emptySet(), "coreprotect.consumer",
+                (sender, command, label, fullArgs) -> ConsumerCommand.runCommand(sender, label, sender.hasPermission("coreprotect.consumer"), fullArgs)));
+        router.register(new SimpleSubcommand("network-debug", Collections.emptySet(), "coreprotect.networking",
+                (sender, command, label, fullArgs) -> NetworkDebugCommand.runCommand(sender, sender.hasPermission("coreprotect.networking"), fullArgs)));
+        router.register(new SimpleSubcommand("give", Collections.emptySet(), "coreprotect.give",
+                (sender, command, label, fullArgs) -> GiveCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.give"), fullArgs)));
+        router.register(new SimpleSubcommand("migrate-db", Collections.emptySet(), "",
+                (sender, command, label, fullArgs) -> {
+                    if (!VersionUtils.validDonationKey()) {
+                        Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DONATION_KEY_REQUIRED));
+                    }
+                    else {
+                        Extensions.runDatabaseMigrationWithLabel(label, "migrate-db", sender, fullArgs);
+                    }
+                }));
+        return router;
+    }
+
+    public void register(Subcommand command) {
+        Objects.requireNonNull(command, "command");
+        addKey(command.name(), command);
+        for (String alias : command.aliases()) {
+            addKey(alias, command);
+        }
+    }
+
+    public Set<String> registeredKeys() {
+        return Collections.unmodifiableSet(byName.keySet());
+    }
+
+    public List<String> subcommandNames() {
+        List<String> names = new ArrayList<>();
+        for (Map.Entry<String, Subcommand> entry : byName.entrySet()) {
+            if (entry.getValue() != null && entry.getKey().equals(entry.getValue().name())) {
+                names.add(entry.getKey());
+            }
+        }
+        names.sort(Comparator.naturalOrder());
+        return names;
+    }
+
+    public boolean execute(CommandSender sender, Command command, String label, String[] fullArgs) {
+        Objects.requireNonNull(sender, "sender");
+        String safeLabel = resolveLabel(label, command);
+        if (fullArgs == null || fullArgs.length == 0) {
+            return executeDefault(sender, command, safeLabel);
+        }
+
+        String rawKey = fullArgs[0] == null ? "" : fullArgs[0];
+        String key = rawKey.toLowerCase(Locale.ROOT);
+        Subcommand subcommand = byName.get(key);
+        if (subcommand == null) {
+            String stripped = ChatUtils.stripFormatting(rawKey);
+            Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_NOT_FOUND, Color.WHITE, "/" + safeLabel + " " + stripped));
+            return true;
+        }
+
+        subcommand.execute(sender, command, safeLabel, fullArgs);
+        return true;
+    }
+
+    private boolean executeDefault(CommandSender sender, Command command, String label) {
+        Subcommand help = byName.get("help");
+        if (help != null && help.canUse(sender)) {
+            help.execute(sender, command, label, new String[0]);
+            return true;
+        }
+        return executeGenericHelp(sender, label);
+    }
+
+    private boolean executeGenericHelp(CommandSender sender, String label) {
+        Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.HELP_AVAILABLE_COMMANDS));
+        for (String name : subcommandNames()) {
+            Subcommand cmd = byName.get(name);
+            if (cmd == null || !cmd.canUse(sender)) {
+                continue;
+            }
+            Chat.sendMessage(sender, Color.DARK_AQUA + "/" + label + " " + name);
+        }
+        Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.HELP_TIP, Color.DARK_AQUA + "/" + label + " help" + Color.WHITE));
+        return true;
+    }
+
+    private void addKey(String key, Subcommand command) {
+        String normalized = key == null ? "" : key.trim();
+        if (normalized.isEmpty()) {
+            throw new IllegalArgumentException("Command name/alias cannot be blank");
+        }
+        byName.put(normalized.toLowerCase(Locale.ROOT), command);
+    }
+
+    private static String resolveLabel(String label, Command command) {
+        if (label != null && !label.trim().isEmpty()) {
+            return label.trim();
+        }
+        if (command != null && command.getName() != null && !command.getName().trim().isEmpty()) {
+            return command.getName().trim();
+        }
+        return "co";
+    }
+
+    @FunctionalInterface
+    private interface Executor {
+        void execute(CommandSender sender, Command command, String label, String[] fullArgs);
+    }
+
+    private static final class SimpleSubcommand implements Subcommand {
+        private final String name;
+        private final Set<String> aliases;
+        private final String permission;
+        private final Executor executor;
+
+        private SimpleSubcommand(String name, Set<String> aliases, String permission, Executor executor) {
+            this.name = name;
+            this.aliases = aliases;
+            this.permission = permission;
+            this.executor = executor;
+        }
+
+        @Override
+        public String name() {
+            return name;
+        }
+
+        @Override
+        public Set<String> aliases() {
+            return aliases;
+        }
+
+        @Override
+        public String permission() {
+            return permission;
+        }
+
+        @Override
+        public void execute(CommandSender sender, Command command, String label, String[] fullArgs) {
+            executor.execute(sender, command, label, fullArgs);
+        }
+    }
+
+    private static final class RollbackOrRestoreSubcommand implements Subcommand {
+        private final String name;
+        private final Executor executor;
+
+        private RollbackOrRestoreSubcommand(String name, Executor executor) {
+            this.name = name;
+            this.executor = executor;
+        }
+
+        @Override
+        public String name() {
+            return name;
+        }
+
+        @Override
+        public boolean canUse(CommandSender sender) {
+            return sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore");
+        }
+
+        @Override
+        public void execute(CommandSender sender, Command command, String label, String[] fullArgs) {
+            executor.execute(sender, command, label, fullArgs);
+        }
+    }
+
+    private static final class PageSubcommand implements Subcommand {
+        @Override
+        public String name() {
+            return "page";
+        }
+
+        @Override
+        public Set<String> aliases() {
+            return Set.of("pg");
+        }
+
+        @Override
+        public boolean canUse(CommandSender sender) {
+            return sender.hasPermission("coreprotect.lookup")
+                    || sender.hasPermission("coreprotect.inspect")
+                    || sender.hasPermission("coreprotect.lookup.near");
+        }
+
+        @Override
+        public void execute(CommandSender sender, Command command, String label, String[] fullArgs) {
+            LookupCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.lookup"), fullArgs);
+        }
+    }
+}

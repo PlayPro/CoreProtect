@@ -12,6 +12,14 @@ import org.bukkit.inventory.ItemStack;
 
 public class GiveCommand {
   public static void runCommand(CommandSender sender, Command command, boolean permission, String[] args) {
+    String fallback = (command != null && command.getName() != null && !command.getName().trim().isEmpty()) ? command.getName().trim() : "co";
+    runCommand(sender, command, fallback, permission, args);
+  }
+
+  public static void runCommand(CommandSender sender, Command command, String label, boolean permission, String[] args) {
+    String safeLabel = (label != null && !label.trim().isEmpty())
+            ? label.trim()
+            : ((command != null && command.getName() != null && !command.getName().trim().isEmpty()) ? command.getName().trim() : "co");
     if (!permission) {
       Chat.sendMessage(sender, new ChatMessage(Phrase.build(Phrase.NO_PERMISSION)).build());
       return;
@@ -19,7 +27,7 @@ public class GiveCommand {
 
     Integer itemId = CommandParser.parseGivableItemId(args);
     if (itemId == null) {
-      Chat.sendMessage(sender, new ChatMessage(Phrase.build(Phrase.MISSING_PARAMETERS, Color.WHITE, "/" + command.getName() + " give <itemId>")).build());
+      Chat.sendMessage(sender, new ChatMessage(Phrase.build(Phrase.MISSING_PARAMETERS, Color.WHITE, "/" + safeLabel + " give <itemId>")).build());
       return;
     }
 

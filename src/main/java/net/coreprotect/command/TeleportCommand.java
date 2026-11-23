@@ -9,7 +9,6 @@ import org.bukkit.entity.Player;
 
 import net.coreprotect.CoreProtect;
 import net.coreprotect.command.parser.ParserUtils;
-import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
@@ -33,8 +32,7 @@ public class TeleportCommand {
             return;
         }
 
-        Object[] teleportThrottle = ConfigHandler.teleportThrottle.get(player.getName());
-        if (teleportThrottle != null && ((boolean) teleportThrottle[0] || System.currentTimeMillis() - (long) teleportThrottle[1] < 500)) {
+        if (CommandThrottle.isTeleportThrottled(player.getName(), CommandThrottle.TELEPORT_MILLIS)) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
             return;
         }
@@ -94,7 +92,7 @@ public class TeleportCommand {
             Teleport.performSafeTeleport(executor, location, true);
         }, location);
 
-        ConfigHandler.teleportThrottle.put(player.getName(), new Object[] { false, System.currentTimeMillis() });
+        CommandThrottle.recordTeleport(player.getName());
     }
 
     private static void sendUsage(CommandSender player) {

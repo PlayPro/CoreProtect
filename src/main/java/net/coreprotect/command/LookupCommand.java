@@ -629,8 +629,7 @@ public class LookupCommand {
     }
 
     private static boolean checkLookupThrottle(CommandSender player) {
-        Object[] throttle = ConfigHandler.lookupThrottle.get(player.getName());
-        if (throttle != null && ((boolean) throttle[0] || System.currentTimeMillis() - (long) throttle[1] < 50)) {
+        if (CommandThrottle.isThrottled(player.getName(), CommandThrottle.LOOKUP_COMMAND_MILLIS)) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
             return false;
         }

@@ -1,5 +1,6 @@
 package net.coreprotect.utility;
 
+import net.coreprotect.command.CommandThrottle;
 import net.coreprotect.config.ConfigHandler;
 
 public final class LookupThrottle {
@@ -9,17 +10,8 @@ public final class LookupThrottle {
     }
 
     public static Claim acquire(String name, long cooldownMillis) {
-        synchronized (ConfigHandler.lookupThrottle) {
-            long now = System.currentTimeMillis();
-            Object[] state = ConfigHandler.lookupThrottle.get(name);
-            if (state != null && ((boolean) state[0] || now - (long) state[1] < cooldownMillis)) {
-                return null;
-            }
-
-            Object[] active = new Object[] { true, now };
-            ConfigHandler.lookupThrottle.put(name, active);
-            return new Claim(name, active);
-        }
+        CommandThrottle.Claim claim = CommandThrottle.tryAcquire(name, cooldownMillis);
+        return claim == null ? null : new Claim(name, claim);
     }
 
     public static void publish(String name, Runnable update) {
@@ -33,15 +25,15 @@ public final class LookupThrottle {
 
     public static final class Claim implements AutoCloseable {
         private final String name;
-        private final Object[] entry;
+        private final CommandThrottle.Claim delegate;
 
-        private Claim(String name, Object[] entry) {
+        private Claim(String name, CommandThrottle.Claim delegate) {
             this.name = name;
-            this.entry = entry;
+            this.delegate = delegate;
         }
 
         public boolean isCurrent() {
-            return ConfigHandler.lookupThrottle.get(name) == entry;
+            return delegate.isCurrent();
         }
 
         public void runLookup(Runnable action) {
@@ -60,11 +52,7 @@ public final class LookupThrottle {
 
         @Override
         public void close() {
-            synchronized (ConfigHandler.lookupThrottle) {
-                if (isCurrent()) {
-                    ConfigHandler.lookupThrottle.put(name, new Object[] { false, System.currentTimeMillis() });
-                }
-            }
+            delegate.close();
         }
     }
 }

@@ -164,12 +164,17 @@ public final class CommandArguments {
                 }
                 continuation = KeyContinuation.NONE;
             }
-            else if (continuation == KeyContinuation.SINGLE) {
-                if (!startsWithKey(normalized, VALUE_KEYS)) {
-                    continuation = KeyContinuation.NONE;
+            else if (continuation == KeyContinuation.SINGLE_RADIUS) {
+                continuation = KeyContinuation.NONE;
+                if (!startsWithKey(normalized, VALUE_KEYS) && (normalized.indexOf(':') < 0 || normalized.startsWith("#"))) {
                     continue;
                 }
+            }
+            else if (continuation == KeyContinuation.SINGLE) {
                 continuation = KeyContinuation.NONE;
+                if (!startsWithKey(normalized, VALUE_KEYS) && normalized.indexOf(':') < 0) {
+                    continue;
+                }
             }
 
             if (normalized.indexOf(':') < 0) {
@@ -197,7 +202,9 @@ public final class CommandArguments {
             matchedPrefix = findMatchingPrefix(normalized, SINGLE_KEYS);
             if (matchedPrefix != null) {
                 if (normalized.length() == matchedPrefix.length()) {
-                    continuation = KeyContinuation.SINGLE;
+                    continuation = (matchedPrefix.equals("r:") || matchedPrefix.equals("radius:"))
+                            ? KeyContinuation.SINGLE_RADIUS
+                            : KeyContinuation.SINGLE;
                 }
                 continue;
             }
@@ -238,7 +245,8 @@ public final class CommandArguments {
         NONE,
         LIST,
         USER,
-        SINGLE
+        SINGLE,
+        SINGLE_RADIUS
     }
 
     static String normalize(String raw) {

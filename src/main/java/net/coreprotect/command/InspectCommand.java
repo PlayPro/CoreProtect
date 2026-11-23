@@ -49,9 +49,10 @@ public class InspectCommand {
         }
 
         int commandValue = -1;
-        String invalidParameter = args != null && args.length > 2 ? args[2] : null;
+        String invalidParameter = args != null && args.length > 2 ? (args[2] == null ? "" : args[2]) : null;
         if (args != null && args.length == 2) {
-            switch (args[1].toLowerCase(Locale.ROOT)) {
+            String rawArg = args[1] == null ? "" : args[1];
+            switch (rawArg.toLowerCase(Locale.ROOT)) {
                 case "on":
                 case "enable":
                 case "true":
@@ -67,7 +68,7 @@ public class InspectCommand {
                 case "toggle":
                     break;
                 default:
-                    invalidParameter = args[1];
+                    invalidParameter = rawArg;
             }
         }
         if (invalidParameter != null) {

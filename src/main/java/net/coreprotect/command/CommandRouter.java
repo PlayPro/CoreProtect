@@ -40,7 +40,7 @@ public final class CommandRouter {
         router.register(new SimpleSubcommand("purge", Collections.emptySet(), "coreprotect.purge",
                 (sender, command, label, fullArgs) -> PurgeCommand.runCommand(sender, label, sender.hasPermission("coreprotect.purge"), fullArgs)));
         router.register(new SimpleSubcommand("inspect", Set.of("i", "inspector"), "coreprotect.inspect",
-                (sender, command, label, fullArgs) -> InspectCommand.runCommand(sender, sender.hasPermission("coreprotect.inspect"), fullArgs)));
+                (sender, command, label, fullArgs) -> InspectCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.inspect"), fullArgs)));
         router.register(new SimpleSubcommand("lookup", Set.of("l"), "coreprotect.lookup",
                 (sender, command, label, fullArgs) -> LookupCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.lookup"), fullArgs)));
         router.register(new PageSubcommand());

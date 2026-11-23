@@ -94,6 +94,10 @@ public class TabHandler implements TabCompleter {
         else if (args.length == 3 && argument0.equals("purge") && sender.hasPermission("coreprotect.purge")) {
             return handlePurgeThirdArgCompletions(args[1], args[2]);
         }
+        else if (args.length == 4 && argument0.equals("purge") && sender.hasPermission("coreprotect.purge")
+                && isBarePurgePrefix(args[1]) && isCompletedSpacedPurgeValue(args[1], args[2])) {
+            return handlePurgeThirdArgCompletions(args[1], args[3]);
+        }
         else if (hasLookupCommand(argument0, sender) && (!argument0.equals("l") && !argument0.equals("lookup") || !paramState.hasPage)) {
             return handleGenericLookupCompletions(argument0, currentArg, paramState);
         }
@@ -116,6 +120,9 @@ public class TabHandler implements TabCompleter {
     private boolean hasLookupPermission(String baseCommand, CommandSender sender) {
         if (baseCommand.equals("near")) {
             return sender.hasPermission("coreprotect.lookup.near");
+        }
+        if (baseCommand.equals("purge")) {
+            return false;
         }
         return sender.hasPermission("coreprotect.lookup") || sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore");
     }
@@ -432,18 +439,46 @@ public class TabHandler implements TabCompleter {
     }
 
     private List<String> handlePurgeThirdArgCompletions(String arg1, String arg2) {
-        String argument1 = arg1.toLowerCase(Locale.ROOT);
+        String argument1 = ParserUtils.normalize(arg1);
         String argument2 = arg2.toLowerCase(Locale.ROOT);
 
-        if (argument1.startsWith("t:")) {
+        if (argument1.startsWith("t:") || argument1.startsWith("time:")) {
             List<String> completions = new ArrayList<>(Arrays.asList("r:", "i:", "e:", "a:kill"));
             return StringUtil.copyPartialMatches(argument2, completions, new ArrayList<>(completions.size()));
         }
-        else if (argument1.startsWith("r:") || argument1.startsWith("i:") || argument1.startsWith("e:") || argument1.startsWith("a:")) {
+        else if (argument1.startsWith("r:") || argument1.startsWith("radius:")
+                || argument1.startsWith("a:") || argument1.startsWith("action:")
+                || MaterialParser.stripIncludePrefix(argument1) != null
+                || MaterialParser.stripExcludePrefix(argument1) != null) {
             List<String> completions = new ArrayList<>(Arrays.asList("t:"));
             return StringUtil.copyPartialMatches(argument2, completions, new ArrayList<>(completions.size()));
         }
         return Arrays.asList("");
+    }
+
+    private static boolean isBarePurgePrefix(String arg) {
+        String normalized = ParserUtils.normalize(arg);
+        return normalized.equals("t:") || normalized.equals("time:")
+                || normalized.equals("r:") || normalized.equals("radius:")
+                || normalized.equals("a:") || normalized.equals("action:")
+                || "".equals(MaterialParser.stripIncludePrefix(normalized))
+                || "".equals(MaterialParser.stripExcludePrefix(normalized));
+    }
+
+    private static boolean isCompletedSpacedPurgeValue(String prefix, String value) {
+        String normalizedPrefix = ParserUtils.normalize(prefix);
+        String normalizedValue = ParserUtils.normalize(value);
+        if (normalizedValue.isEmpty() || normalizedValue.endsWith(",") || CommandArguments.isLookupTerminator(normalizedValue)) {
+            return false;
+        }
+        if (normalizedValue.indexOf(':') < 0) {
+            return true;
+        }
+        if (normalizedPrefix.equals("r:") || normalizedPrefix.equals("radius:")) {
+            return normalizedValue.startsWith("#");
+        }
+        return MaterialParser.stripIncludePrefix(normalizedPrefix) != null
+                || MaterialParser.stripExcludePrefix(normalizedPrefix) != null;
     }
 
     private List<String> handleGenericLookupCompletions(String cmd, String currentArg, ParamState paramState) {

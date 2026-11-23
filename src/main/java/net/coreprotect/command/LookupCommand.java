@@ -73,11 +73,11 @@ public class LookupCommand {
 
     public static void runCommand(CommandSender player, Command command, String label, boolean permission, String[] args) {
         String safeLabel = resolveLabel(label, command);
-        int resultc = args.length;
-        if (resultc == 0) {
+        if (args == null || args.length == 0) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " l <params>"));
             return;
         }
+        int resultc = args.length;
         if (handlePagination(player, command, safeLabel, permission, args)) {
             return;
         }
@@ -409,9 +409,10 @@ public class LookupCommand {
     private static boolean handlePagination(CommandSender player, Command command, String label, boolean permission, String[] args) {
         List<String> subArgs = args.length > 1 ? Arrays.asList(args).subList(1, args.length) : Collections.emptyList();
         PageRequest page = PageRequest.fromArgs(subArgs);
-        String argument = args.length > 1 ? args[1].trim() : "";
+        String commandKey = args[0] == null ? "" : args[0];
+        String argument = args.length > 1 && args[1] != null ? args[1].trim() : "";
         boolean explicitPage = argument.regionMatches(true, 0, PAGE_PREFIX, 0, PAGE_PREFIX.length());
-        if (!args[0].equalsIgnoreCase("page") && !args[0].equalsIgnoreCase("pg") && !explicitPage && !page.pageOnly
+        if (!commandKey.equalsIgnoreCase("page") && !commandKey.equalsIgnoreCase("pg") && !explicitPage && !page.pageOnly
                 && (args.length != 2 || !looksLikePage(argument))) {
             return false;
         }

@@ -73,17 +73,33 @@ public class MaterialParser {
     public static List<Object> parseRestricted(CommandSender player, String[] inputArguments, List<Integer> argAction) {
         List<Object> restricted = new ArrayList<>();
         int next = 0;
+        String pendingPrefix = null;
 
         for (int index = 1; index < inputArguments.length; index++) {
             String argument = ParserUtils.normalize(inputArguments[index]);
 
             if (ParserUtils.equalsAny(argument, INCLUDE_PREFIXES)) {
+                if (pendingPrefix != null) {
+                    rejectTarget(player, pendingPrefix);
+                    return null;
+                }
+                pendingPrefix = argument;
                 next = 4;
                 continue;
             }
 
             String stripped = stripIncludePrefix(argument);
+            boolean startsParameter = argument.indexOf(':') >= 0 && MessageFilterParser.isLookupTerminator(argument);
+            if (pendingPrefix != null && startsParameter) {
+                rejectTarget(player, pendingPrefix);
+                return null;
+            }
+            if (stripped == null && next == 4 && startsParameter) {
+                next = 0;
+                continue;
+            }
             if (next == 4 || stripped != null) {
+                pendingPrefix = null;
                 String spec = (stripped != null) ? stripped : argument;
                 if (spec.contains(",")) {
                     for (String part : spec.split(",")) {
@@ -104,6 +120,10 @@ public class MaterialParser {
             else {
                 next = 0;
             }
+        }
+        if (pendingPrefix != null) {
+            rejectTarget(player, pendingPrefix);
+            return null;
         }
         return restricted;
     }

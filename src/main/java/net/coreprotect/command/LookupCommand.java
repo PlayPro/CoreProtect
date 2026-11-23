@@ -1,5 +1,7 @@
 package net.coreprotect.command;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -35,6 +37,7 @@ import net.coreprotect.model.action.EntityActionFilter;
 import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.model.lookup.LookupOutputMode;
 import net.coreprotect.model.lookup.LookupSession;
+import net.coreprotect.model.lookup.PageRequest;
 import net.coreprotect.model.lookup.StandardLookupRequest;
 import net.coreprotect.model.lookup.LookupRollbackState;
 import net.coreprotect.services.CoreProtectRuntime;
@@ -56,13 +59,26 @@ public class LookupCommand {
             LookupActions.USERNAME, "coreprotect.lookup.username",
             LookupActions.SIGN, "coreprotect.lookup.sign");
 
+    protected static void runPage(CommandSender player, Command command, String label, boolean permission, String[] subArgs) {
+        String[] safeSubArgs = subArgs == null ? new String[0] : subArgs;
+        String[] fullArgs = new String[safeSubArgs.length + 1];
+        fullArgs[0] = "page";
+        System.arraycopy(safeSubArgs, 0, fullArgs, 1, safeSubArgs.length);
+        runCommand(player, command, label, permission, fullArgs);
+    }
+
     public static void runCommand(CommandSender player, Command command, boolean permission, String[] args) {
+        runCommand(player, command, resolveLabel(null, command), permission, args);
+    }
+
+    public static void runCommand(CommandSender player, Command command, String label, boolean permission, String[] args) {
+        String safeLabel = resolveLabel(label, command);
         int resultc = args.length;
         if (resultc == 0) {
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/co l <params>"));
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " l <params>"));
             return;
         }
-        if (handlePagination(player, command, permission, args)) {
+        if (handlePagination(player, command, safeLabel, permission, args)) {
             return;
         }
         MessageFilterParser.ParseResult messageFilterResult = CommandParser.parseMessageFilters(args);
@@ -145,7 +161,7 @@ public class LookupCommand {
             return;
         }
         if (resultc < 2) {
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/co l <params>"));
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " l <params>"));
             return;
         }
         if (argAction.contains(-1)) {
@@ -275,7 +291,7 @@ public class LookupCommand {
             }
 
             if (rollbackusers.size() == 1 && rollbackusers.contains("#global") && argAction.contains(LookupActions.USERNAME)) {
-                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/co l a:username u:<user>"));
+                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " l a:username u:<user>"));
                 return;
             }
 
@@ -335,7 +351,7 @@ public class LookupCommand {
                 return;
             }
             else {
-                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/co l <params>"));
+                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " l <params>"));
             }
         }
     }
@@ -390,10 +406,13 @@ public class LookupCommand {
         Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
     }
 
-    private static boolean handlePagination(CommandSender player, Command command, boolean permission, String[] args) {
+    private static boolean handlePagination(CommandSender player, Command command, String label, boolean permission, String[] args) {
+        List<String> subArgs = args.length > 1 ? Arrays.asList(args).subList(1, args.length) : Collections.emptyList();
+        PageRequest page = PageRequest.fromArgs(subArgs);
         String argument = args.length > 1 ? args[1].trim() : "";
         boolean explicitPage = argument.regionMatches(true, 0, PAGE_PREFIX, 0, PAGE_PREFIX.length());
-        if (!args[0].equalsIgnoreCase("page") && !explicitPage && (args.length != 2 || !looksLikePage(argument))) {
+        if (!args[0].equalsIgnoreCase("page") && !args[0].equalsIgnoreCase("pg") && !explicitPage && !page.pageOnly
+                && (args.length != 2 || !looksLikePage(argument))) {
             return false;
         }
 
@@ -401,17 +420,19 @@ public class LookupCommand {
             Chat.sendMessage(player, new ChatMessage(Phrase.build(Phrase.NO_PERMISSION)).build());
             return true;
         }
-        PageSelection page = args.length == 2 ? parsePageSelection(explicitPage ? argument.substring(PAGE_PREFIX.length()) : argument) : null;
-        if (page == null) {
-            sendPageUsage(player);
+        if (!page.pageOnly) {
+            sendPageUsage(player, label);
         }
         else if (checkMaintenance(player) && checkLookupThrottle(player)) {
-            resumeLookup(player, command, page);
+            resumeLookup(player, command, label, page);
         }
         return true;
     }
 
     private static boolean looksLikePage(String argument) {
+        if (argument.isEmpty()) {
+            return true;
+        }
         int separator = argument.indexOf(':');
         if (separator >= 0 && Character.isDigit(argument.charAt(0))) {
             return true;
@@ -426,7 +447,7 @@ public class LookupCommand {
         return true;
     }
 
-    private static void resumeLookup(CommandSender player, Command command, PageSelection page) {
+    private static void resumeLookup(CommandSender player, Command command, String label, PageRequest page) {
         String name = player.getName();
         Integer type = ConfigHandler.lookupType.get(name);
         if (type == null) {
@@ -442,15 +463,16 @@ public class LookupCommand {
                 sendNoPermission(player);
                 return;
             }
+            int targetPage = page.page > 0 ? page.page : Math.max(1, session.request.page);
             int rows = pageRows(player, page, session.request.pageSize);
             if (rows == 0) {
                 return;
             }
-            if ((long) page.page * rows > Integer.MAX_VALUE) {
-                sendPageUsage(player);
+            if ((long) targetPage * rows > Integer.MAX_VALUE) {
+                sendPageUsage(player, label);
                 return;
             }
-            startStandardLookup(player, command, session.request.forPage(page.page, rows), session);
+            startStandardLookup(player, command, session.request.forPage(targetPage, rows), session);
         }
         else if (type == 9) {
             resumeEntityInteractionLookup(player, command, page, name);
@@ -463,7 +485,7 @@ public class LookupCommand {
         }
     }
 
-    private static void resumeEntityInteractionLookup(CommandSender player, Command command, PageSelection page, String name) {
+    private static void resumeEntityInteractionLookup(CommandSender player, Command command, PageRequest page, String name) {
         Integer entity = ConfigHandler.lookupEntityInteraction.get(name);
         if (entity == null) {
             sendNoSavedLookup(player);
@@ -487,6 +509,8 @@ public class LookupCommand {
         if (rows <= 0) {
             return;
         }
+        int savedPage = ConfigHandler.lookupPage.getOrDefault(name, 1);
+        int targetPage = page.page > 0 ? page.page : Math.max(1, savedPage);
 
         LookupWorker lookup;
         synchronized (ConfigHandler.lookupThrottle) {
@@ -494,7 +518,7 @@ public class LookupCommand {
                     || !Objects.equals(history, ConfigHandler.lookupCommand.get(name))) {
                 return;
             }
-            lookup = new EntityInteractionLookupThread(player, command, page.page, rows);
+            lookup = new EntityInteractionLookupThread(player, command, targetPage, rows);
             if (data != null && data.length == 6 && "9".equals(data[4])) {
                 data[5] = Integer.toString(rows);
                 ConfigHandler.lookupCommand.put(name, String.join(".", data));
@@ -552,7 +576,7 @@ public class LookupCommand {
         return Config.lookupRows(Config.getConfig(worldName));
     }
 
-    private static void resumeBlockLookup(CommandSender player, Command command, PageSelection page, int type, String name) {
+    private static void resumeBlockLookup(CommandSender player, Command command, PageRequest page, int type, String name) {
         String history = ConfigHandler.lookupCommand.get(name);
         if (history == null) {
             sendNoSavedLookup(player);
@@ -578,6 +602,8 @@ public class LookupCommand {
             if (rows == 0) {
                 return;
             }
+            int savedPage = ConfigHandler.lookupPage.getOrDefault(name, 1);
+            int targetPage = page.page > 0 ? page.page : Math.max(1, savedPage);
 
             World world = Bukkit.getServer().getWorld(worldName);
             if (world == null) {
@@ -588,13 +614,13 @@ public class LookupCommand {
             Supplier<LookupWorker> worker;
             if (type == 1) {
                 Location location = containerHistoryLocation(world, x, y, z, data);
-                worker = () -> new ChestTransactionLookupThread(player, command, location, page.page, rows);
+                worker = () -> new ChestTransactionLookupThread(player, command, location, targetPage, rows);
             }
             else {
                 Integer entitySpawnRowId = type == 2 && data.length > 6 ? Integer.valueOf(data[6]) : null;
                 Block block = world.getBlockAt(x, y, z);
                 BlockState blockState = block.getState();
-                worker = () -> new BlockLookupThread(player, command, block, blockState, page.page, rows, type, entitySpawnRowId);
+                worker = () -> new BlockLookupThread(player, command, block, blockState, targetPage, rows, type, entitySpawnRowId);
             }
 
             LookupWorker lookup;
@@ -636,8 +662,18 @@ public class LookupCommand {
         return true;
     }
 
-    private static void sendPageUsage(CommandSender player) {
-        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, Color.WHITE, "/co page <page>"));
+    private static void sendPageUsage(CommandSender player, String label) {
+        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, Color.WHITE, "/" + label + " page <page>"));
+    }
+
+    private static String resolveLabel(String label, Command command) {
+        if (label != null && !label.trim().isEmpty()) {
+            return label.trim();
+        }
+        if (command != null && command.getName() != null && !command.getName().trim().isEmpty()) {
+            return command.getName().trim();
+        }
+        return "co";
     }
 
     private static void sendNoSavedLookup(CommandSender player) {
@@ -714,13 +750,6 @@ public class LookupCommand {
         return true;
     }
 
-    private static PageSelection parsePageSelection(String input) {
-        int separator = input.indexOf(':');
-        int page = parsePositiveInt(separator < 0 ? input : input.substring(0, separator));
-        int rows = separator < 0 ? 0 : parsePositiveInt(input.substring(separator + 1));
-        return page == 0 || (separator >= 0 && rows == 0) ? null : new PageSelection(page, rows);
-    }
-
     static int parsePositiveInt(String input) {
         if (!isAsciiDigits(input)) {
             return 0;
@@ -737,22 +766,12 @@ public class LookupCommand {
         return Math.min(rows, player instanceof ConsoleCommandSender ? 1000 : 100);
     }
 
-    private static int pageRows(CommandSender player, PageSelection page, int defaultRows) {
+    private static int pageRows(CommandSender player, PageRequest page, int defaultRows) {
         int rows = limitRows(player, page.rows > 0 ? page.rows : defaultRows);
         if (rows <= 0) {
             sendNoSavedLookup(player);
             return 0;
         }
         return rows;
-    }
-
-    private static final class PageSelection {
-        private final int page;
-        private final int rows;
-
-        private PageSelection(int page, int rows) {
-            this.page = page;
-            this.rows = rows;
-        }
     }
 }

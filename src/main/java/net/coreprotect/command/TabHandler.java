@@ -57,24 +57,26 @@ public class TabHandler implements TabCompleter {
         }
 
         ParamState paramState = getParamState(sender, args);
+        boolean fixedNear = argument0.equals("near") && !sender.hasPermission("coreprotect.lookup");
+        paramState.hasRadius |= fixedNear;
 
         // Handle param-specific completions
-        if (isActionParam(lastArg, currentArg) && hasLookupPermission(sender)) {
-            return handleActionParamCompletions(currentArg, lastArg);
+        if (isActionParam(lastArg, currentArg) && hasActionOrMaterialPermission(argument0, sender)) {
+            return handleActionParamCompletions(currentArg, lastArg, argument0);
         }
-        else if (isUserParam(lastArg, currentArg) && hasLookupPermission(sender)) {
+        else if (isUserParam(lastArg, currentArg) && hasLookupPermission(argument0, sender)) {
             return handleUserParamCompletions(currentArg);
         }
-        else if (isTimeParam(lastArg, currentArg) && hasTimePermission(sender)) {
+        else if (isTimeParam(lastArg, currentArg) && hasTimePermission(argument0, sender)) {
             return handleTimeParamCompletions(currentArg, lastArg);
         }
-        else if (isPageParam(currentArg) && hasPagePermission(sender)) {
+        else if (isPageParam(lastArg, currentArg) && hasPagePermission(sender)) {
             return handlePageParamCompletions(currentArg);
         }
-        else if (isRadiusParam(lastArg, currentArg) && hasRadiusPermission(sender)) {
+        else if (!fixedNear && isRadiusParam(lastArg, currentArg) && hasRadiusPermission(argument0, sender)) {
             return handleRadiusParamCompletions(currentArg, lastArg, argument0);
         }
-        else if (isMaterialParam(lastArg, currentArg) && hasLookupPermission(sender)) {
+        else if (isMaterialParam(lastArg, currentArg) && hasActionOrMaterialPermission(argument0, sender)) {
             return handleMaterialParamCompletions(currentArg, lastArg);
         }
         else if (args.length == 2) {
@@ -116,16 +118,23 @@ public class TabHandler implements TabCompleter {
         }
     }
 
-    private boolean hasLookupPermission(CommandSender sender) {
+    private boolean hasLookupPermission(String baseCommand, CommandSender sender) {
+        if (baseCommand.equals("near")) {
+            return sender.hasPermission("coreprotect.lookup.near");
+        }
         return sender.hasPermission("coreprotect.lookup") || sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore");
     }
 
-    private boolean hasTimePermission(CommandSender sender) {
-        return hasLookupPermission(sender) || sender.hasPermission("coreprotect.purge");
+    private boolean hasActionOrMaterialPermission(String baseCommand, CommandSender sender) {
+        return hasLookupPermission(baseCommand, sender) || (baseCommand.equals("purge") && sender.hasPermission("coreprotect.purge"));
     }
 
-    private boolean hasRadiusPermission(CommandSender sender) {
-        return hasTimePermission(sender);
+    private boolean hasTimePermission(String baseCommand, CommandSender sender) {
+        return hasLookupPermission(baseCommand, sender) || (baseCommand.equals("purge") && sender.hasPermission("coreprotect.purge"));
+    }
+
+    private boolean hasRadiusPermission(String baseCommand, CommandSender sender) {
+        return hasTimePermission(baseCommand, sender);
     }
 
     private boolean hasPagePermission(CommandSender sender) {
@@ -133,7 +142,12 @@ public class TabHandler implements TabCompleter {
     }
 
     private boolean hasLookupCommand(String cmd, CommandSender sender) {
-        return (sender.hasPermission("coreprotect.lookup") && (cmd.equals("l") || cmd.equals("lookup"))) || (sender.hasPermission("coreprotect.rollback") && (cmd.equals("rollback") || cmd.equals("rb") || cmd.equals("ro"))) || (sender.hasPermission("coreprotect.restore") && (cmd.equals("restore") || cmd.equals("rs") || cmd.equals("re")));
+        return (sender.hasPermission("coreprotect.lookup") && (cmd.equals("l") || cmd.equals("lookup"))) || (sender.hasPermission("coreprotect.lookup.near") && cmd.equals("near")) || (sender.hasPermission("coreprotect.rollback") && (cmd.equals("rollback") || cmd.equals("rb") || cmd.equals("ro"))) || (sender.hasPermission("coreprotect.restore") && (cmd.equals("restore") || cmd.equals("rs") || cmd.equals("re")));
+    }
+
+    private static boolean isRollbackOrRestoreCommand(String cmd) {
+        return cmd.equals("rollback") || cmd.equals("rb") || cmd.equals("ro")
+                || cmd.equals("restore") || cmd.equals("rs") || cmd.equals("re");
     }
 
     private boolean isActionParam(String lastArg, String currentArg) {
@@ -150,8 +164,8 @@ public class TabHandler implements TabCompleter {
         return lastArg.equals("t:") || lastArg.equals("time:") || currentArg.startsWith("t:") || currentArg.startsWith("time:");
     }
 
-    private boolean isPageParam(String currentArg) {
-        return currentArg.startsWith("page:");
+    private boolean isPageParam(String lastArg, String currentArg) {
+        return currentArg.startsWith("page:") || (lastArg.equals("page:") && currentArg.indexOf(':') < 0);
     }
 
     private boolean isRadiusParam(String lastArg, String currentArg) {
@@ -245,7 +259,7 @@ public class TabHandler implements TabCompleter {
         return state;
     }
 
-    private List<String> handleActionParamCompletions(String currentArg, String lastArg) {
+    private List<String> handleActionParamCompletions(String currentArg, String lastArg, String baseCommand) {
         String arg = "";
         String filter = lastArg;
 
@@ -256,8 +270,12 @@ public class TabHandler implements TabCompleter {
                 arg = split[1];
             }
         }
+        else {
+            filter = "";
+            arg = currentArg;
+        }
 
-        List<String> completions = new ArrayList<>(Arrays.asList(ACTIONS));
+        List<String> completions = baseCommand.equals("purge") ? new ArrayList<>(List.of("kill")) : new ArrayList<>(Arrays.asList(ACTIONS));
         for (int index = 0; index < completions.size(); index++) {
             completions.set(index, filter + completions.get(index));
         }
@@ -479,7 +497,7 @@ public class TabHandler implements TabCompleter {
                 params.add("#rolledback");
                 params.add("#restored");
             }
-            if (!state.hasPreview) {
+            if (!state.hasPreview && isRollbackOrRestoreCommand(lastArgument)) {
                 params.add("#preview");
             }
         }

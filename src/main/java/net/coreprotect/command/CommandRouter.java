@@ -35,8 +35,8 @@ public final class CommandRouter {
                 (sender, command, label, fullArgs) -> ApplyCommand.runCommand(sender, command, sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore"), fullArgs)));
         router.register(new RollbackOrRestoreSubcommand("cancel",
                 (sender, command, label, fullArgs) -> CancelCommand.runCommand(sender, command, sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore"), fullArgs)));
-        router.register(new SimpleSubcommand("undo", Collections.emptySet(), "coreprotect.restore",
-                (sender, command, label, fullArgs) -> UndoCommand.runCommand(sender, command, sender.hasPermission("coreprotect.restore"), fullArgs)));
+        router.register(new RollbackOrRestoreSubcommand("undo",
+                (sender, command, label, fullArgs) -> UndoCommand.runCommand(sender, command, sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore"), fullArgs)));
         router.register(new SimpleSubcommand("purge", Collections.emptySet(), "coreprotect.purge",
                 (sender, command, label, fullArgs) -> PurgeCommand.runCommand(sender, label, sender.hasPermission("coreprotect.purge"), fullArgs)));
         router.register(new SimpleSubcommand("inspect", Set.of("i", "inspector"), "coreprotect.inspect",

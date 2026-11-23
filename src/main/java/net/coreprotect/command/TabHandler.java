@@ -100,7 +100,9 @@ public class TabHandler implements TabCompleter {
         addCompletionIfPermitted(sender, "coreprotect.reload", "reload", completions);
         addCompletionIfPermitted(sender, "coreprotect.status", "status", completions);
         addCompletionIfPermitted(sender, "coreprotect.lookup.near", "near", completions);
-        addCompletionIfPermitted(sender, "coreprotect.restore", "undo", completions);
+        if (sender.hasPermission("coreprotect.rollback") || sender.hasPermission("coreprotect.restore")) {
+            completions.add("undo");
+        }
 
         return StringUtil.copyPartialMatches(arg, completions, new ArrayList<>(completions.size()));
     }

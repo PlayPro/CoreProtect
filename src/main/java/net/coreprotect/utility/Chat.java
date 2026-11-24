@@ -237,13 +237,18 @@ public final class Chat {
     }
 
     public static void sendLink(CommandSender sender, String label, String display, String url) {
+        sendLink(sender, label, display, null, url);
+    }
+
+    private static void sendLink(CommandSender sender, String label, String display, String suffix, String url) {
         if (sender == null) {
             return;
         }
         String safeLabel = label == null ? "" : label;
         String safeDisplay = display == null ? "" : display;
+        String safeSuffix = suffix == null ? "" : suffix;
         if (sender instanceof ConsoleCommandSender || !(sender instanceof Player) || SpigotAdapter.ADAPTER == null || !isValidHttpUrl(url)) {
-            String plain = safeLabel + safeDisplay;
+            String plain = safeLabel + safeDisplay + safeSuffix;
             if (sender instanceof ConsoleCommandSender) {
                 plain = plain.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
             }
@@ -251,34 +256,51 @@ public final class Chat {
             return;
         }
 
-        SpigotAdapter.ADAPTER.sendLink(sender, safeLabel, safeDisplay, url);
+        if (safeSuffix.isEmpty()) {
+            SpigotAdapter.ADAPTER.sendLink(sender, safeLabel, safeDisplay, url);
+        }
+        else {
+            SpigotAdapter.ADAPTER.sendLink(sender, safeLabel, safeDisplay, safeSuffix, url);
+        }
     }
 
     public static void sendLink(CommandSender sender, String prefix, Phrase phrase, String valueColor, String display, String url) {
         String safePrefix = prefix == null ? "" : prefix;
         String safeDisplay = display == null ? "" : display;
         String safeValueColor = valueColor == null ? "" : valueColor;
+        String token = selectLinkTargetToken(phrase);
         boolean phraseColor = Color.WHITE.equals(safeValueColor) || Color.DARK_AQUA.equals(safeValueColor);
         String built = phraseColor
-                ? Phrase.build(phrase, safeValueColor, LINK_TARGET_TOKEN)
-                : Phrase.build(phrase, LINK_TARGET_TOKEN);
-        int tokenIndex = built.indexOf(LINK_TARGET_TOKEN);
+                ? Phrase.build(phrase, safeValueColor, token)
+                : Phrase.build(phrase, token);
+        int tokenIndex = built.indexOf(token);
         if (tokenIndex >= 0 && !safeDisplay.isEmpty()) {
             String before = built.substring(0, tokenIndex);
-            String after = built.substring(tokenIndex + LINK_TARGET_TOKEN.length());
+            String after = built.substring(tokenIndex + token.length());
             String label = safePrefix + before;
             String styledDisplay = (!safeValueColor.isEmpty() && !before.endsWith(safeValueColor))
                     ? safeValueColor + safeDisplay
                     : safeDisplay;
-            if (after.isEmpty()) {
-                sendLink(sender, label, styledDisplay, url);
-                return;
-            }
-            sendMessage(sender, label + styledDisplay + after);
+            String cleanAfter = after.indexOf(token) >= 0 ? after.replace(token, styledDisplay) : after;
+            sendLink(sender, label, styledDisplay, cleanAfter, url);
             return;
         }
-        String fallback = tokenIndex >= 0 ? built.replace(LINK_TARGET_TOKEN, safeDisplay) : built;
+        String fallback = tokenIndex >= 0 ? built.replace(token, safeDisplay) : built;
         sendMessage(sender, safePrefix + fallback);
+    }
+
+    private static String selectLinkTargetToken(Phrase phrase) {
+        String translated = phrase == null ? null : phrase.getTranslatedPhrase();
+        String user = phrase == null ? null : phrase.getUserPhrase();
+        String base = phrase == null ? null : phrase.getPhrase();
+        String token = LINK_TARGET_TOKEN;
+        int suffix = 0;
+        while ((translated != null && translated.contains(token))
+                || (user != null && user.contains(token))
+                || (base != null && base.contains(token))) {
+            token = "\u0007__CP_LINK_TARGET_" + suffix++ + "__\u0007";
+        }
+        return token;
     }
 
     public static void sendConsoleMessage(String string) {

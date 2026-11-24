@@ -6,6 +6,7 @@ import java.util.regex.Matcher;
 import org.bukkit.ChatColor;
 import org.bukkit.DyeColor;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Villager;
 
@@ -111,9 +112,22 @@ public class SpigotAdapter implements SpigotInterface {
 
     @Override
     public void sendLink(CommandSender sender, String label, String display, String url) {
+        sendLink(sender, label, display, null, url);
+    }
+
+    @Override
+    public void sendLink(CommandSender sender, String label, String display, String suffix, String url) {
+        if (sender == null) {
+            return;
+        }
         String safeLabel = label == null ? "" : label;
         String safeDisplay = display == null ? "" : display;
-        Chat.sendMessage(sender, safeLabel + safeDisplay);
+        String safeSuffix = suffix == null ? "" : suffix;
+        String plain = safeLabel + safeDisplay + safeSuffix;
+        if (sender instanceof ConsoleCommandSender) {
+            plain = plain.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
+        }
+        sender.sendMessage(plain);
     }
 
     @Override

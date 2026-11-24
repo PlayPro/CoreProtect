@@ -193,26 +193,32 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
 
     @Override
     public void sendLink(CommandSender sender, String label, String display, String url) {
+        sendLink(sender, label, display, null, url);
+    }
+
+    @Override
+    public void sendLink(CommandSender sender, String label, String display, String suffix, String url) {
         if (sender == null) {
             return;
         }
         String safeLabel = label == null ? "" : label;
         String safeDisplay = display == null ? "" : display;
+        String safeSuffix = suffix == null ? "" : suffix;
         URI uri = parseHttpUri(url);
         if (sender instanceof ConsoleCommandSender || !(sender instanceof Player) || uri == null) {
-            sendPlainFallback(sender, safeLabel + safeDisplay);
+            sendPlainFallback(sender, safeLabel + safeDisplay + safeSuffix);
             return;
         }
         Player.Spigot spigot = ((Player) sender).spigot();
         if (spigot == null) {
-            sendPlainFallback(sender, safeLabel + safeDisplay);
+            sendPlainFallback(sender, safeLabel + safeDisplay + safeSuffix);
             return;
         }
         TextComponent root = new TextComponent();
-        LegacyStyle trailingStyle = appendLegacyText(root, safeLabel, false, null, true);
+        LegacyStyle style = appendLegacyText(root, safeLabel, false, null, true);
         if (!safeDisplay.isEmpty()) {
             TextComponent displayContainer = new TextComponent();
-            appendLegacyText(displayContainer, safeDisplay, false, trailingStyle, true);
+            style = appendLegacyText(displayContainer, safeDisplay, false, style, true);
             ClickEvent clickEvent = new ClickEvent(ClickEvent.Action.OPEN_URL, uri.toString());
             if (displayContainer.getExtra() != null) {
                 for (BaseComponent part : displayContainer.getExtra()) {
@@ -220,6 +226,9 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
                     root.addExtra(part);
                 }
             }
+        }
+        if (!safeSuffix.isEmpty()) {
+            appendLegacyText(root, safeSuffix, false, style, true);
         }
         spigot.sendMessage(root);
     }

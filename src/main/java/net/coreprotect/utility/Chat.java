@@ -22,6 +22,7 @@ public final class Chat {
     public static final String COMPONENT_COMMAND = "COMMAND";
     public static final String COMPONENT_POPUP = "POPUP";
     public static final String COMPONENT_PIPE = "<PIPE/>";
+    public static final String COMPONENT_NEWLINE = "<NEWLINE/>";
     public static final String COMPONENT_TAG_OPEN_ESCAPED = "<COMPONENT_OPEN/>";
     public static final String COMPONENT_TAG_CLOSE_ESCAPED = "<COMPONENT_CLOSE/>";
 
@@ -46,14 +47,14 @@ public final class Chat {
     }
 
     public static String escapeComponent(String text) {
-        return escapeComponentTags(text).replace("|", COMPONENT_PIPE);
+        return escapeComponentTags(text).replace("|", COMPONENT_PIPE).replace("\n", COMPONENT_NEWLINE);
     }
 
     public static String unescapeComponent(String text) {
         if (text == null || text.isEmpty()) {
             return text == null ? "" : text;
         }
-        return unescapeComponentTags(text.replace(COMPONENT_PIPE, "|"));
+        return unescapeComponentTags(text.replace(COMPONENT_PIPE, "|").replace(COMPONENT_NEWLINE, "\n"));
     }
 
     public static String translateColorCodes(String text) {

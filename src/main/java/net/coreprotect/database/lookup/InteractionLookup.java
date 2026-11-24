@@ -26,8 +26,11 @@ import net.coreprotect.utility.WorldUtils;
 public class InteractionLookup {
 
     public static String performLookup(String command, Statement statement, Block block, CommandSender commandSender, int offset, int page, int limit) {
+        return performLookup(command, statement, block, commandSender, offset, page, limit, ConfigHandler.inspectSessionStore().generation());
+    }
+
+    public static String performLookup(String command, Statement statement, Block block, CommandSender commandSender, int offset, int page, int limit, long inspectGeneration) {
         String result = "";
-        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
 
         try {
             if (block == null) {

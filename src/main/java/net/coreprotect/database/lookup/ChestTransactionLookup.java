@@ -40,11 +40,18 @@ public class ChestTransactionLookup {
     }
 
     public static List<String> performLookup(String command, Statement statement, Location l, CommandSender commandSender, int page, int limit, boolean exact, Integer entitySpawnRowId) {
+        return performLookup(command, statement, l, commandSender, page, limit, exact, entitySpawnRowId, ConfigHandler.inspectSessionStore().generation());
+    }
+
+    public static List<String> performLookup(String command, Statement statement, Location l, CommandSender commandSender, int page, int limit, boolean exact, Integer entitySpawnRowId, long inspectGeneration) {
         List<String> result = new ArrayList<>();
-        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
         String name = ConfigHandler.sessionIdentity(commandSender);
         if (entitySpawnRowId == null) {
-            LookupThrottle.publish(name, () -> ConfigHandler.lookupEntityContainer.remove(name));
+            LookupThrottle.publish(name, () -> {
+                if (ConfigHandler.inspectSessionStore().isCurrentGeneration(inspectGeneration)) {
+                    ConfigHandler.lookupEntityContainer.remove(name);
+                }
+            });
         }
 
         try {

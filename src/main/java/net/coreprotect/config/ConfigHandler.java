@@ -1024,7 +1024,6 @@ public class ConfigHandler {
     public static Map<String, Integer> lookupEntityInteraction = syncMap();
     private static LookupSessionStore lookupSessionStore = new LookupSessionStore();
     private static InspectSessionStore inspectSessionStore = new InspectSessionStore();
-    private static final AtomicLong LAST_SESSION_TIMESTAMP = new AtomicLong();
     public static Map<String, String> uuidCache = syncLruMap(MAX_USER_CACHE_ENTRIES);
     public static Map<String, String> uuidCacheReversed = syncLruMap(MAX_USER_CACHE_ENTRIES);
     public static Map<String, Integer> playerIdCache = syncLruMap(MAX_USER_CACHE_ENTRIES);
@@ -2925,86 +2924,90 @@ public class ConfigHandler {
     }
 
     public static long nextSessionTimestamp() {
-        return LAST_SESSION_TIMESTAMP.updateAndGet(previous -> Math.max(System.currentTimeMillis(), previous + 1L));
+        return LookupSession.nextTimestamp();
     }
 
     public static LookupSessionStore.Session resolveLookupSession(String name) {
         if (name == null || name.isEmpty()) {
             return null;
         }
-        LookupSessionStore.Session storeSession = lookupSessionStore().get(name);
-        LookupSession legacySession = lookupSessions != null ? lookupSessions.get(name) : null;
-        if (legacySession != null) {
-            if (storeSession != null && storeSession.session() == legacySession) {
+        synchronized (lookupThrottle) {
+            LookupSessionStore.Session storeSession = lookupSessionStore().get(name);
+            LookupSession legacySession = lookupSessions != null ? lookupSessions.get(name) : null;
+            if (storeSession != null && (legacySession == null || storeSession.updatedAt() >= legacySession.updatedAt())) {
                 return storeSession;
             }
-            Integer containerId = legacySession.entityContainerId() != null
-                    ? legacySession.entityContainerId()
-                    : (lookupEntityContainer != null ? lookupEntityContainer.get(name) : null);
-            return new LookupSessionStore.Session(legacySession, legacySession.updatedAt(), containerId);
+            if (legacySession != null) {
+                Integer containerId = legacySession.entityContainerId() != null
+                        ? legacySession.entityContainerId()
+                        : (lookupEntityContainer != null ? lookupEntityContainer.get(name) : null);
+                return new LookupSessionStore.Session(legacySession, legacySession.updatedAt(), containerId);
+            }
+            return null;
         }
-        return storeSession;
     }
 
     public static InspectSessionStore.InspectSession resolveInspectSession(String name) {
         if (name == null || name.isEmpty()) {
             return null;
         }
-        InspectSessionStore.InspectSession storeSession = inspectSessionStore().get(name);
-        if (storeSession != null) {
-            return storeSession;
-        }
-        Integer legacyType = lookupType != null ? lookupType.get(name) : null;
-        if (legacyType == null || legacyType == LookupSession.STANDARD_LOOKUP) {
-            return null;
-        }
-        String history = lookupCommand != null ? lookupCommand.get(name) : null;
-        int page = lookupPage != null ? lookupPage.getOrDefault(name, 1) : 1;
-        Integer entityId = null;
-        if (legacyType == 1 && lookupEntityContainer != null) {
-            entityId = lookupEntityContainer.get(name);
-        }
-        else if (legacyType == 9 && lookupEntityInteraction != null) {
-            entityId = lookupEntityInteraction.get(name);
-        }
-        int x = 0;
-        int y = 0;
-        int z = 0;
-        int worldId = 0;
-        int x2 = 0;
-        int y2 = 0;
-        int z2 = 0;
-        int rowsPerPage = 0;
-        if (history != null) {
-            String[] parts = history.split("\\.", -1);
-            if (parts.length >= 4) {
-                x = parseLegacyInt(parts[0], 0);
-                y = parseLegacyInt(parts[1], 0);
-                z = parseLegacyInt(parts[2], 0);
-                worldId = parseLegacyInt(parts[3], 0);
-                if (legacyType == 1 && parts.length >= 8) {
-                    x2 = parseLegacyInt(parts[4], x);
-                    y2 = parseLegacyInt(parts[5], y);
-                    z2 = parseLegacyInt(parts[6], z);
-                    rowsPerPage = parseLegacyInt(parts[7], 0);
-                }
-                else if (parts.length >= 6) {
-                    x2 = x;
-                    y2 = y;
-                    z2 = z;
-                    rowsPerPage = parseLegacyInt(parts[5], 0);
-                    if (legacyType == 2 && entityId == null && parts.length > 6) {
-                        int parsedEntity = parseLegacyInt(parts[6], -1);
-                        if (parsedEntity >= 0) {
-                            entityId = parsedEntity;
+        synchronized (lookupThrottle) {
+            InspectSessionStore.InspectSession storeSession = inspectSessionStore().get(name);
+            if (storeSession != null) {
+                return storeSession;
+            }
+            Integer legacyType = lookupType != null ? lookupType.get(name) : null;
+            if (legacyType == null || legacyType == LookupSession.STANDARD_LOOKUP) {
+                return null;
+            }
+            String history = lookupCommand != null ? lookupCommand.get(name) : null;
+            int page = lookupPage != null ? lookupPage.getOrDefault(name, 1) : 1;
+            Integer entityId = null;
+            if (legacyType == 1 && lookupEntityContainer != null) {
+                entityId = lookupEntityContainer.get(name);
+            }
+            else if (legacyType == 9 && lookupEntityInteraction != null) {
+                entityId = lookupEntityInteraction.get(name);
+            }
+            int x = 0;
+            int y = 0;
+            int z = 0;
+            int worldId = 0;
+            int x2 = 0;
+            int y2 = 0;
+            int z2 = 0;
+            int rowsPerPage = 0;
+            if (history != null) {
+                String[] parts = history.split("\\.", -1);
+                if (parts.length >= 4) {
+                    x = parseLegacyInt(parts[0], 0);
+                    y = parseLegacyInt(parts[1], 0);
+                    z = parseLegacyInt(parts[2], 0);
+                    worldId = parseLegacyInt(parts[3], 0);
+                    if (legacyType == 1 && parts.length >= 8) {
+                        x2 = parseLegacyInt(parts[4], x);
+                        y2 = parseLegacyInt(parts[5], y);
+                        z2 = parseLegacyInt(parts[6], z);
+                        rowsPerPage = parseLegacyInt(parts[7], 0);
+                    }
+                    else if (parts.length >= 6) {
+                        x2 = x;
+                        y2 = y;
+                        z2 = z;
+                        rowsPerPage = parseLegacyInt(parts[5], 0);
+                        if (legacyType == 2 && entityId == null && parts.length > 6) {
+                            int parsedEntity = parseLegacyInt(parts[6], -1);
+                            if (parsedEntity >= 0) {
+                                entityId = parsedEntity;
+                            }
                         }
                     }
                 }
             }
+            LookupSession legacyLookup = lookupSessions != null ? lookupSessions.get(name) : null;
+            long fallbackUpdatedAt = legacyLookup != null ? legacyLookup.updatedAt() : 1L;
+            return new InspectSessionStore.InspectSession(legacyType, x, y, z, worldId, x2, y2, z2, page, rowsPerPage, entityId, history, fallbackUpdatedAt);
         }
-        LookupSession legacyLookup = lookupSessions != null ? lookupSessions.get(name) : null;
-        long fallbackUpdatedAt = legacyLookup != null ? legacyLookup.updatedAt() : 1L;
-        return new InspectSessionStore.InspectSession(legacyType, x, y, z, worldId, x2, y2, z2, page, rowsPerPage, entityId, history, fallbackUpdatedAt);
     }
 
     private static int parseLegacyInt(String value, int fallback) {
@@ -3023,9 +3026,9 @@ public class ConfigHandler {
         if (playerName == null || playerName.isEmpty()) {
             return;
         }
-        lookupSessionStore().remove(playerName);
-        inspectSessionStore().remove(playerName);
         synchronized (lookupThrottle) {
+            lookupSessionStore().remove(playerName);
+            inspectSessionStore().remove(playerName);
             inspecting.remove(playerName);
             lookupThrottle.remove(playerName);
             teleportThrottle.remove(playerName);
@@ -3041,9 +3044,9 @@ public class ConfigHandler {
     }
 
     public static void clearLookupSessions() {
-        lookupSessionStore().clear();
-        inspectSessionStore().clear();
         synchronized (lookupThrottle) {
+            lookupSessionStore().clear();
+            inspectSessionStore().clear();
             lookupType.clear();
             lookupPage.clear();
             lookupCommand.clear();

@@ -87,19 +87,21 @@ public class StandardLookupThread implements Runnable {
         this.request = request;
         this.previousSession = previousSession;
         this.claim = LookupThrottle.acquire(player, 50);
-        this.sessionGeneration = ConfigHandler.lookupSessionStore().generation();
         String identity = ConfigHandler.sessionIdentity(player);
-        LookupSessionStore.Session storeEntry = ConfigHandler.lookupSessionStore().get(identity);
-        this.expectedStoreEntry = (previousSession != null && storeEntry != null && storeEntry.session() == previousSession) ? storeEntry : null;
-        if (request != null && request.filters != null && request.filters.actions.contains(LookupActions.INSPECT_CONTAINER)) {
-            Integer resolved = previousSession != null ? previousSession.entityContainerId() : LookupCommand.resolveContainerEntityId(identity);
-            if (resolved == null && identity != null) {
-                resolved = ConfigHandler.lookupEntityContainer.get(identity);
+        synchronized (ConfigHandler.lookupThrottle) {
+            this.sessionGeneration = ConfigHandler.lookupSessionStore().generation();
+            LookupSessionStore.Session storeEntry = ConfigHandler.lookupSessionStore().get(identity);
+            this.expectedStoreEntry = (previousSession != null && storeEntry != null && storeEntry.session() == previousSession) ? storeEntry : null;
+            if (request != null && request.filters != null && request.filters.actions.contains(LookupActions.INSPECT_CONTAINER)) {
+                Integer resolved = previousSession != null ? previousSession.entityContainerId() : LookupCommand.resolveContainerEntityId(identity);
+                if (resolved == null && identity != null) {
+                    resolved = ConfigHandler.lookupEntityContainer.get(identity);
+                }
+                this.capturedEntityContainerId = resolved;
             }
-            this.capturedEntityContainerId = resolved;
-        }
-        else {
-            this.capturedEntityContainerId = null;
+            else {
+                this.capturedEntityContainerId = null;
+            }
         }
     }
 
@@ -148,9 +150,13 @@ public class StandardLookupThread implements Runnable {
         }
         try (Connection connection = CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(true))) {
             String identity = ConfigHandler.sessionIdentity(player);
-            LookupSessionStore.Session currentStore = ConfigHandler.resolveLookupSession(identity);
-            if (previousSession != null && (currentStore == null || currentStore.session() != previousSession
-                    || ConfigHandler.lookupSessionStore().generation() != sessionGeneration)) {
+            boolean staleSession;
+            synchronized (ConfigHandler.lookupThrottle) {
+                LookupSessionStore.Session currentStore = ConfigHandler.resolveLookupSession(identity);
+                staleSession = previousSession != null && (currentStore == null || currentStore.session() != previousSession
+                        || ConfigHandler.lookupSessionStore().generation() != sessionGeneration);
+            }
+            if (staleSession) {
                 sendLookupBusy();
                 return;
             }

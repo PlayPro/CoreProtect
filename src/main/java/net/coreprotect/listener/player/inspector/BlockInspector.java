@@ -38,10 +38,12 @@ public class BlockInspector extends BaseInspector {
             world = player.getWorld();
         }
         int rows = lookupRows(world);
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
         startInspection(player, () -> {
             withStatement(player, (connection, statement) -> {
-                String result = entityUuid == null ? BlockLookup.performLookup(null, statement, blockState, player, 0, 1, rows)
-                        : BlockLookup.performEntityLookup(null, statement, blockState, player, 1, rows, entityUuid);
+                String result = entityUuid == null
+                        ? BlockLookup.performLookup(null, statement, blockState, player, 0, 1, rows, null, inspectGeneration)
+                        : BlockLookup.performEntityLookup(null, statement, blockState, player, 1, rows, entityUuid, inspectGeneration);
                 Chat.sendLookupComponents(player, result);
             });
             if (signLocation != null) {

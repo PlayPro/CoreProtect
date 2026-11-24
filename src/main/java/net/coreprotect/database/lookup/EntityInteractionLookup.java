@@ -43,13 +43,16 @@ public final class EntityInteractionLookup {
     }
 
     public static List<String> performLookup(String command, Statement statement, CommandSender commandSender, int page, int limit, Integer entitySpawnRowId, Location liveLocation) {
+        return performLookup(command, statement, commandSender, page, limit, entitySpawnRowId, liveLocation, ConfigHandler.inspectSessionStore().generation());
+    }
+
+    public static List<String> performLookup(String command, Statement statement, CommandSender commandSender, int page, int limit, Integer entitySpawnRowId, Location liveLocation, long inspectGeneration) {
         List<String> result = new ArrayList<>();
         if (entitySpawnRowId == null) {
-            clearLookup(commandSender);
+            clearLookup(commandSender, inspectGeneration);
             result.add(noData());
             return result;
         }
-        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
 
         try {
             String resolvedCommand = InspectorLookup.resolveCommand(command, commandSender);
@@ -204,10 +207,12 @@ public final class EntityInteractionLookup {
         return Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_DATA_LOCATION, Selector.THIRD);
     }
 
-    private static void clearLookup(CommandSender commandSender) {
+    private static void clearLookup(CommandSender commandSender, long inspectGeneration) {
         String name = ConfigHandler.sessionIdentity(commandSender);
         LookupThrottle.publish(name, () -> {
-            ConfigHandler.inspectSessionStore().remove(name);
+            if (!ConfigHandler.inspectSessionStore().removeIfCurrent(inspectGeneration, name)) {
+                return;
+            }
             ConfigHandler.lookupEntityInteraction.remove(name);
             if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
                 ConfigHandler.lookupType.remove(name);

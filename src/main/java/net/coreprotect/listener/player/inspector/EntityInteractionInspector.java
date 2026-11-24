@@ -15,14 +15,17 @@ import net.coreprotect.model.lookup.LookupSession;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.LookupThrottle;
 
-public final class EntityInteractionInspector extends BaseInspector {
+public class EntityInteractionInspector extends BaseInspector {
 
     public void performLookup(Player player, UUID entityUuid, Location location) {
         int rows = lookupRows(player, location);
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
         startInspection(player, () -> {
             String name = ConfigHandler.sessionIdentity(player);
             LookupThrottle.publish(name, () -> {
-                ConfigHandler.inspectSessionStore().remove(name);
+                if (!ConfigHandler.inspectSessionStore().removeIfCurrent(inspectGeneration, name)) {
+                    return;
+                }
                 ConfigHandler.lookupEntityInteraction.remove(name);
                 ConfigHandler.lookupEntityContainer.remove(name);
                 if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
@@ -31,7 +34,7 @@ public final class EntityInteractionInspector extends BaseInspector {
             });
             withStatement(player, (connection, statement) -> {
                 Integer entitySpawnRowId = EntitySpawnStatement.findRowIdByUuid(connection, entityUuid);
-                List<String> results = EntityInteractionLookup.performLookup(null, statement, player, 1, rows, entitySpawnRowId, location);
+                List<String> results = EntityInteractionLookup.performLookup(null, statement, player, 1, rows, entitySpawnRowId, location, inspectGeneration);
                 Chat.sendLookupComponents(player, results);
             });
         });

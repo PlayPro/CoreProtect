@@ -29,8 +29,11 @@ public class SignMessageLookup {
     private static final Pattern HEX_FORMATTING = Pattern.compile("§x(§[a-fA-F0-9]){6}");
 
     public static List<String> performLookup(String command, Statement statement, Location l, CommandSender commandSender, int page, int limit) {
+        return performLookup(command, statement, l, commandSender, page, limit, ConfigHandler.inspectSessionStore().generation());
+    }
+
+    public static List<String> performLookup(String command, Statement statement, Location l, CommandSender commandSender, int page, int limit, long inspectGeneration) {
         List<String> result = new ArrayList<>();
-        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
 
         try {
             if (l == null) {

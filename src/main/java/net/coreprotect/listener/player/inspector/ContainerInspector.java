@@ -30,11 +30,16 @@ public class ContainerInspector extends BaseInspector {
 
     private void performLocationLookup(Player player, Location location, boolean hanging) {
         int rows = lookupRows(player, location);
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
         startInspection(player, () -> {
-            String name = player.getName();
-            LookupThrottle.publish(name, () -> ConfigHandler.lookupEntityContainer.remove(name));
+            String name = ConfigHandler.sessionIdentity(player);
+            LookupThrottle.publish(name, () -> {
+                if (ConfigHandler.inspectSessionStore().isCurrentGeneration(inspectGeneration)) {
+                    ConfigHandler.lookupEntityContainer.remove(name);
+                }
+            });
             withStatement(player, (connection, statement) -> {
-                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, hanging);
+                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, hanging, null, inspectGeneration);
                 Chat.sendLookupComponents(player, results);
             });
         });
@@ -42,10 +47,13 @@ public class ContainerInspector extends BaseInspector {
 
     public void performEntityContainerLookup(Player player, UUID entityUuid, Location location) {
         int rows = lookupRows(player, location);
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
         startInspection(player, () -> {
             String name = ConfigHandler.sessionIdentity(player);
             LookupThrottle.publish(name, () -> {
-                ConfigHandler.inspectSessionStore().remove(name);
+                if (!ConfigHandler.inspectSessionStore().removeIfCurrent(inspectGeneration, name)) {
+                    return;
+                }
                 ConfigHandler.lookupEntityContainer.remove(name);
                 if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
                     ConfigHandler.lookupType.remove(name);
@@ -55,7 +63,9 @@ public class ContainerInspector extends BaseInspector {
                 Integer entitySpawnRowId = EntitySpawnStatement.findRowIdByUuid(connection, entityUuid);
                 if (entitySpawnRowId == null) {
                     LookupThrottle.publish(name, () -> {
-                        ConfigHandler.inspectSessionStore().remove(name);
+                        if (!ConfigHandler.inspectSessionStore().removeIfCurrent(inspectGeneration, name)) {
+                            return;
+                        }
                         ConfigHandler.lookupEntityContainer.remove(name);
                         if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
                             ConfigHandler.lookupType.remove(name);
@@ -66,7 +76,7 @@ public class ContainerInspector extends BaseInspector {
                     return;
                 }
 
-                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, false, entitySpawnRowId);
+                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, false, entitySpawnRowId, inspectGeneration);
                 Chat.sendLookupComponents(player, results);
             });
         });

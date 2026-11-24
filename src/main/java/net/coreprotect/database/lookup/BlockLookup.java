@@ -32,11 +32,17 @@ public class BlockLookup {
     }
 
     public static String performEntityLookup(String command, Statement statement, BlockState block, CommandSender commandSender, int page, int limit, UUID entityUuid) throws SQLException {
+        return performEntityLookup(command, statement, block, commandSender, page, limit, entityUuid, ConfigHandler.inspectSessionStore().generation());
+    }
+
+    public static String performEntityLookup(String command, Statement statement, BlockState block, CommandSender commandSender, int page, int limit, UUID entityUuid, long inspectGeneration) throws SQLException {
         Integer entitySpawnRowId = EntitySpawnStatement.findRowIdByUuid(statement.getConnection(), entityUuid);
         if (entitySpawnRowId == null) {
             String name = ConfigHandler.sessionIdentity(commandSender);
             LookupThrottle.publish(name, () -> {
-                ConfigHandler.inspectSessionStore().remove(name);
+                if (!ConfigHandler.inspectSessionStore().removeIfCurrent(inspectGeneration, name)) {
+                    return;
+                }
                 if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
                     ConfigHandler.lookupType.remove(name);
                 }
@@ -45,12 +51,15 @@ public class BlockLookup {
             });
             return Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_DATA_LOCATION, Selector.FIRST);
         }
-        return performLookup(command, statement, block, commandSender, 0, page, limit, entitySpawnRowId);
+        return performLookup(command, statement, block, commandSender, 0, page, limit, entitySpawnRowId, inspectGeneration);
     }
 
     public static String performLookup(String command, Statement statement, BlockState block, CommandSender commandSender, int offset, int page, int limit, Integer entitySpawnRowId) {
+        return performLookup(command, statement, block, commandSender, offset, page, limit, entitySpawnRowId, ConfigHandler.inspectSessionStore().generation());
+    }
+
+    public static String performLookup(String command, Statement statement, BlockState block, CommandSender commandSender, int offset, int page, int limit, Integer entitySpawnRowId, long inspectGeneration) {
         String resultText = "";
-        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
 
         try {
             if (block == null) {

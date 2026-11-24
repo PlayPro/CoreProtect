@@ -18,13 +18,19 @@ public class ChestTransactionLookupThread extends LookupWorker {
     private final int page;
     private final int limit;
     private final Integer entitySpawnRowId;
+    private final long inspectGeneration;
 
     public ChestTransactionLookupThread(CommandSender player, Command command, Location location, int page, int limit) {
+        this(player, command, location, page, limit, ConfigHandler.inspectSessionStore().generation());
+    }
+
+    public ChestTransactionLookupThread(CommandSender player, Command command, Location location, int page, int limit, long inspectGeneration) {
         super(player);
         this.command = command;
         this.location = location;
         this.page = page;
         this.limit = limit;
+        this.inspectGeneration = inspectGeneration;
         String identity = ConfigHandler.sessionIdentity(player);
         InspectSessionStore.InspectSession inspectSession = ConfigHandler.resolveInspectSession(identity);
         Integer storeEntityId = inspectSession != null && inspectSession.type() == 1 ? inspectSession.entitySpawnRowId() : null;
@@ -33,7 +39,7 @@ public class ChestTransactionLookupThread extends LookupWorker {
 
     @Override
     protected void query(Statement statement) {
-        List<String> results = ChestTransactionLookup.performLookup(command.getName(), statement, location, player, page, limit, false, entitySpawnRowId);
+        List<String> results = ChestTransactionLookup.performLookup(command.getName(), statement, location, player, page, limit, false, entitySpawnRowId, inspectGeneration);
         Chat.sendLookupComponents(player, results);
     }
 }

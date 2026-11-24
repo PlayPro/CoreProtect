@@ -48,6 +48,18 @@ public final class InspectSessionStore {
         return false;
     }
 
+    public synchronized boolean isCurrentGeneration(long expectedGeneration) {
+        return generation == expectedGeneration;
+    }
+
+    public synchronized boolean removeIfCurrent(long expectedGeneration, String identity) {
+        if (generation != expectedGeneration || identity == null || identity.isEmpty()) {
+            return false;
+        }
+        sessions.remove(identity);
+        return true;
+    }
+
     public void remove(String identity) {
         if (identity == null || identity.isEmpty()) {
             return;

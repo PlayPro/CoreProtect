@@ -93,11 +93,10 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
             return;
         }
         try {
-            TextComponent component = new TextComponent(TextComponent.fromLegacyText(processComponent(data[2])));
+            TextComponent component = new TextComponent();
+            appendLegacyText(component, processComponent(data[2]), false, null, true);
             if (Config.getGlobal().HOVER_EVENTS) {
-                String tooltipText = processComponent(data[1]).replace(Color.MAGIC, "").replace(ChatColor.COLOR_CHAR + "K", "");
-                BaseComponent[] displayComponent = TextComponent.fromLegacyText(tooltipText);
-                component.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new Text(displayComponent)));
+                component.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new Text(buildHoverComponents(processComponent(data[1])))));
             }
             ((TextComponent) message).addExtra(component);
         }
@@ -109,7 +108,7 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
     @Override
     public void setHoverEvent(Object component, String text) {
         if (Config.getGlobal().HOVER_EVENTS) {
-            ((TextComponent) component).setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new Text(TextComponent.fromLegacyText(text))));
+            ((TextComponent) component).setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new Text(buildHoverComponents(text))));
         }
     }
 
@@ -126,7 +125,7 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
 
         boolean isConsole = sender instanceof ConsoleCommandSender;
         if (isConsole) {
-            string = string.replace(SpigotHandler.DARK_AQUA.toString(), ChatColor.DARK_AQUA.toString());
+            string = downsampleDarkAqua(string);
         }
 
         Matcher matcher = Util.tagParser.matcher(string);
@@ -143,7 +142,8 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
                 }
                 else if (data[0].equals(Chat.COMPONENT_COMMAND)) {
                     String command = processComponent(data[1]);
-                    TextComponent component = new TextComponent(TextComponent.fromLegacyText(processComponent(data[2])));
+                    TextComponent component = new TextComponent();
+                    appendLegacyText(component, processComponent(data[2]), false, null, true);
                     component.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command));
                     SpigotAdapter.ADAPTER.setHoverEvent(component, StringUtils.hoverCommandFilter(command));
                     message.addExtra(component);
@@ -165,6 +165,9 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
         }
 
         if (bypass != null) {
+            if (isConsole) {
+                bypass = downsampleDarkAqua(bypass);
+            }
             message.addExtra(bypass);
         }
 
@@ -180,7 +183,7 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
             Player.Spigot spigot = ((Player) sender).spigot();
             if (spigot != null) {
                 TextComponent root = new TextComponent();
-                appendLegacyText(root, message, true, null);
+                appendLegacyText(root, message, true, null, true);
                 spigot.sendMessage(root);
                 return;
             }
@@ -206,10 +209,10 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
             return;
         }
         TextComponent root = new TextComponent();
-        LegacyStyle trailingStyle = appendLegacyText(root, safeLabel, false, null);
+        LegacyStyle trailingStyle = appendLegacyText(root, safeLabel, false, null, true);
         if (!safeDisplay.isEmpty()) {
             TextComponent displayContainer = new TextComponent();
-            appendLegacyText(displayContainer, safeDisplay, false, trailingStyle);
+            appendLegacyText(displayContainer, safeDisplay, false, trailingStyle, true);
             ClickEvent clickEvent = new ClickEvent(ClickEvent.Action.OPEN_URL, uri.toString());
             if (displayContainer.getExtra() != null) {
                 for (BaseComponent part : displayContainer.getExtra()) {
@@ -223,10 +226,24 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
 
     private static void sendPlainFallback(CommandSender sender, String message) {
         if (sender instanceof ConsoleCommandSender) {
-            message = message.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString())
-                    .replace(SpigotHandler.DARK_AQUA.toString(), ChatColor.DARK_AQUA.toString());
+            message = downsampleDarkAqua(message);
         }
         sender.sendMessage(message);
+    }
+
+    private static String downsampleDarkAqua(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        return text.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString())
+                .replace(SpigotHandler.DARK_AQUA.toString(), ChatColor.DARK_AQUA.toString());
+    }
+
+    private static BaseComponent[] buildHoverComponents(String text) {
+        TextComponent hoverRoot = new TextComponent();
+        appendLegacyText(hoverRoot, text, false, null, false);
+        List<BaseComponent> extras = hoverRoot.getExtra();
+        return extras == null ? new BaseComponent[0] : extras.toArray(new BaseComponent[0]);
     }
 
     @Override
@@ -287,12 +304,12 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
 
     private static void addBuilder(TextComponent message, StringBuilder builder, boolean linkUrls) {
         String text = Chat.unescapeComponentTags(builder.toString());
-        appendLegacyText(message, text, linkUrls, null);
+        appendLegacyText(message, text, linkUrls, null, true);
         builder.setLength(0);
     }
 
-    private static LegacyStyle appendLegacyText(TextComponent root, String text, boolean linkUrls, LegacyStyle initialStyle) {
-        LegacyStyle style = initialStyle == null ? new LegacyStyle() : initialStyle;
+    private static LegacyStyle appendLegacyText(TextComponent root, String text, boolean linkUrls, LegacyStyle initialStyle, boolean allowObfuscated) {
+        LegacyStyle style = initialStyle == null ? new LegacyStyle() : (allowObfuscated ? initialStyle : initialStyle.withoutObfuscated());
         if (text == null || text.isEmpty()) {
             return style;
         }
@@ -322,11 +339,20 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
                     continue;
                 }
                 if (code == 'k' || code == 'l' || code == 'm' || code == 'n' || code == 'o') {
+                    if (code == 'k' && !allowObfuscated) {
+                        i++;
+                        continue;
+                    }
                     appendSegment(root, current, style, linkUrls);
                     style = style.withFormat(code);
                     i++;
                     continue;
                 }
+            }
+            if (!allowObfuscated && Character.toLowerCase(ch) == 'k'
+                    && current.length() > 0 && current.charAt(current.length() - 1) == ChatColor.COLOR_CHAR) {
+                current.setLength(current.length() - 1);
+                continue;
             }
             current.append(ch);
         }
@@ -493,6 +519,10 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
 
         private static LegacyStyle withColor(ChatColor color) {
             return new LegacyStyle(color, false, false, false, false, false);
+        }
+
+        private LegacyStyle withoutObfuscated() {
+            return obfuscated ? new LegacyStyle(color, bold, italic, underlined, strikethrough, false) : this;
         }
 
         private LegacyStyle withFormat(char code) {

@@ -525,11 +525,11 @@ public final class UpdateCheckService {
                     + Color.WHITE + " -----");
             if (knownLatest != null) {
                 Chat.sendMessage(user, Color.DARK_AQUA + Phrase.build(Phrase.UPDATE_NOTICE, Color.WHITE, "CoreProtect CE v" + knownLatest));
-                Chat.sendMessage(user, Color.DARK_AQUA + Phrase.build(Phrase.LINK_DOWNLOAD, Color.WHITE, "www.coreprotect.net/download/"));
+                Chat.sendLink(user, Color.DARK_AQUA, Phrase.LINK_DOWNLOAD, Color.WHITE, "www.coreprotect.net/download/", "https://www.coreprotect.net/download/");
             }
             else {
                 Chat.sendMessage(user, Color.DARK_AQUA + Phrase.build(Phrase.UPDATE_NOTICE, Color.WHITE, "CoreProtect v" + knownEdge));
-                Chat.sendMessage(user, Color.DARK_AQUA + Phrase.build(Phrase.LINK_DOWNLOAD, Color.WHITE, "www.coreprotect.net/latest/"));
+                Chat.sendLink(user, Color.DARK_AQUA, Phrase.LINK_DOWNLOAD, Color.WHITE, "www.coreprotect.net/latest/", "https://www.coreprotect.net/latest/");
             }
         }
         catch (Exception e) {

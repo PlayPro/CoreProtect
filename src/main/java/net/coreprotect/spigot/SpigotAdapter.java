@@ -110,6 +110,13 @@ public class SpigotAdapter implements SpigotInterface {
     }
 
     @Override
+    public void sendLink(CommandSender sender, String label, String display, String url) {
+        String safeLabel = label == null ? "" : label;
+        String safeDisplay = display == null ? "" : display;
+        Chat.sendMessage(sender, safeLabel + safeDisplay);
+    }
+
+    @Override
     public boolean setVillagerReputations(Villager villager, List<?> reputations) {
         return false;
     }

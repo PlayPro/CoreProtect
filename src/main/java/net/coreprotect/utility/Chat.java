@@ -1,5 +1,7 @@
 package net.coreprotect.utility;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.Locale;
 import java.util.logging.Level;
 
@@ -10,6 +12,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Player;
 
+import net.coreprotect.language.Phrase;
 import net.coreprotect.spigot.SpigotAdapter;
 
 public final class Chat {
@@ -106,6 +109,41 @@ public final class Chat {
         sender.sendMessage(message);
     }
 
+    public static void sendLink(CommandSender sender, String label, String display, String url) {
+        if (sender == null) {
+            return;
+        }
+        String safeLabel = label == null ? "" : label;
+        String safeDisplay = display == null ? "" : display;
+        if (sender instanceof ConsoleCommandSender || !(sender instanceof Player) || SpigotAdapter.ADAPTER == null || !isValidHttpUrl(url)) {
+            String plain = safeLabel + safeDisplay;
+            if (sender instanceof ConsoleCommandSender) {
+                plain = plain.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
+            }
+            sender.sendMessage(plain);
+            return;
+        }
+
+        SpigotAdapter.ADAPTER.sendLink(sender, safeLabel, safeDisplay, url);
+    }
+
+    public static void sendLink(CommandSender sender, String prefix, Phrase phrase, String valueColor, String display, String url) {
+        String safePrefix = prefix == null ? "" : prefix;
+        String safeDisplay = display == null ? "" : display;
+        String built = (valueColor != null && !valueColor.isEmpty())
+                ? Phrase.build(phrase, valueColor, safeDisplay)
+                : Phrase.build(phrase, safeDisplay);
+        String rendered = safePrefix + built;
+        if (!safeDisplay.isEmpty()) {
+            int index = rendered.lastIndexOf(safeDisplay);
+            if (index >= 0 && index + safeDisplay.length() == rendered.length()) {
+                sendLink(sender, rendered.substring(0, index), safeDisplay, url);
+                return;
+            }
+        }
+        sendMessage(sender, rendered);
+    }
+
     public static void sendConsoleMessage(String string) {
         if (string != null) {
             string = string.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
@@ -119,6 +157,48 @@ public final class Chat {
         }
         String lower = message.toLowerCase(Locale.ROOT);
         return lower.contains("http://") || lower.contains("https://") || lower.contains("www.");
+    }
+
+    private static boolean isValidHttpUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        String value = url.trim();
+        if (value.isEmpty()) {
+            return false;
+        }
+        boolean wasWww = value.regionMatches(true, 0, "www.", 0, 4);
+        if (wasWww) {
+            value = "https://" + value;
+        }
+        try {
+            URI uri = new URI(value);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))
+                    || host == null || host.isEmpty()) {
+                return false;
+            }
+            boolean hasAlnum = false;
+            for (int i = 0; i < host.length(); i++) {
+                char ch = host.charAt(i);
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+                    hasAlnum = true;
+                    break;
+                }
+            }
+            if (!hasAlnum) {
+                return false;
+            }
+            if (wasWww) {
+                int dotAfterWww = host.indexOf('.', 4);
+                return dotAfterWww > 4 && dotAfterWww < host.length() - 1;
+            }
+            return true;
+        }
+        catch (URISyntaxException e) {
+            return false;
+        }
     }
 
     public static void console(String string) {

@@ -185,6 +185,43 @@ public class SpigotHandler extends SpigotAdapter implements SpigotInterface {
                 return;
             }
         }
+        sendPlainFallback(sender, message);
+    }
+
+    @Override
+    public void sendLink(CommandSender sender, String label, String display, String url) {
+        if (sender == null) {
+            return;
+        }
+        String safeLabel = label == null ? "" : label;
+        String safeDisplay = display == null ? "" : display;
+        URI uri = parseHttpUri(url);
+        if (sender instanceof ConsoleCommandSender || !(sender instanceof Player) || uri == null) {
+            sendPlainFallback(sender, safeLabel + safeDisplay);
+            return;
+        }
+        Player.Spigot spigot = ((Player) sender).spigot();
+        if (spigot == null) {
+            sendPlainFallback(sender, safeLabel + safeDisplay);
+            return;
+        }
+        TextComponent root = new TextComponent();
+        LegacyStyle trailingStyle = appendLegacyText(root, safeLabel, false, null);
+        if (!safeDisplay.isEmpty()) {
+            TextComponent displayContainer = new TextComponent();
+            appendLegacyText(displayContainer, safeDisplay, false, trailingStyle);
+            ClickEvent clickEvent = new ClickEvent(ClickEvent.Action.OPEN_URL, uri.toString());
+            if (displayContainer.getExtra() != null) {
+                for (BaseComponent part : displayContainer.getExtra()) {
+                    part.setClickEvent(clickEvent);
+                    root.addExtra(part);
+                }
+            }
+        }
+        spigot.sendMessage(root);
+    }
+
+    private static void sendPlainFallback(CommandSender sender, String message) {
         if (sender instanceof ConsoleCommandSender) {
             message = message.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString())
                     .replace(SpigotHandler.DARK_AQUA.toString(), ChatColor.DARK_AQUA.toString());

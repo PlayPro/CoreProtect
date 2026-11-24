@@ -194,8 +194,8 @@ public class StatusCommand {
                 ErrorReporter.report(e);
             }
 
-            Chat.sendMessage(player, Color.DARK_AQUA + Phrase.build(Phrase.LINK_DISCORD, Color.WHITE, "www.coreprotect.net/discord/"));
-            Chat.sendMessage(player, Color.DARK_AQUA + Phrase.build(Phrase.LINK_PATREON, Color.WHITE, "www.patreon.com/coreprotect/"));
+            Chat.sendLink(player, Color.DARK_AQUA, Phrase.LINK_DISCORD, Color.WHITE, "www.coreprotect.net/discord/", "https://www.coreprotect.net/discord/");
+            Chat.sendLink(player, Color.DARK_AQUA, Phrase.LINK_PATREON, Color.WHITE, "www.patreon.com/coreprotect/", "https://www.patreon.com/coreprotect/");
         }
         catch (Exception e) {
             ErrorReporter.report(e);

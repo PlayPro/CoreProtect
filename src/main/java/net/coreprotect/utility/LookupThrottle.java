@@ -1,5 +1,9 @@
 package net.coreprotect.utility;
 
+import java.util.Objects;
+
+import org.bukkit.command.CommandSender;
+
 import net.coreprotect.command.CommandThrottle;
 import net.coreprotect.config.ConfigHandler;
 
@@ -9,15 +13,24 @@ public final class LookupThrottle {
     private LookupThrottle() {
     }
 
+    public static Claim acquire(CommandSender sender, long cooldownMillis) {
+        if (sender == null) {
+            return null;
+        }
+        CommandThrottle.Claim claim = CommandThrottle.tryAcquire(sender, cooldownMillis);
+        return claim == null ? null : new Claim(sender.getName(), claim);
+    }
+
     public static Claim acquire(String name, long cooldownMillis) {
         CommandThrottle.Claim claim = CommandThrottle.tryAcquire(name, cooldownMillis);
         return claim == null ? null : new Claim(name, claim);
     }
 
     public static void publish(String name, Runnable update) {
-        synchronized (ConfigHandler.lookupThrottle) {
+        Object lock = ConfigHandler.lookupThrottle != null ? ConfigHandler.lookupThrottle : LookupThrottle.class;
+        synchronized (lock) {
             Claim claim = CURRENT_LOOKUP.get();
-            if (claim == null || (claim.name.equals(name) && claim.isCurrent())) {
+            if (claim == null || (Objects.equals(claim.name, name) && claim.isCurrent())) {
                 update.run();
             }
         }

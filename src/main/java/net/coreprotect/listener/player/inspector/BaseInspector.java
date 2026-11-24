@@ -176,7 +176,7 @@ public abstract class BaseInspector {
 
     private LookupThrottle.Claim acquireInspection(Player player) throws InspectionException {
         requireInspectionAvailable();
-        LookupThrottle.Claim claim = LookupThrottle.acquire(player.getName(), 100);
+        LookupThrottle.Claim claim = LookupThrottle.acquire(player, 100);
         if (claim == null) {
             throw new InspectionException(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
         }

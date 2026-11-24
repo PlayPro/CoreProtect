@@ -37,7 +37,7 @@ public class ReloadCommand {
             if (!CoreProtectRuntime.checkCommandReadiness(player, false)) {
                 return;
             }
-            LookupThrottle.Claim claim = LookupThrottle.acquire(player.getName(), 100);
+            LookupThrottle.Claim claim = LookupThrottle.acquire(player, 100);
             if (claim == null) {
                 Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
                 return;

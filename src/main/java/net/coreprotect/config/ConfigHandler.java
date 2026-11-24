@@ -63,6 +63,7 @@ import net.coreprotect.model.lookup.LookupSession;
 import net.coreprotect.CoreProtect;
 import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.command.CommandHandler;
+import net.coreprotect.command.CommandThrottle;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.consumer.process.Process;
@@ -2910,6 +2911,7 @@ public class ConfigHandler {
             lookupEntityContainer.remove(playerName);
             lookupEntityInteraction.remove(playerName);
         }
+        CommandThrottle.forgetPlayer(playerName);
         entityBlockMapper.remove(playerName);
     }
 
@@ -2923,6 +2925,7 @@ public class ConfigHandler {
             lookupEntityContainer.clear();
             lookupEntityInteraction.clear();
         }
+        CommandThrottle.clearLookup();
     }
 
     public static void clearTransientPlayerState() {
@@ -2931,6 +2934,7 @@ public class ConfigHandler {
             teleportThrottle.clear();
             clearLookupHistory();
         }
+        CommandThrottle.clear();
         entityBlockMapper.clear();
         hopperAbort.clear();
         hopperSuccess.clear();

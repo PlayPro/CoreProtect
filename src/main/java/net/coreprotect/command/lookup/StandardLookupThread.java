@@ -80,7 +80,7 @@ public class StandardLookupThread implements Runnable {
         this.command = command;
         this.request = request;
         this.previousSession = previousSession;
-        this.claim = LookupThrottle.acquire(player.getName(), 50);
+        this.claim = LookupThrottle.acquire(player, 50);
     }
 
     @Override

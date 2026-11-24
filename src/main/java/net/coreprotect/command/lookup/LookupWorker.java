@@ -19,7 +19,7 @@ public abstract class LookupWorker implements Runnable {
 
     protected LookupWorker(CommandSender player) {
         this.player = player;
-        this.claim = LookupThrottle.acquire(player.getName(), 50);
+        this.claim = LookupThrottle.acquire(player, 50);
     }
 
     public final void start() {

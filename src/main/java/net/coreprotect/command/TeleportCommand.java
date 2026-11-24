@@ -9,7 +9,6 @@ import org.bukkit.entity.Player;
 
 import net.coreprotect.CoreProtect;
 import net.coreprotect.command.parser.ParserUtils;
-import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
@@ -38,7 +37,7 @@ public class TeleportCommand {
             return;
         }
 
-        if (CommandThrottle.isTeleportThrottled(player.getName(), CommandThrottle.TELEPORT_MILLIS)) {
+        if (CommandThrottle.isTeleportThrottled(player, CommandThrottle.TELEPORT_MILLIS)) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
             return;
         }
@@ -85,7 +84,7 @@ public class TeleportCommand {
         }
         location.setZ(z);
 
-        CommandThrottle.Claim claim = CommandThrottle.tryAcquire(ConfigHandler.teleportThrottle, player.getName(), CommandThrottle.TELEPORT_MILLIS);
+        CommandThrottle.Claim claim = CommandThrottle.tryAcquireTeleport(player, CommandThrottle.TELEPORT_MILLIS);
         if (claim == null) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
             return;
@@ -93,7 +92,7 @@ public class TeleportCommand {
 
         int chunkX = location.getBlockX() >> 4;
         int chunkZ = location.getBlockZ() >> 4;
-        try (claim) {
+        try {
             Scheduler.runTask(CoreProtect.getInstance(), () -> {
                 if (Bukkit.getServer() != server || !executor.isOnline() || server.getPlayer(executor.getUniqueId()) != executor) {
                     return;
@@ -104,6 +103,13 @@ public class TeleportCommand {
 
                 Teleport.performSafeTeleport(executor, location, true);
             }, location);
+        }
+        catch (RuntimeException | Error e) {
+            claim.cancel();
+            throw e;
+        }
+        finally {
+            claim.close();
         }
     }
 

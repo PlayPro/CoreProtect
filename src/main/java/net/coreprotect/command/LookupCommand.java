@@ -661,7 +661,7 @@ public class LookupCommand {
     }
 
     private static boolean checkLookupThrottle(CommandSender player) {
-        if (CommandThrottle.isThrottled(player.getName(), CommandThrottle.LOOKUP_COMMAND_MILLIS)) {
+        if (CommandThrottle.isThrottled(player, CommandThrottle.LOOKUP_COMMAND_MILLIS)) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
             return false;
         }

@@ -137,7 +137,7 @@ public class RollbackRestoreCommand {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.ROLLBACK_IN_PROGRESS));
             return;
         }
-        if (CommandThrottle.isThrottled(player.getName(), CommandThrottle.LOOKUP_MILLIS)) {
+        if (CommandThrottle.isThrottled(player, CommandThrottle.LOOKUP_MILLIS)) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
             return;
         }
@@ -324,7 +324,7 @@ public class RollbackRestoreCommand {
                         class BasicThread2 implements Runnable {
                             @Override
                             public void run() {
-                                LookupThrottle.Claim claim = LookupThrottle.acquire(player.getName(), 100);
+                                LookupThrottle.Claim claim = LookupThrottle.acquire(player, 100);
                                 if (claim == null) {
                                     Consumer.releaseRollback(player.getName());
                                     Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));

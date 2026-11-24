@@ -7,6 +7,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
 
 import net.coreprotect.command.CommandHandler;
+import net.coreprotect.command.CommandThrottle;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
@@ -27,6 +28,7 @@ public final class PlayerQuitListener implements Listener {
         queuePlayerQuit(player);
         String playerName = player.getName();
         ConfigHandler.clearPlayerState(playerName);
+        CommandThrottle.clearConnection(player);
         PlayerInteractListener.clearInspectorEvent(player.getUniqueId());
         CommandHandler.clearVersionAlert(playerName);
         UpdateCheckService.clearConnection(player);

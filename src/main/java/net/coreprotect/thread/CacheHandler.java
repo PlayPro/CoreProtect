@@ -342,8 +342,7 @@ public class CacheHandler implements Runnable {
 
     public static void cleanupThrottleCaches() {
         long idleThresholdNanos = TimeUnit.MILLISECONDS.toNanos(THROTTLE_CACHE_TTL_MILLIS);
-        CommandThrottle.pruneExpired(ConfigHandler.lookupThrottle, idleThresholdNanos);
-        CommandThrottle.pruneExpired(ConfigHandler.teleportThrottle, idleThresholdNanos);
+        CommandThrottle.pruneExpired(idleThresholdNanos);
     }
 
     /**

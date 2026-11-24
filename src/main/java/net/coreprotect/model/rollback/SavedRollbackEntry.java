@@ -7,12 +7,18 @@ public final class SavedRollbackEntry {
     private final SavedOrigin origin;
     private final boolean preview;
     private final RollbackRowSnapshot snapshot;
+    private final Integer containerEntityId;
 
     public SavedRollbackEntry(List<Object> compatList, SavedOrigin origin, boolean preview, RollbackRowSnapshot snapshot) {
+        this(compatList, origin, preview, snapshot, null);
+    }
+
+    public SavedRollbackEntry(List<Object> compatList, SavedOrigin origin, boolean preview, RollbackRowSnapshot snapshot, Integer containerEntityId) {
         this.compatList = compatList;
         this.origin = origin;
         this.preview = preview;
         this.snapshot = snapshot;
+        this.containerEntityId = containerEntityId;
     }
 
     public List<Object> compatList() {
@@ -29,5 +35,9 @@ public final class SavedRollbackEntry {
 
     public RollbackRowSnapshot snapshot() {
         return snapshot;
+    }
+
+    public Integer containerEntityId() {
+        return containerEntityId;
     }
 }

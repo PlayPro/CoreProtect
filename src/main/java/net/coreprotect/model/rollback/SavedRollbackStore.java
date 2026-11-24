@@ -23,7 +23,7 @@ public final class SavedRollbackStore {
         if (sender == null || entry == null || entry.origin() == null || !entry.origin().isCurrent(sender, this)) {
             return false;
         }
-        pruneClearedConnectionsLocked();
+        pruneClearedConnectionsLocked(legacyMirror);
         Object key = entry.origin().senderKey();
         SavedRollbackEntry previous = entries.put(key, entry);
         if (previous != null) {
@@ -31,7 +31,9 @@ public final class SavedRollbackStore {
         }
         byCompatList.put(entry.compatList(), entry);
         if (legacyMirror != null && sender.getName() != null) {
-            legacyMirror.put(sender.getName(), entry.compatList());
+            synchronized (legacyMirror) {
+                legacyMirror.put(sender.getName(), entry.compatList());
+            }
         }
         return true;
     }
@@ -40,7 +42,7 @@ public final class SavedRollbackStore {
         if (sender == null) {
             return null;
         }
-        pruneClearedConnectionsLocked();
+        pruneClearedConnectionsLocked(legacyMirror);
         Object key = SavedOrigin.senderKey(sender);
         SavedRollbackEntry entry = key != null ? entries.get(key) : null;
         if (entry != null) {
@@ -65,7 +67,7 @@ public final class SavedRollbackStore {
         return null;
     }
 
-    public synchronized RollbackRowSnapshot snapshotFor(CommandSender sender, List<Object> savedRollback) {
+    public synchronized SavedRollbackEntry entryFor(CommandSender sender, List<Object> savedRollback) {
         if (savedRollback == null) {
             return null;
         }
@@ -77,7 +79,12 @@ public final class SavedRollbackStore {
         if (key == null || entries.get(key) != entry || !entry.origin().isCurrent(sender, this)) {
             return null;
         }
-        return entry.snapshot();
+        return entry;
+    }
+
+    public synchronized RollbackRowSnapshot snapshotFor(CommandSender sender, List<Object> savedRollback) {
+        SavedRollbackEntry entry = entryFor(sender, savedRollback);
+        return entry != null ? entry.snapshot() : null;
     }
 
     public synchronized boolean isOriginCurrent(CommandSender sender, List<Object> savedRollback) {
@@ -98,7 +105,7 @@ public final class SavedRollbackStore {
         if (sender == null || savedRollback == null) {
             return false;
         }
-        pruneClearedConnectionsLocked();
+        pruneClearedConnectionsLocked(legacyMirror);
         SavedRollbackEntry registered = byCompatList.get(savedRollback);
         if (registered != null) {
             Object key = SavedOrigin.senderKey(sender);
@@ -141,7 +148,7 @@ public final class SavedRollbackStore {
         if (player == null) {
             return;
         }
-        pruneClearedConnectionsLocked();
+        pruneClearedConnectionsLocked(legacyMirror);
         SavedOrigin.PlayerConnectionKey key = new SavedOrigin.PlayerConnectionKey(player);
         SavedRollbackEntry removed = entries.remove(key);
         if (removed != null) {
@@ -161,7 +168,9 @@ public final class SavedRollbackStore {
         entries.clear();
         byCompatList.clear();
         if (legacyMirror != null) {
-            legacyMirror.clear();
+            synchronized (legacyMirror) {
+                legacyMirror.clear();
+            }
         }
     }
 
@@ -177,14 +186,28 @@ public final class SavedRollbackStore {
         }
     }
 
-    private void pruneClearedConnectionsLocked() {
+    private void pruneClearedConnectionsLocked(Map<String, List<Object>> legacyMirror) {
         Iterator<Map.Entry<Object, SavedRollbackEntry>> iterator = entries.entrySet().iterator();
         while (iterator.hasNext()) {
             Map.Entry<Object, SavedRollbackEntry> mapEntry = iterator.next();
             Object key = mapEntry.getKey();
             if (key instanceof SavedOrigin.PlayerConnectionKey && ((SavedOrigin.PlayerConnectionKey) key).isCleared()) {
-                byCompatList.remove(mapEntry.getValue().compatList());
+                SavedRollbackEntry pruned = mapEntry.getValue();
+                byCompatList.remove(pruned.compatList());
                 iterator.remove();
+                if (legacyMirror != null) {
+                    String senderName = pruned.origin() != null ? pruned.origin().senderName() : null;
+                    synchronized (legacyMirror) {
+                        if (senderName != null) {
+                            if (legacyMirror.get(senderName) == pruned.compatList()) {
+                                legacyMirror.remove(senderName);
+                            }
+                        }
+                        else {
+                            legacyMirror.values().removeIf(value -> value == pruned.compatList());
+                        }
+                    }
+                }
             }
         }
     }

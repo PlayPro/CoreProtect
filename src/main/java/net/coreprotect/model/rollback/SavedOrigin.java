@@ -19,6 +19,7 @@ import net.coreprotect.services.CoreProtectRuntime;
 
 public final class SavedOrigin {
     private final Object senderKey;
+    private final String senderName;
     private final WeakReference<Player> playerRef;
     private final boolean wasOnlineAtCapture;
     private final long storeGeneration;
@@ -34,12 +35,13 @@ public final class SavedOrigin {
     private final String sqliteFile;
     private final String duckdbFile;
 
-    private SavedOrigin(Object senderKey, WeakReference<Player> playerRef, boolean wasOnlineAtCapture,
+    private SavedOrigin(Object senderKey, String senderName, WeakReference<Player> playerRef, boolean wasOnlineAtCapture,
             long storeGeneration, boolean serverRunningAtCapture, CoreProtectRuntime capturedRuntime,
             boolean runtimeActiveAtCapture, long runtimeFenceGeneration, Object runtimeDatabaseHandle,
             Config configSnapshot, DatabaseType databaseType, String tablePrefix, HikariDataSource pool,
             String sqliteFile, String duckdbFile) {
         this.senderKey = senderKey;
+        this.senderName = senderName;
         this.playerRef = playerRef;
         this.wasOnlineAtCapture = wasOnlineAtCapture;
         this.storeGeneration = storeGeneration;
@@ -58,6 +60,7 @@ public final class SavedOrigin {
 
     public static SavedOrigin capture(CommandSender sender, long storeGeneration) {
         Object key = senderKey(sender);
+        String name = sender != null ? sender.getName() : null;
         WeakReference<Player> playerRef = sender instanceof Player ? new WeakReference<>((Player) sender) : null;
         boolean online = sender instanceof Player && ((Player) sender).isOnline();
         CoreProtectRuntime runtime = CoreProtectRuntime.hasBoundActiveRuntime() ? CoreProtectRuntime.active() : null;
@@ -66,6 +69,7 @@ public final class SavedOrigin {
         Object dbHandle = runtime != null ? runtime.databaseHandle() : null;
         return new SavedOrigin(
                 key,
+                name,
                 playerRef,
                 online,
                 storeGeneration,
@@ -84,6 +88,10 @@ public final class SavedOrigin {
 
     public Object senderKey() {
         return senderKey;
+    }
+
+    public String senderName() {
+        return senderName;
     }
 
     public boolean isCurrent(CommandSender sender, SavedRollbackStore store) {

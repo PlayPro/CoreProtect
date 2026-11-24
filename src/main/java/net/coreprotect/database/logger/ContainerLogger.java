@@ -80,7 +80,7 @@ public class ContainerLogger {
             boolean duplicateSuppression = Config.getConfig(location.getWorld()).DUPLICATE_SUPPRESSION;
 
             // Check if this is a dispenser with no actual changes
-            if (duplicateSuppression && "#dispenser".equals(player) && Queue.getForceContainerSize(loggingContainerId) == 0 && ItemUtils.compareContainers(oldInventory, newInventory)) {
+            if (duplicateSuppression && ("#dispenser".equals(player) || "#dropper".equals(player)) && Queue.getForceContainerSize(loggingContainerId) == 0 && ItemUtils.compareContainers(oldInventory, newInventory)) {
                 recordDispenserUnchanged(location);
                 if (capture != null) {
                     capture.accept(new PreparedTransaction(type, faceData, location, new ItemStack[0], new ItemStack[0]));
@@ -91,7 +91,7 @@ public class ContainerLogger {
                 return;
             }
 
-            if (duplicateSuppression && "#dispenser".equals(player)) {
+            if (duplicateSuppression && ("#dispenser".equals(player) || "#dropper".equals(player))) {
                 String locationKey = HopperTransactionUtils.getTransactionId(location);
                 ConfigHandler.dispenserPending.remove(locationKey);
                 ConfigHandler.dispenserNoChange.remove(locationKey);

@@ -1,6 +1,7 @@
 package net.coreprotect.listener.block;
 
 import java.util.Arrays;
+import java.util.Objects;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -14,6 +15,7 @@ import org.bukkit.block.data.type.Dispenser;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockDispenseArmorEvent;
 import org.bukkit.event.block.BlockDispenseEvent;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -48,7 +50,7 @@ public final class BlockDispenseListener extends Queue implements Listener {
                 Dispenser dispenser = (Dispenser) blockData;
                 Material material = item.getType();
                 Material type = Material.AIR;
-                String user = "#dispenser";
+                String user = block.getType() == Material.DROPPER ? "#dropper" : "#dispenser";
                 boolean forceItem = true;
 
                 Block newBlock = block.getRelative(dispenser.getFacing());
@@ -107,15 +109,10 @@ public final class BlockDispenseListener extends Queue implements Listener {
                 Material previousType = newBlock.getType();
                 Material oldLiquid = targetLiquid(previousType, newBlockData);
                 boolean draining = material == Material.BUCKET;
-                if (type == Material.FIRE && (!config.BLOCK_PLACE || !config.BLOCK_IGNITE || !(newBlockData instanceof Lightable))) {
-                    return;
-                }
-                else if (type != Material.FIRE && (!config.BUCKETS || (draining ? !config.BLOCK_BREAK : !config.BLOCK_PLACE)
-                        || !allowsLiquid(config, draining ? oldLiquid : type))) {
-                    return;
-                }
-
                 if (type == Material.FIRE) { // lit a lightable block
+                    if (!config.BLOCK_PLACE || !config.BLOCK_IGNITE || !(newBlockData instanceof Lightable)) {
+                        return;
+                    }
                     type = newBlock.getType();
                     if (BlockGroup.LIGHTABLES.contains(type)) {
                         Lightable lightable = (Lightable) newBlockData;
@@ -125,6 +122,9 @@ public final class BlockDispenseListener extends Queue implements Listener {
                     }
                 }
                 else if (dispenseRelative && !type.equals(Material.AIR)) {
+                    if (!config.BUCKETS || !config.BLOCK_PLACE || !allowsLiquid(config, type)) {
+                        return;
+                    }
                     BlockState blockState = newBlock.getState();
                     Material previous = oldLiquid != Material.AIR ? oldLiquid : previousType;
                     if (BlockUtils.isAir(previous) || (type == Material.WATER && newBlockData instanceof Waterlogged && oldLiquid == Material.AIR)) {
@@ -136,14 +136,64 @@ public final class BlockDispenseListener extends Queue implements Listener {
                     queueBlockPlaceValidate(user, blockState, newBlock, blockState, type, 1, 1, null, 0);
                 }
                 else if (dispenseRelative && draining && oldLiquid != Material.AIR) {
+                    if (!config.BUCKETS || !config.BLOCK_BREAK || !allowsLiquid(config, oldLiquid)) {
+                        return;
+                    }
                     BlockState blockState = newBlock.getState();
                     if (config.DUPLICATE_SUPPRESSION && shouldSuppressDispenseLiquidDuplicate(newBlock, oldLiquid, Material.AIR)) {
                         return;
                     }
                     queueBucketRemovalValidate(user, newBlock, blockState);
                 }
+                else if (dispenseRelative && config.BLOCK_PLACE && !(event instanceof BlockDispenseArmorEvent)
+                        && material != Material.TNT
+                        && (BlockUtils.isAir(previousType) || newBlock.isLiquid() || BlockUtils.passableBlock(newBlock))
+                        && BlockUtils.isBlock(material)) {
+                    BlockState previousState = newBlock.getState();
+                    String previousDataString = newBlockData.getAsString();
+                    queueBlockPlacementValidate(user, config, newBlock, previousState, previousDataString);
+                }
             }
         }
+    }
+
+    private static void queueBlockPlacementValidate(String user, Config config, Block block, BlockState previousState, String previousDataString) {
+        Material previousType = previousState.getType();
+        BlockData previousBlockData = previousState.getBlockData();
+        boolean wasWaterlogged = previousBlockData instanceof Waterlogged && ((Waterlogged) previousBlockData).isWaterlogged();
+
+        Scheduler.scheduleSyncDelayedTask(CoreProtect.getInstance(), () -> {
+            try {
+                Material currentType = block.getType();
+                if (BlockUtils.isAir(currentType)) {
+                    return;
+                }
+
+                BlockData currentBlockData = block.getBlockData();
+                String currentDataString = currentBlockData.getAsString();
+                if (currentType == previousType && Objects.equals(previousDataString, currentDataString)) {
+                    return;
+                }
+
+                BlockState replacedState = previousState;
+                if (BlockUtils.isAir(previousType) || !config.BLOCK_BREAK
+                        || (previousType == Material.WATER && !wasWaterlogged && currentBlockData instanceof Waterlogged && ((Waterlogged) currentBlockData).isWaterlogged())) {
+                    replacedState = null;
+                }
+
+                if (config.BLOCK_MOVEMENT) {
+                    Block sourceBlock = BlockUtil.gravityScan(block.getLocation(), currentType, user);
+                    if (!sourceBlock.equals(block)) {
+                        CacheHandler.recordBlockSource(block.getWorld(), block.getX(), block.getY(), block.getZ(), user, currentType);
+                    }
+                }
+
+                Queue.queueBlockPlace(user, block.getState(), currentType, replacedState, null, -1, 0, currentDataString);
+            }
+            catch (Exception e) {
+                ErrorReporter.report(e);
+            }
+        }, block.getLocation(), 0);
     }
 
     private static void queueBucketRemovalValidate(String user, Block block, BlockState blockState) {

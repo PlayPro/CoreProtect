@@ -93,7 +93,7 @@ public final class InventoryChangeListener implements Listener {
             return;
         }
         if (ItemUtils.compareContainers(before, after)) {
-            if ("#dispenser".equals(user) && Config.getConfig(location.getWorld()).DUPLICATE_SUPPRESSION) {
+            if (("#dispenser".equals(user) || "#dropper".equals(user)) && Config.getConfig(location.getWorld()).DUPLICATE_SUPPRESSION) {
                 ContainerLogger.recordDispenserUnchanged(location);
             }
             return;

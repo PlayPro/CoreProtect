@@ -84,7 +84,7 @@ public final class BlockPreDispenseListener extends Queue implements Listener {
             }
 
             // Process the inventory transaction
-            String user = "#dispenser";
+            String user = block.getType() == Material.DROPPER ? "#dropper" : "#dispenser";
             BlockState blockState = PaperAdapter.ADAPTER.getBlockState(block, false);
             ItemStack[] inventory = ((InventoryHolder) blockState).getInventory().getStorageContents();
             InventoryChangeListener.inventoryTransaction(user, blockState, inventory);

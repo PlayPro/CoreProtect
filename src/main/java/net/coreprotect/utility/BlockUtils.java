@@ -355,6 +355,10 @@ public class BlockUtils {
         }
     }
 
+    public static boolean isBlock(Material type) {
+        return type != null && type.isBlock();
+    }
+
     public static boolean solidBlock(Material type) {
         return type.isSolid();
     }

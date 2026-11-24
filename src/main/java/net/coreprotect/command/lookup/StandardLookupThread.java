@@ -28,6 +28,7 @@ import org.bukkit.command.CommandSender;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.Lookup;
+import net.coreprotect.database.LookupRaw;
 import net.coreprotect.database.lookup.EntityInteractionLookup;
 import net.coreprotect.database.rollback.RollbackUtil;
 import net.coreprotect.database.statement.EntitySpawnStatement;
@@ -252,10 +253,28 @@ public class StandardLookupThread implements Runnable {
                     boolean checkRows = true;
                     LookupPage lookupPage = null;
                     List<LookupSummaryRow> summaryRows = null;
-                    LookupCursor cursor = previousSession != null && outputMode == LookupOutputMode.DETAIL && ConfigHandler.databaseType.isColumnar()
-                            ? previousSession.cursor : null;
+                    int branch = LookupRaw.resolveLookupBranch(actions, entityContainerId, true);
+                    LookupCursor previousCursor = previousSession != null ? previousSession.cursor : null;
+                    boolean consecutiveDetailCursor = outputMode == LookupOutputMode.DETAIL
+                            && ConfigHandler.databaseType.isColumnar()
+                            && page > 1
+                            && previousSession != null
+                            && previousSession.request.outputMode == LookupOutputMode.DETAIL
+                            && previousCursor != null
+                            && previousCursor.getPage() == page - 1
+                            && previousCursor.getPageSize() == displayResults
+                            && (previousCursor.getLookupBranch() < 0 || previousCursor.getLookupBranch() == branch);
+                    LookupCursor cursor = consecutiveDetailCursor ? previousCursor : null;
 
-                    if (previousSession != null && page > 1) {
+                    if (cursor != null && cursor.getTotalRows() >= 0L) {
+                        rowData = previousSession.rowCounts();
+                        rows = cursor.getTotalRows();
+                        rowData[4] = rows;
+                        if (pageStart < rows) {
+                            checkRows = false;
+                        }
+                    }
+                    else if (previousSession != null && page > 1 && previousSession.request.outputMode == outputMode) {
                         rowData = previousSession.rowCounts();
                         rows = rowData[4];
                         if (outputMode == LookupOutputMode.SUMMARY) {
@@ -298,9 +317,7 @@ public class StandardLookupThread implements Runnable {
                     if (lookupPage == null && outputMode == LookupOutputMode.DETAIL && ConfigHandler.databaseType.isColumnar() && pageStart < rows) {
                         lookupPage = Lookup.performLookupPage(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, (int) pageStart, displayResults, rows, cursor, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
                     }
-                    if (lookupPage != null) {
-                        cursor = lookupPage.getNextCursor();
-                    }
+                    cursor = lookupPage != null ? lookupPage.getNextCursor() : null;
                     if (outputMode == LookupOutputMode.COUNT) {
                         outputRowCount(rows);
                     }

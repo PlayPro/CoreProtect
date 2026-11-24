@@ -104,8 +104,10 @@ public class LookupRaw extends Queue {
             throw new IllegalArgumentException("Lookup pages require a positive size and non-negative offset");
         }
         long currentPage = (long) limitOffset / limitCount + 1L;
+        int branch = resolveLookupBranch(actionList, entityContainerId, lookup);
         if (cursor != null && (knownTotalRows < 0L || limitOffset == 0 || limitOffset % limitCount != 0
-                || cursor.getNextPage() != currentPage || cursor.getPageSize() != limitCount)) {
+                || cursor.getPage() != currentPage - 1 || cursor.getPageSize() != limitCount
+                || (cursor.getLookupBranch() >= 0 && cursor.getLookupBranch() != branch))) {
             cursor = null;
         }
 
@@ -161,7 +163,7 @@ public class LookupRaw extends Queue {
                 return new RawLookupPage(totalRows, Collections.emptyList(), null);
             }
             LookupCursor nextCursor = foundPageRow && currentPage < Integer.MAX_VALUE
-                    ? new LookupCursor((int) currentPage + 1, limitCount, cursorTime, cursorSource, cursorRowId, orderByTime) : null;
+                    ? new LookupCursor((int) currentPage, limitCount, cursorTime, cursorSource, cursorRowId, orderByTime, totalRows, branch) : null;
             return new RawLookupPage(totalRows, rows, nextCursor);
         }
         catch (Exception exception) {
@@ -187,6 +189,83 @@ public class LookupRaw extends Queue {
 
     protected static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId) {
         return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, null, true, explicitWorldId);
+    }
+
+    public static int resolveLookupBranch(List<Integer> actionList, Integer entityContainerId, boolean lookup) {
+        List<Integer> actions = actionList == null ? Collections.emptyList() : actionList;
+        boolean containerLookup = actions.contains(LookupActions.CONTAINER) || actions.contains(LookupActions.INSPECT_CONTAINER);
+        boolean chatLookup = actions.contains(LookupActions.CHAT);
+        boolean commandLookup = actions.contains(LookupActions.COMMAND);
+        boolean messageLookup = !containerLookup && (chatLookup || commandLookup);
+        boolean sessionLookup = !containerLookup && !messageLookup && actions.contains(LookupActions.SESSION);
+        boolean usernameLookup = !containerLookup && !messageLookup && !sessionLookup && actions.contains(LookupActions.USERNAME);
+        boolean signLookup = !containerLookup && !messageLookup && !sessionLookup && !usernameLookup && actions.contains(LookupActions.SIGN);
+        boolean inventoryQuery = LookupActions.isInventoryLookup(actions);
+        boolean itemOnly = actions.contains(LookupActions.ITEM) && !containerLookup;
+        boolean standardActionLookup = !containerLookup && !actions.contains(LookupActions.ITEM)
+                && !chatLookup && !commandLookup && !sessionLookup && !usernameLookup && !signLookup;
+        boolean includeEntityInteractions = lookup && standardActionLookup && (actions.isEmpty() || actions.contains(LookupActions.INTERACTION));
+        boolean includeEntityContainers = entityContainerId != null || actions.contains(LookupActions.CONTAINER) || inventoryQuery || (lookup && actions.isEmpty());
+
+        int branch = 0;
+        if (lookup) {
+            branch |= 1 << 0;
+        }
+        if (entityContainerId != null) {
+            branch |= 1 << 1;
+        }
+        if (containerLookup) {
+            branch |= 1 << 2;
+        }
+        if (inventoryQuery) {
+            branch |= 1 << 3;
+        }
+        if (itemOnly) {
+            branch |= 1 << 4;
+        }
+        if (chatLookup && !containerLookup) {
+            branch |= 1 << 5;
+        }
+        if (commandLookup && !containerLookup) {
+            branch |= 1 << 6;
+        }
+        if (sessionLookup) {
+            branch |= 1 << 7;
+        }
+        if (usernameLookup) {
+            branch |= 1 << 8;
+        }
+        if (signLookup) {
+            branch |= 1 << 9;
+        }
+        if (includeEntityInteractions) {
+            branch |= 1 << 10;
+        }
+        if (includeEntityContainers) {
+            branch |= 1 << 11;
+        }
+        if (standardActionLookup && actions.isEmpty()) {
+            branch |= 1 << 12;
+        }
+        if (standardActionLookup && !actions.isEmpty()) {
+            branch |= 1 << 13;
+        }
+        if (actions.contains(LookupActions.BLOCK_BREAK)) {
+            branch |= 1 << 14;
+        }
+        if (actions.contains(LookupActions.BLOCK_PLACE)) {
+            branch |= 1 << 15;
+        }
+        if (actions.contains(LookupActions.INTERACTION)) {
+            branch |= 1 << 16;
+        }
+        if (actions.contains(LookupActions.ENTITY_KILL)) {
+            branch |= 1 << 17;
+        }
+        if (actions.contains(LookupActions.ENTITY_SPAWN)) {
+            branch |= 1 << 18;
+        }
+        return branch;
     }
 
     private static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, Map<Integer, List<PageRow>> pageRows, boolean managePause, int explicitWorldId) {

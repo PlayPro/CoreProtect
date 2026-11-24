@@ -19,12 +19,14 @@ class StructureGrowthProcess {
             BlockState block = (BlockState) object;
             List<BlockState> blockStates = QueuePayload.detail(Consumer.consumerObjects.get(processId).get(id));
             if (blockStates != null) {
-                String resultData = Lookup.whoPlacedCache(block);
-                if (resultData.isEmpty()) {
-                    resultData = Lookup.whoPlaced(statement, block);
-                }
-                if (resultData.length() > 0) {
-                    user = resultData;
+                if (user.startsWith("#")) {
+                    String resultData = Lookup.whoPlacedCache(block);
+                    if (resultData.isEmpty()) {
+                        resultData = Lookup.whoPlaced(statement, block);
+                    }
+                    if (resultData.length() > 0) {
+                        user = resultData;
+                    }
                 }
                 int count = 0;
                 for (BlockState blockState : blockStates) {

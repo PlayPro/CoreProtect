@@ -4,6 +4,7 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 
 import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
 
@@ -70,15 +71,21 @@ public class BlockLookup {
                 return result;
             }
 
+            World world = block.getWorld();
+            String worldName = world == null ? null : world.getName();
+            Integer worldId = worldName == null ? null : ConfigHandler.worlds.get(worldName);
+            if (worldId == null) {
+                return result;
+            }
+
             int x = block.getX();
             int y = block.getY();
             int z = block.getZ();
-            int worldId = WorldUtils.getWorldId(block.getWorld().getName());
 
             String cords = "" + x + "." + y + "." + z + "." + worldId + "";
             Object[] data = CacheHandler.lookupCache.get(cords);
 
-            if (data != null) {
+            if (data != null && data[1] instanceof String) {
                 result = (String) data[1];
             }
         }

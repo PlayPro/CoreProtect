@@ -14,6 +14,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.Sign;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.block.data.type.Candle;
 import org.bukkit.block.data.type.PointedDripstone;
 import org.bukkit.entity.Axolotl;
 import org.bukkit.entity.Entity;
@@ -205,6 +206,15 @@ public class Bukkit_v1_17 extends BukkitAdapter {
         }
 
         return super.isAttached(block, scanBlock, blockData, scanMin);
+    }
+
+    @Override
+    public boolean canIncrementBlockCount(BlockData blockData) {
+        if (blockData instanceof Candle) {
+            Candle candle = (Candle) blockData;
+            return candle.getCandles() < candle.getMaximumCandles();
+        }
+        return super.canIncrementBlockCount(blockData);
     }
 
     @Override

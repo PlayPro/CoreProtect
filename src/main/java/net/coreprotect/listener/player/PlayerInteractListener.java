@@ -10,6 +10,7 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Chest;
 import org.bukkit.block.DoubleChest;
@@ -23,6 +24,10 @@ import org.bukkit.block.data.Waterlogged;
 import org.bukkit.block.data.type.Bed;
 import org.bukkit.block.data.type.Bed.Part;
 import org.bukkit.block.data.type.Cake;
+import org.bukkit.block.data.type.Scaffolding;
+import org.bukkit.block.data.type.SeaPickle;
+import org.bukkit.block.data.type.Slab;
+import org.bukkit.block.data.type.Snow;
 import org.bukkit.block.data.type.TurtleEgg;
 import org.bukkit.entity.EnderCrystal;
 import org.bukkit.entity.Entity;
@@ -37,6 +42,7 @@ import org.bukkit.inventory.BlockInventoryHolder;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.util.Vector;
 
 import net.coreprotect.CoreProtect;
 import net.coreprotect.bukkit.BukkitAdapter;
@@ -282,14 +288,21 @@ public final class PlayerInteractListener implements Listener {
                 }
                 else {
                     if (shouldInspect(event)) {
-                        final BlockState finalBlock = event.getClickedBlock().getRelative(event.getBlockFace()).getState();
+                        final Block clickedBlock = event.getClickedBlock();
+                        final BlockFace face = event.getBlockFace();
+                        final Block fallbackBlock = face == null ? clickedBlock : clickedBlock.getRelative(face);
+                        final Block targetBlock = resolveInspectPlacementTarget(event, clickedBlock);
+                        final BlockState finalBlock = targetBlock.getState();
                         blockInspector.performAirBlockLookup(player, finalBlock);
 
                         ItemUtils.updateInventory(event.getPlayer());
+                        if (!targetBlock.equals(clickedBlock) && !targetBlock.equals(fallbackBlock)) {
+                            player.sendBlockChange(targetBlock.getLocation(), targetBlock.getBlockData());
+                        }
 
                         if (event.hasItem()) {
                             Material eventItem = event.getItem().getType();
-                            if (eventItem.isBlock() && (eventItem.createBlockData() instanceof Bisected)) {
+                            if (BlockUtils.isBlock(eventItem) && (eventItem.createBlockData() instanceof Bisected)) {
                                 int x = finalBlock.getX();
                                 int y = finalBlock.getY();
                                 int z = finalBlock.getZ();
@@ -298,7 +311,7 @@ public final class PlayerInteractListener implements Listener {
                                     Block blockBisected = world.getBlockAt(x, y + 1, z);
                                     player.sendBlockChange(blockBisected.getLocation(), blockBisected.getBlockData());
                                 }
-                                int worldMinHeight = BukkitAdapter.ADAPTER.getMinHeight(world);
+                                int worldMinHeight = BukkitAdapter.ADAPTER != null ? BukkitAdapter.ADAPTER.getMinHeight(world) : 0;
                                 if (y > worldMinHeight) {
                                     Block blockBisected = world.getBlockAt(x, y - 1, z);
                                     player.sendBlockChange(blockBisected.getLocation(), blockBisected.getBlockData());
@@ -311,6 +324,136 @@ public final class PlayerInteractListener implements Listener {
                 }
             }
         }
+    }
+
+    private static Block resolveInspectPlacementTarget(PlayerInteractEvent event, Block clickedBlock) {
+        BlockFace face = event.getBlockFace();
+        Block fallback = face == null ? clickedBlock : clickedBlock.getRelative(face);
+        if (!event.hasItem()) {
+            return fallback;
+        }
+
+        ItemStack item = event.getItem();
+        if (item == null) {
+            return fallback;
+        }
+
+        Material heldType = item.getType();
+        if (BlockUtils.isAir(heldType) || !BlockUtils.isBlock(heldType)) {
+            return fallback;
+        }
+
+        if ((heldType == Material.LILY_PAD || "FROG_SPAWN".equals(heldType.name())) && clickedBlock.isLiquid()) {
+            return clickedBlock.getRelative(BlockFace.UP);
+        }
+
+        if (heldType == Material.SCAFFOLDING && clickedBlock.getType() == Material.SCAFFOLDING) {
+            return resolveScaffoldingPlacementTarget(event.getPlayer(), clickedBlock, face, fallback);
+        }
+
+        if (isBlockReplaceable(clickedBlock)) {
+            return clickedBlock;
+        }
+
+        if (canMergeIntoClickedBlock(event, clickedBlock, heldType, face)) {
+            return clickedBlock;
+        }
+
+        return fallback;
+    }
+
+    private static Block resolveScaffoldingPlacementTarget(Player player, Block clickedBlock, BlockFace face, Block fallback) {
+        BlockFace direction;
+        if (player != null && player.isSneaking()) {
+            direction = face;
+        }
+        else if (face == BlockFace.UP) {
+            direction = player != null ? player.getFacing() : BlockFace.UP;
+        }
+        else {
+            direction = BlockFace.UP;
+        }
+
+        if (direction == null) {
+            return fallback;
+        }
+
+        int maxDist = 7;
+        BlockData clickedData = clickedBlock.getBlockData();
+        if (clickedData instanceof Scaffolding) {
+            int dataMax = ((Scaffolding) clickedData).getMaximumDistance();
+            if (dataMax > 0) {
+                maxDist = dataMax;
+            }
+        }
+
+        World world = clickedBlock.getWorld();
+        int minHeight = world != null && BukkitAdapter.ADAPTER != null ? BukkitAdapter.ADAPTER.getMinHeight(world) : 0;
+        int maxHeight = world != null ? world.getMaxHeight() : 320;
+        int maxSteps = direction.getModY() == 0 ? maxDist : Math.max(1, maxHeight - minHeight);
+        Block cursor = clickedBlock.getRelative(direction);
+        for (int step = 0; step < maxSteps; step++) {
+            int y = cursor.getY();
+            if (y < minHeight || y >= maxHeight) {
+                return fallback;
+            }
+            if (cursor.getType() != Material.SCAFFOLDING) {
+                return isBlockReplaceable(cursor) ? cursor : fallback;
+            }
+            cursor = cursor.getRelative(direction);
+        }
+        return fallback;
+    }
+
+    private static boolean canMergeIntoClickedBlock(PlayerInteractEvent event, Block clickedBlock, Material heldType, BlockFace face) {
+        BlockData data = clickedBlock.getBlockData();
+        if (heldType == Material.SNOW && clickedBlock.getType() == Material.SNOW && data instanceof Snow) {
+            Snow snow = (Snow) data;
+            return face == BlockFace.UP && snow.getLayers() < snow.getMaximumLayers();
+        }
+        if (heldType == clickedBlock.getType() && data instanceof Slab) {
+            Slab slab = (Slab) data;
+            if (slab.getType() == Slab.Type.DOUBLE) {
+                return false;
+            }
+            if (face == BlockFace.UP) {
+                return slab.getType() == Slab.Type.BOTTOM;
+            }
+            if (face == BlockFace.DOWN) {
+                return slab.getType() == Slab.Type.TOP;
+            }
+            Vector clickedPos = BukkitAdapter.ADAPTER != null ? BukkitAdapter.ADAPTER.getClickedPosition(event) : null;
+            if (clickedPos == null) {
+                return false;
+            }
+            double y = clickedPos.getY();
+            double hitY = (y >= 0.0 && y <= 1.0) ? y : y - clickedBlock.getY();
+            return slab.getType() == Slab.Type.BOTTOM ? hitY > 0.5 : hitY <= 0.5;
+        }
+        if (heldType == clickedBlock.getType()) {
+            if (data instanceof SeaPickle) {
+                SeaPickle pickle = (SeaPickle) data;
+                return pickle.getPickles() < pickle.getMaximumPickles();
+            }
+            if (data instanceof TurtleEgg) {
+                TurtleEgg egg = (TurtleEgg) data;
+                return egg.getEggs() < egg.getMaximumEggs();
+            }
+            if (BukkitAdapter.ADAPTER != null && BukkitAdapter.ADAPTER.canIncrementBlockCount(data)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isBlockReplaceable(Block block) {
+        if (PaperAdapter.ADAPTER != null) {
+            return PaperAdapter.ADAPTER.isReplaceable(block);
+        }
+        if (BukkitAdapter.ADAPTER != null) {
+            return BukkitAdapter.ADAPTER.isReplaceable(block);
+        }
+        return BukkitAdapter.isBasicReplaceable(block);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

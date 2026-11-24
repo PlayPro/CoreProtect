@@ -41,6 +41,8 @@ public interface PaperInterface {
 
     public boolean isAttached(Block block, Block scanBlock, BlockData blockData, int scanMin);
 
+    public boolean isReplaceable(Block block);
+
     public CompletableFuture<Boolean> teleportAsync(Entity entity, Location location);
 
     public void prefetchChunk(World world, int chunkX, int chunkZ);

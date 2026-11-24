@@ -36,6 +36,7 @@ import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.MerchantRecipe;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.util.Vector;
 
 /**
  * Interface for Bukkit API compatibility across different Minecraft versions.
@@ -62,6 +63,14 @@ public interface BukkitInterface {
      * @return true if the block is attached, false otherwise
      */
     boolean isAttached(Block block, Block scanBlock, BlockData blockData, int scanMin);
+
+    boolean isReplaceable(Block block);
+
+    Vector getClickedPosition(PlayerInteractEvent event);
+
+    default boolean canIncrementBlockCount(BlockData blockData) {
+        return false;
+    }
 
     /**
      * Gets the minimum height of a world.

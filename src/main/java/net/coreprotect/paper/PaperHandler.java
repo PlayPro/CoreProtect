@@ -33,6 +33,7 @@ public class PaperHandler extends PaperAdapter {
     private volatile boolean supportsVillagerReputations = true;
     private volatile boolean supportsVillagerRestocks = true;
     private volatile boolean supportsTradeDiscounts = true;
+    private volatile boolean supportsBlockReplaceable = true;
 
     @Override
     public LivingEntity getFireworkRider(Firework firework) {
@@ -97,6 +98,22 @@ public class PaperHandler extends PaperAdapter {
         }
 
         return block.getState();
+    }
+
+    @Override
+    public boolean isReplaceable(Block block) {
+        if (block == null) {
+            return false;
+        }
+        if (supportsBlockReplaceable) {
+            try {
+                return block.isReplaceable();
+            }
+            catch (LinkageError ignored) {
+                supportsBlockReplaceable = false;
+            }
+        }
+        return super.isReplaceable(block);
     }
 
     @Override

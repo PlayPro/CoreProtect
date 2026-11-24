@@ -124,6 +124,11 @@ public class PaperAdapter implements PaperInterface {
     }
 
     @Override
+    public boolean isReplaceable(Block block) {
+        return BukkitAdapter.ADAPTER != null ? BukkitAdapter.ADAPTER.isReplaceable(block) : BukkitAdapter.isBasicReplaceable(block);
+    }
+
+    @Override
     public CompletableFuture<Boolean> teleportAsync(Entity entity, Location location) {
         return CompletableFuture.completedFuture(entity.teleport(location));
     }

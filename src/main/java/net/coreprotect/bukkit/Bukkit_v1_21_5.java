@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.Set;
 
 import org.bukkit.Material;
+import org.bukkit.block.data.BlockData;
+import org.bukkit.block.data.Segmentable;
 import org.bukkit.entity.Chicken;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
@@ -16,6 +18,8 @@ import net.coreprotect.model.BlockGroup;
  * Bukkit adapter implementation for Minecraft 1.21.5.
  */
 public class Bukkit_v1_21_5 extends Bukkit_v1_21 {
+
+    private static volatile boolean supportsSegmentable = true;
 
     public Bukkit_v1_21_5() {
         Set<Material> groundPlants = Set.of(Material.BUSH, Material.FIREFLY_BUSH, Material.SHORT_DRY_GRASS, Material.TALL_DRY_GRASS, Material.LEAF_LITTER);
@@ -67,6 +71,22 @@ public class Bukkit_v1_21_5 extends Bukkit_v1_21 {
         }
 
         return super.setEntityMeta(entity, value, count);
+    }
+
+    @Override
+    public boolean canIncrementBlockCount(BlockData blockData) {
+        if (supportsSegmentable) {
+            try {
+                if (blockData instanceof Segmentable) {
+                    Segmentable segmentable = (Segmentable) blockData;
+                    return segmentable.getSegmentAmount() < segmentable.getMaximumSegmentAmount();
+                }
+            }
+            catch (LinkageError ignored) {
+                supportsSegmentable = false;
+            }
+        }
+        return super.canIncrementBlockCount(blockData);
     }
 
 }

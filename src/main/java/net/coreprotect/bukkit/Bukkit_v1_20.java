@@ -4,18 +4,23 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.DyeColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Tag;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.ChiseledBookshelf;
 import org.bukkit.block.Sign;
 import org.bukkit.block.TileState;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.block.data.type.FlowerBed;
 import org.bukkit.block.data.type.PitcherCrop;
+import org.bukkit.block.data.type.Snow;
 import org.bukkit.block.sign.Side;
 import org.bukkit.block.sign.SignSide;
 import org.bukkit.entity.Arrow;
@@ -48,6 +53,7 @@ import net.coreprotect.utility.MaterialUtils;
 public class Bukkit_v1_20 extends Bukkit_v1_19 {
 
     private static final int PITCHER_CROP_DOUBLE_AGE = 3;
+    private static final NamespacedKey REPLACEABLE_TAG_KEY = NamespacedKey.minecraft("replaceable");
     private static final boolean HAS_SIGN_TILE_UPDATE = hasPublicMethod(Player.class, "sendBlockUpdate", Location.class, TileState.class);
     private static final boolean HAS_CLICKED_POSITION = hasPublicMethod(PlayerInteractEvent.class, "getClickedPosition")
             && hasPublicMethod(ChiseledBookshelf.class, "getSlot", Vector.class);
@@ -260,6 +266,37 @@ public class Bukkit_v1_20 extends Bukkit_v1_19 {
     @Override
     public boolean isBookshelfBook(Material material) {
         return Tag.ITEMS_BOOKSHELF_BOOKS.isTagged(material);
+    }
+
+    @Override
+    public boolean isReplaceable(Block block) {
+        if (block == null) {
+            return false;
+        }
+        Tag<Material> replaceable = Bukkit.getTag(Tag.REGISTRY_BLOCKS, REPLACEABLE_TAG_KEY, Material.class);
+        if (replaceable != null) {
+            Material type = block.getType();
+            if (type == Material.SNOW) {
+                BlockData blockData = block.getBlockData();
+                return blockData instanceof Snow && ((Snow) blockData).getLayers() == 1;
+            }
+            return replaceable.isTagged(type);
+        }
+        return super.isReplaceable(block);
+    }
+
+    @Override
+    public Vector getClickedPosition(PlayerInteractEvent event) {
+        return HAS_CLICKED_POSITION && event != null ? event.getClickedPosition() : null;
+    }
+
+    @Override
+    public boolean canIncrementBlockCount(BlockData blockData) {
+        if (blockData instanceof FlowerBed) {
+            FlowerBed flowerBed = (FlowerBed) blockData;
+            return flowerBed.getFlowerAmount() < flowerBed.getMaximumFlowerAmount();
+        }
+        return super.canIncrementBlockCount(blockData);
     }
 
     @Override

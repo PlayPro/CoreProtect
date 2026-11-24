@@ -26,6 +26,9 @@ import org.bukkit.block.Sign;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.Directional;
 import org.bukkit.block.data.FaceAttachable;
+import org.bukkit.block.data.type.SeaPickle;
+import org.bukkit.block.data.type.Snow;
+import org.bukkit.block.data.type.TurtleEgg;
 import org.bukkit.entity.Arrow;
 import org.bukkit.entity.AbstractArrow;
 import org.bukkit.entity.Boat;
@@ -50,6 +53,7 @@ import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.potion.PotionData;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionType;
+import org.bukkit.util.Vector;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.utility.AdapterMethods;
@@ -453,6 +457,79 @@ public class BukkitAdapter implements BukkitInterface {
         }
 
         return true; // unvalidated attachments default to true
+    }
+
+    @Override
+    public boolean isReplaceable(Block block) {
+        return isBasicReplaceable(block);
+    }
+
+    public static boolean isBasicReplaceable(Block block) {
+        if (block == null) {
+            return false;
+        }
+        Material type = block.getType();
+        if (BlockUtils.isAir(type) || block.isLiquid()) {
+            return true;
+        }
+        BlockData blockData = block.getBlockData();
+        if (type == Material.SNOW && blockData instanceof Snow) {
+            return ((Snow) blockData).getLayers() == 1;
+        }
+        return isFallbackReplaceableMaterial(type);
+    }
+
+    private static boolean isFallbackReplaceableMaterial(Material type) {
+        if (type == null) {
+            return false;
+        }
+        switch (type.name()) {
+            case "GRASS":
+            case "SHORT_GRASS":
+            case "TALL_GRASS":
+            case "FERN":
+            case "LARGE_FERN":
+            case "DEAD_BUSH":
+            case "VINE":
+            case "GLOW_LICHEN":
+            case "SEAGRASS":
+            case "TALL_SEAGRASS":
+            case "FIRE":
+            case "SOUL_FIRE":
+            case "CRIMSON_ROOTS":
+            case "WARPED_ROOTS":
+            case "NETHER_SPROUTS":
+            case "HANGING_ROOTS":
+            case "LIGHT":
+            case "BUBBLE_COLUMN":
+            case "STRUCTURE_VOID":
+            case "SHORT_DRY_GRASS":
+            case "TALL_DRY_GRASS":
+            case "LEAF_LITTER":
+            case "BUSH":
+            case "FIREFLY_BUSH":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    @Override
+    public Vector getClickedPosition(PlayerInteractEvent event) {
+        return null;
+    }
+
+    @Override
+    public boolean canIncrementBlockCount(BlockData blockData) {
+        if (blockData instanceof SeaPickle) {
+            SeaPickle pickle = (SeaPickle) blockData;
+            return pickle.getPickles() < pickle.getMaximumPickles();
+        }
+        if (blockData instanceof TurtleEgg) {
+            TurtleEgg egg = (TurtleEgg) blockData;
+            return egg.getEggs() < egg.getMaximumEggs();
+        }
+        return false;
     }
 
     @Override

@@ -42,6 +42,7 @@ import net.coreprotect.model.item.ItemTransactionActions;
 import net.coreprotect.model.lookup.EntityLookupContext;
 import net.coreprotect.model.lookup.LookupCursor;
 import net.coreprotect.model.lookup.LookupRollbackState;
+import net.coreprotect.model.rollback.RollbackRowSnapshot;
 import net.coreprotect.model.rollback.SignRollbackChange;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.EntityUtils;
@@ -189,6 +190,232 @@ public class LookupRaw extends Queue {
 
     protected static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId) {
         return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, null, true, explicitWorldId);
+    }
+
+    protected static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, RollbackRowSnapshot snapshot) {
+        if (snapshot == null) {
+            return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, LookupRollbackState.ANY);
+        }
+        return performSnapshotLookupRaw(statement, restrictList, excludeList, actionList, entityActionFilter, lookup, entityContainerId, snapshot);
+    }
+
+    static List<Object[]> performSnapshotLookupRaw(Statement statement, List<Object> restrictList, Map<Object, Boolean> excludeList, List<Integer> actionList, EntityActionFilter entityActionFilter, boolean lookup, Integer entityContainerId, RollbackRowSnapshot snapshot) {
+        List<Object[]> list = new ArrayList<>();
+        if (snapshot == null || snapshot.isEmpty()) {
+            return list;
+        }
+
+        List<Integer> invalidRollbackActions = new ArrayList<>();
+        invalidRollbackActions.add(LookupActions.INTERACTION);
+        if (!entityActionFilter.includesAnySpawn(actionList, Config.getGlobal().ROLLBACK_ENTITIES)) {
+            invalidRollbackActions.add(LookupActions.ENTITY_SPAWN);
+        }
+        if (!entityActionFilter.includesAnyKill(actionList, Config.getGlobal().ROLLBACK_ENTITIES)) {
+            invalidRollbackActions.add(LookupActions.ENTITY_KILL);
+        }
+        if (LookupActions.isInventoryLookup(actionList)) {
+            invalidRollbackActions.clear();
+        }
+
+        boolean paused = false;
+        try {
+            paused = Consumer.claimLookupPause();
+            long chStartTime = snapshot.hasTimeBounds() && snapshot.minTime() > 0L ? Math.max(0L, snapshot.minTime() - 1L) : 0L;
+            long chEndTime = snapshot.hasTimeBounds() && snapshot.maxTime() > 0L ? snapshot.maxTime() : 0L;
+            String chTimePredicate = "";
+            if (ConfigHandler.databaseType.isClickHouse() && snapshot.hasTimeBounds()) {
+                if (chStartTime > 0L) {
+                    chTimePredicate += " AND time>" + chStartTime;
+                }
+                if (chEndTime > 0L) {
+                    chTimePredicate += " AND time<=" + chEndTime;
+                }
+            }
+            ClickHouseLookup clickHouseLookup = ConfigHandler.databaseType.isClickHouse()
+                    ? new ClickHouseLookup(ConfigHandler.prefix, true, false, "", chStartTime, chEndTime) : null;
+
+            String userColumn = ConfigHandler.databaseType.getUserColumn();
+            boolean signQuery = actionList.contains(LookupActions.SIGN);
+            boolean inventoryQuery = !signQuery && LookupActions.isInventoryLookup(actionList);
+            boolean containerOnlyQuery = !signQuery && !inventoryQuery && (actionList.contains(LookupActions.CONTAINER) || actionList.contains(LookupActions.INSPECT_CONTAINER));
+            boolean itemOnlyQuery = !signQuery && !inventoryQuery && !containerOnlyQuery && actionList.contains(LookupActions.ITEM);
+
+            if (signQuery) {
+                List<?> signIncludes = !lookup ? List.copyOf(restrictList) : List.of();
+                List<?> signExcludes = !lookup ? List.copyOf(excludeList.keySet()) : List.of();
+                String columns = "rowid as id,time," + userColumn + ",wid,x,y,z,face,line_1,line_2,line_3,line_4,line_5,line_6,line_7,line_8"
+                        + (!lookup ? ",action,rolled_back,color,color_secondary,data,waxed" : "");
+                for (String batchIds : snapshot.batchedSignIds()) {
+                    String predicate = "rowid IN(" + batchIds + ")";
+                    String tableExpr = snapshotSourceTable("sign", predicate + chTimePredicate, clickHouseLookup);
+                    String query = "SELECT 0 as tbl," + columns + " FROM " + tableExpr + " WHERE " + predicate;
+                    try (ResultSet results = executeSnapshotQuery(statement, clickHouseLookup, query)) {
+                        while (results.next()) {
+                            long eventTime = results.getLong("time");
+                            Number resultTime = lookup ? eventTime : Math.toIntExact(eventTime);
+                            long resultId = results.getLong("id");
+                            int resultUserId = results.getInt("user");
+                            int resultWorldId = results.getInt("wid");
+                            int resultX = results.getInt("x");
+                            int resultY = results.getInt("y");
+                            int resultZ = results.getInt("z");
+                            boolean isFront = results.getInt("face") == 0;
+                            if (!lookup) {
+                                SignRollbackChange change = new SignRollbackChange(SignState.read(results), isFront, signIncludes, signExcludes);
+                                list.add(new Object[] { resultId, resultTime, resultUserId, resultX, resultY, resultZ, 0, 0, LookupActions.SIGN, results.getInt("rolled_back"), resultWorldId, -1, null, null, change, 0 });
+                            }
+                            else {
+                                String message = SignLookupText.read(results, isFront);
+                                list.add(new Object[] { resultId, resultTime, resultUserId, resultWorldId, resultX, resultY, resultZ, message });
+                            }
+                        }
+                    }
+                }
+                sortSnapshotRows(list, false);
+                if (!lookup && !list.isEmpty()) {
+                    SignStatement.loadRollbackStates(statement, list);
+                }
+                return list;
+            }
+
+            if (inventoryQuery) {
+                String blockCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,meta as metadata,data,1 as amount,action,rolled_back,0 as entity_spawn_rowid";
+                String containerCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,metadata,data,amount,action,rolled_back,0 as entity_spawn_rowid";
+                String entityContainerCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,metadata,data,amount,action,rolled_back,entity_spawn_rowid";
+                String itemCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,data as metadata,0 as data,amount,action,rolled_back,0 as entity_spawn_rowid";
+                querySnapshotBatches(statement, clickHouseLookup, "block", InventorySources.BLOCK, blockCols, snapshot.batchedBlockIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                querySnapshotBatches(statement, clickHouseLookup, "container", InventorySources.CONTAINER, containerCols, snapshot.batchedContainerIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                querySnapshotBatches(statement, clickHouseLookup, "entity_container", InventorySources.ENTITY_CONTAINER, entityContainerCols, snapshot.batchedEntityContainerIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                querySnapshotBatches(statement, clickHouseLookup, "item", InventorySources.ITEM, itemCols, snapshot.batchedItemIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                sortSnapshotRows(list, true);
+                return list;
+            }
+
+            if (containerOnlyQuery) {
+                boolean includeEntityContainers = entityContainerId != null || actionList.contains(LookupActions.CONTAINER);
+                if (entityContainerId == null) {
+                    String containerCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,metadata,data,amount,action,rolled_back,0 as entity_spawn_rowid";
+                    querySnapshotBatches(statement, clickHouseLookup, "container", 0, containerCols, snapshot.batchedContainerIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                }
+                if (includeEntityContainers) {
+                    String entityContainerCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,metadata,data,amount,action,rolled_back,entity_spawn_rowid";
+                    querySnapshotBatches(statement, clickHouseLookup, "entity_container", InventorySources.ENTITY_CONTAINER, entityContainerCols, snapshot.batchedEntityContainerIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                }
+                sortSnapshotRows(list, true);
+                return list;
+            }
+
+            if (itemOnlyQuery) {
+                String itemCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,data as metadata,0 as data,amount,action,rolled_back,0 as entity_spawn_rowid";
+                querySnapshotBatches(statement, clickHouseLookup, "item", 0, itemCols, snapshot.batchedItemIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                sortSnapshotRows(list, false);
+                return list;
+            }
+
+            String blockCols = "rowid as id,time," + userColumn + ",wid,x,y,z,action,type,data,meta,blockdata,rolled_back";
+            querySnapshotBatches(statement, clickHouseLookup, "block", 0, blockCols, snapshot.batchedBlockIds(), chTimePredicate, false, lookup, invalidRollbackActions, list);
+            sortSnapshotRows(list, false);
+            return list;
+        }
+        catch (Exception e) {
+            Database.reportDatabaseFailure(e);
+            return null;
+        }
+        finally {
+            if (paused) {
+                Consumer.releaseOperationPause();
+            }
+        }
+    }
+
+    private static void querySnapshotBatches(Statement statement, ClickHouseLookup clickHouseLookup, String table, int tblValue, String columns, List<String> batches, String chTimePredicate, boolean hasTbl, boolean lookup, List<Integer> invalidRollbackActions, List<Object[]> out) throws Exception {
+        if (batches.isEmpty()) {
+            return;
+        }
+        for (String batchIds : batches) {
+            String predicate = "rowid IN(" + batchIds + ")";
+            String tableExpr = snapshotSourceTable(table, predicate + chTimePredicate, clickHouseLookup);
+            String sql = "SELECT " + tblValue + " as tbl," + columns + " FROM " + tableExpr + " WHERE " + predicate;
+            try (ResultSet results = executeSnapshotQuery(statement, clickHouseLookup, sql)) {
+                while (results.next()) {
+                    long eventTime = results.getLong("time");
+                    Number resultTime = lookup ? eventTime : Math.toIntExact(eventTime);
+                    long resultId = results.getLong("id");
+                    int resultUserId = results.getInt("user");
+                    int resultAction = results.getInt("action");
+                    int resultRolledBack = results.getInt("rolled_back");
+                    int resultType = results.getInt("type");
+                    int resultX = results.getInt("x");
+                    int resultY = results.getInt("y");
+                    int resultZ = results.getInt("z");
+                    int resultWorldId = results.getInt("wid");
+                    int resultData = results.getInt("data");
+                    int resultAmount = -1;
+                    int resultTable = 0;
+                    int resultEntitySpawnId = 0;
+                    byte[] resultMeta = null;
+                    byte[] resultBlockData = null;
+                    if (hasTbl) {
+                        resultAmount = results.getInt("amount");
+                        resultMeta = DatabaseUtils.getBytes(results, "metadata");
+                        resultTable = results.getInt("tbl");
+                        resultEntitySpawnId = results.getInt("entity_spawn_rowid");
+                    }
+                    else {
+                        resultMeta = DatabaseUtils.getBytes(results, "meta");
+                        resultBlockData = DatabaseUtils.getBytes(results, "blockdata");
+                    }
+                    if (!lookup && invalidRollbackActions.contains(resultAction)) {
+                        continue;
+                    }
+                    out.add(new Object[] { resultId, resultTime, resultUserId, resultX, resultY, resultZ, resultType, resultData, resultAction, resultRolledBack, resultWorldId, resultAmount, resultMeta, resultBlockData, resultTable, resultEntitySpawnId });
+                }
+            }
+        }
+    }
+
+    private static String snapshotSourceTable(String table, String keyPredicate, ClickHouseLookup clickHouseLookup) {
+        if (clickHouseLookup != null) {
+            return clickHouseLookup.lookupTable(table, keyPredicate);
+        }
+        return ConfigHandler.prefix + table;
+    }
+
+    private static ResultSet executeSnapshotQuery(Statement statement, ClickHouseLookup clickHouseLookup, String sql) throws Exception {
+        if (clickHouseLookup == null) {
+            return statement.executeQuery(sql);
+        }
+        try {
+            return statement.executeQuery(clickHouseLookup.query(statement, sql, false));
+        }
+        catch (SQLException exception) {
+            if (!clickHouseLookup.shouldRetry(exception)) {
+                throw exception;
+            }
+            return statement.executeQuery(clickHouseLookup.query(statement, sql, true));
+        }
+    }
+
+    private static void sortSnapshotRows(List<Object[]> rows, boolean multiTable) {
+        if (rows.size() <= 1) {
+            return;
+        }
+        boolean orderByTime = multiTable || ConfigHandler.databaseType.isClickHouse();
+        rows.sort((first, second) -> {
+            if (orderByTime) {
+                int timeCmp = Long.compare(((Number) second[1]).longValue(), ((Number) first[1]).longValue());
+                if (timeCmp != 0) {
+                    return timeCmp;
+                }
+            }
+            if (multiTable) {
+                int tblCmp = Integer.compare(((Number) second[14]).intValue(), ((Number) first[14]).intValue());
+                if (tblCmp != 0) {
+                    return tblCmp;
+                }
+            }
+            return Long.compare(((Number) second[0]).longValue(), ((Number) first[0]).longValue());
+        });
     }
 
     public static int resolveLookupBranch(List<Integer> actionList, Integer entityContainerId, boolean lookup) {

@@ -1,12 +1,14 @@
 package net.coreprotect.database.rollback;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -37,6 +39,7 @@ import net.coreprotect.database.rollback.RollbackUtil.ContainerReplayResult;
 import net.coreprotect.listener.player.InventoryChangeListener;
 import net.coreprotect.model.PendingBlockChange;
 import net.coreprotect.model.action.LookupActions;
+import net.coreprotect.model.rollback.RollbackRowSnapshot;
 import net.coreprotect.model.rollback.RollbackUpdateTargets;
 import net.coreprotect.model.item.ItemTransactionActions;
 import net.coreprotect.model.item.InventorySources;
@@ -49,6 +52,7 @@ import net.coreprotect.utility.MaterialUtils;
 import net.coreprotect.utility.Teleport;
 import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.entity.EntityUtil;
+import net.coreprotect.utility.entity.HangingUtil;
 
 public class RollbackProcessor extends Queue {
 
@@ -95,6 +99,10 @@ public class RollbackProcessor extends Queue {
      * @return True if successful, false if there was an error
      */
     public static boolean processChunk(int finalChunkX, int finalChunkZ, long chunkKey, ArrayList<Object[]> blockList, ArrayList<Object[]> itemList, int rollbackType, int preview, String finalUserString, Player finalUser, World bukkitRollbackWorld, boolean inventoryRollback, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context inventoryContext, RollbackCounters counters) {
+        return processChunk(finalChunkX, finalChunkZ, chunkKey, blockList, itemList, rollbackType, preview, finalUserString, finalUser, bukkitRollbackWorld, inventoryRollback, blockDataCache, inventoryContext, counters, null, null);
+    }
+
+    static boolean processChunk(int finalChunkX, int finalChunkZ, long chunkKey, ArrayList<Object[]> blockList, ArrayList<Object[]> itemList, int rollbackType, int preview, String finalUserString, Player finalUser, World bukkitRollbackWorld, boolean inventoryRollback, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context inventoryContext, RollbackCounters counters, RollbackRowSnapshot.Builder snapshotBuilder, RollbackDiagnostics diagnostics) {
         ChunkBlockChanges chunkChanges = new ChunkBlockChanges();
         try {
             if (preview > 0 && finalUser == null) {
@@ -108,7 +116,7 @@ public class RollbackProcessor extends Queue {
 
             if (!data.isEmpty() && (Integer) data.get(0)[8] == LookupActions.SIGN) {
                 if (preview == 0) {
-                    RollbackSignHandler.processChunk(bukkitRollbackWorld, data, rollbackType, finalUserString, counters);
+                    RollbackSignHandler.processChunk(bukkitRollbackWorld, data, rollbackType, finalUserString, counters, snapshotBuilder);
                 }
                 data.clear();
             }
@@ -257,17 +265,17 @@ public class RollbackProcessor extends Queue {
             data.clear();
 
             RollbackBlockHandler.applyBlockChanges(chunkChanges, preview, finalUser, chunkChanges::confirmPendingWrite);
-            chunkChanges.publishAppliedRows(finalUserString, rollbackType, counters);
+            chunkChanges.publishAppliedRows(finalUserString, rollbackType, counters, snapshotBuilder);
             if (preview > 0) {
                 return true;
             }
 
             if (inventoryRollback) {
-                processInventoryRows(itemData, rollbackType, finalUserString, inventoryContext, counters);
+                processInventoryRows(itemData, rollbackType, finalUserString, inventoryContext, counters, snapshotBuilder, diagnostics);
             }
             else {
                 counters.addItems(replayContainerRows(bukkitRollbackWorld, null, itemData, rollbackType, finalUserString,
-                        () -> inventoryContext != null && inventoryContext.isCancelled()));
+                        () -> inventoryContext != null && inventoryContext.isCancelled(), snapshotBuilder));
             }
             itemData.clear();
 
@@ -295,12 +303,17 @@ public class RollbackProcessor extends Queue {
         }
         catch (Exception e) {
             try {
-                chunkChanges.publishAppliedRows(finalUserString, rollbackType, counters);
+                chunkChanges.publishAppliedRows(finalUserString, rollbackType, counters, snapshotBuilder);
             }
             catch (Exception publicationFailure) {
                 e.addSuppressed(publicationFailure);
             }
-            ErrorReporter.report(e);
+            if (diagnostics != null) {
+                diagnostics.report("Chunk rollback processing failed", bukkitRollbackWorld, finalChunkX << 4, 0, finalChunkZ << 4, e);
+            }
+            else {
+                ErrorReporter.report(e);
+            }
             return false;
         }
     }
@@ -339,7 +352,7 @@ public class RollbackProcessor extends Queue {
             }
         }
 
-        private void publishAppliedRows(String actor, int rollbackType, RollbackCounters counters) {
+        private void publishAppliedRows(String actor, int rollbackType, RollbackCounters counters, RollbackRowSnapshot.Builder snapshotBuilder) {
             if (rows.isEmpty()) {
                 return;
             }
@@ -358,6 +371,9 @@ public class RollbackProcessor extends Queue {
             rows.clear();
             if (!applied.isEmpty()) {
                 Queue.queueRollbackUpdate(actor, null, applied, Process.ROLLBACK_UPDATE, rollbackType);
+                if (snapshotBuilder != null) {
+                    snapshotBuilder.recordRows(RollbackUpdateTargets.BLOCK, applied);
+                }
             }
         }
     }
@@ -409,12 +425,12 @@ public class RollbackProcessor extends Queue {
         CompletableFuture<Boolean> publication = change.handle((applied, error) -> {
             try {
                 if (error != null) {
-                    context.reportFailure("Deferred rollback change did not finish", null);
-                    ErrorReporter.report(error);
+                    context.reportFailure("Deferred rollback change did not finish", null, error);
                     return false;
                 }
                 if (applied) {
                     Queue.queueRollbackUpdate(context.actor(), null, List.<Object[]>of(row), Process.ROLLBACK_UPDATE, rollbackType);
+                    context.recordSnapshotRow(RollbackUpdateTargets.BLOCK, row);
                     if (countBlock) {
                         context.addBlockCount();
                     }
@@ -434,58 +450,244 @@ public class RollbackProcessor extends Queue {
     }
 
     public static int replayContainerRows(World world, Block inspectedBlock, List<Object[]> rows, int rollbackType, String actor, BooleanSupplier cancelled) {
-        Block block = inspectedBlock;
-        RollbackUtil.ContainerItem previousItem = null;
-        RollbackUtil.ContainerTarget target = null;
+        return replayContainerRows(world, inspectedBlock, rows, rollbackType, actor, cancelled, null);
+    }
+
+    public static int replayContainerRows(World world, Block inspectedBlock, List<Object[]> rows, int rollbackType, String actor, BooleanSupplier cancelled, RollbackRowSnapshot.Builder snapshotBuilder) {
+        if (rows == null || rows.isEmpty() || (cancelled != null && cancelled.getAsBoolean())) {
+            return 0;
+        }
+
+        Map<ContainerTargetKey, TargetBucket> targets = new LinkedHashMap<>();
+        for (Object[] row : rows) {
+            if (cancelled != null && cancelled.getAsBoolean()) {
+                return 0;
+            }
+            int rowAction = (Integer) row[8];
+            int rowAmount = (Integer) row[11];
+            Material material = MaterialUtils.getType((Integer) row[6]);
+            if (material == null || rowAmount <= 0 || rowAction < ItemTransactionActions.REMOVE || rowAction > ItemTransactionActions.ADD || MaterialUtils.rolledBack((Integer) row[9], false) != rollbackType) {
+                continue;
+            }
+
+            byte[] rawMeta = (byte[]) row[12];
+            RollbackUtil.ContainerItem decoded = RollbackUtil.decodeContainerItem(new ItemStack(material, 1), rawMeta);
+            if ((decoded.armorStand() && (decoded.slot() < 0 || decoded.slot() > 5))
+                    || (!decoded.faceData().isEmpty() && HangingUtil.parseFrameFace(decoded.faceData()) == null)) {
+                continue;
+            }
+
+            boolean useInspectedBlock = inspectedBlock != null;
+            int x = useInspectedBlock ? 0 : (Integer) row[3];
+            int y = useInspectedBlock ? 0 : (Integer) row[4];
+            int z = useInspectedBlock ? 0 : (Integer) row[5];
+            ContainerTargetKey targetKey = new ContainerTargetKey(useInspectedBlock, x, y, z, decoded.armorStand(), decoded.faceData());
+            TargetBucket bucket = targets.computeIfAbsent(targetKey, key -> new TargetBucket(key, decoded));
+
+            int itemSlot = decoded.armorStand() ? decoded.slot() : 0;
+            ContainerItemKey itemKey = new ContainerItemKey(material, itemSlot, rawMeta, decoded.stack());
+            ItemDeltaAccumulator accumulator = bucket.items.get(itemKey);
+            if (accumulator == null) {
+                accumulator = new ItemDeltaAccumulator(material, rawMeta);
+                bucket.items.put(itemKey, accumulator);
+            }
+            long delta = rowAction == rollbackType ? (long) rowAmount : -(long) rowAmount;
+            accumulator.netDelta += delta;
+            accumulator.rows.add(row);
+        }
+
+        if (targets.isEmpty()) {
+            return 0;
+        }
+
         List<Object[]> applied = new ArrayList<>();
         int modified = 0;
         try {
-            for (Object[] row : rows) {
-                if (cancelled.getAsBoolean()) {
+            boolean aborted = false;
+            for (TargetBucket bucket : targets.values()) {
+                if (aborted || (cancelled != null && cancelled.getAsBoolean())) {
                     break;
                 }
-                int rowAction = (Integer) row[8];
-                int rowAmount = (Integer) row[11];
-                Material material = MaterialUtils.getType((Integer) row[6]);
-                if (material == null || rowAmount <= 0 || rowAction < ItemTransactionActions.REMOVE || rowAction > ItemTransactionActions.ADD || MaterialUtils.rolledBack((Integer) row[9], false) != rollbackType) {
+
+                List<ItemDeltaAccumulator> removals = new ArrayList<>();
+                List<ItemDeltaAccumulator> additions = new ArrayList<>();
+                List<Object[]> netZeroRows = new ArrayList<>();
+                for (ItemDeltaAccumulator accumulator : bucket.items.values()) {
+                    if (accumulator.netDelta < 0L) {
+                        removals.add(accumulator);
+                    }
+                    else if (accumulator.netDelta > 0L) {
+                        additions.add(accumulator);
+                    }
+                    else {
+                        netZeroRows.addAll(accumulator.rows);
+                    }
+                }
+                if (removals.isEmpty() && additions.isEmpty()) {
                     continue;
                 }
-                if (inspectedBlock == null) {
-                    int x = (Integer) row[3];
-                    int y = (Integer) row[4];
-                    int z = (Integer) row[5];
-                    if (block == null || block.getX() != x || block.getY() != y || block.getZ() != z) {
-                        block = world.getBlockAt(x, y, z);
-                        previousItem = null;
-                    }
+
+                Block block = inspectedBlock != null ? inspectedBlock : world.getBlockAt(bucket.key.x, bucket.key.y, bucket.key.z);
+                RollbackUtil.ContainerTarget target = RollbackUtil.resolveContainer(block, bucket.sampleItem);
+                if (target == null) {
+                    continue;
                 }
-                RollbackUtil.ContainerItem item = RollbackUtil.decodeContainerItem(new ItemStack(material, rowAmount), (byte[]) row[12]);
-                if (!item.sameTarget(previousItem)) {
-                    target = RollbackUtil.resolveContainer(block, item);
-                    if (target != null && target.container() instanceof Inventory) {
-                        InventoryChangeListener.flushPendingContainer((Inventory) target.container(), block.getLocation());
-                    }
-                    previousItem = item;
+                if (target.container() instanceof Inventory) {
+                    InventoryChangeListener.flushPendingContainer((Inventory) target.container(), block.getLocation());
                 }
-                if (target != null) {
-                    int action = rowAction == rollbackType ? ItemTransactionActions.ADD : ItemTransactionActions.REMOVE;
-                    ContainerReplayResult result = RollbackUtil.replayContainerItems(target.type(), target.container(), item.slot(), item.stack(), action);
+
+                boolean anyApplied = false;
+                for (ItemDeltaAccumulator removal : removals) {
+                    if (cancelled != null && cancelled.getAsBoolean()) {
+                        aborted = true;
+                        break;
+                    }
+                    long absDelta = -removal.netDelta;
+                    if (absDelta > Integer.MAX_VALUE) {
+                        continue;
+                    }
+                    RollbackUtil.ContainerItem applyItem = RollbackUtil.decodeContainerItem(new ItemStack(removal.material, (int) absDelta), removal.sampleMeta);
+                    ContainerReplayResult result = RollbackUtil.replayContainerItems(target.type(), target.container(), applyItem.slot(), applyItem.stack(), ItemTransactionActions.REMOVE);
                     if (result.applied()) {
-                        applied.add(row);
+                        anyApplied = true;
+                        applied.addAll(removal.rows);
                         modified += result.modifiedAmount();
                     }
+                }
+
+                for (ItemDeltaAccumulator addition : additions) {
+                    if (aborted || (cancelled != null && cancelled.getAsBoolean())) {
+                        aborted = true;
+                        break;
+                    }
+                    long absDelta = addition.netDelta;
+                    if (absDelta > Integer.MAX_VALUE) {
+                        continue;
+                    }
+                    RollbackUtil.ContainerItem applyItem = RollbackUtil.decodeContainerItem(new ItemStack(addition.material, (int) absDelta), addition.sampleMeta);
+                    ContainerReplayResult result = RollbackUtil.replayContainerItems(target.type(), target.container(), applyItem.slot(), applyItem.stack(), ItemTransactionActions.ADD);
+                    if (result.applied()) {
+                        anyApplied = true;
+                        applied.addAll(addition.rows);
+                        modified += result.modifiedAmount();
+                    }
+                }
+
+                if (anyApplied && !netZeroRows.isEmpty()) {
+                    applied.addAll(netZeroRows);
                 }
             }
         }
         finally {
             if (!applied.isEmpty()) {
                 Queue.queueRollbackUpdate(actor, null, applied, Process.CONTAINER_ROLLBACK_UPDATE, rollbackType);
+                if (snapshotBuilder != null) {
+                    snapshotBuilder.recordRows(RollbackUpdateTargets.CONTAINER, applied);
+                }
             }
         }
         return modified;
     }
 
-    private static void processInventoryRows(List<Object[]> rows, int rollbackType, String actor, EntitySpawnRollbackHandler.Context context, RollbackCounters counters) {
+    private static final class ContainerTargetKey {
+        private final boolean useInspectedBlock;
+        private final int x;
+        private final int y;
+        private final int z;
+        private final boolean armorStand;
+        private final String faceData;
+
+        private ContainerTargetKey(boolean useInspectedBlock, int x, int y, int z, boolean armorStand, String faceData) {
+            this.useInspectedBlock = useInspectedBlock;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.armorStand = armorStand;
+            this.faceData = faceData == null ? "" : faceData;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof ContainerTargetKey)) {
+                return false;
+            }
+            ContainerTargetKey other = (ContainerTargetKey) obj;
+            return useInspectedBlock == other.useInspectedBlock && x == other.x && y == other.y && z == other.z
+                    && armorStand == other.armorStand && faceData.equals(other.faceData);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(useInspectedBlock, x, y, z, armorStand, faceData);
+        }
+    }
+
+    private static final class TargetBucket {
+        private final ContainerTargetKey key;
+        private final RollbackUtil.ContainerItem sampleItem;
+        private final Map<ContainerItemKey, ItemDeltaAccumulator> items = new LinkedHashMap<>();
+
+        private TargetBucket(ContainerTargetKey key, RollbackUtil.ContainerItem sampleItem) {
+            this.key = key;
+            this.sampleItem = sampleItem;
+        }
+    }
+
+    private static final class ContainerItemKey {
+        private static final byte[] EMPTY_META = new byte[0];
+
+        private final Material material;
+        private final int slot;
+        private final byte[] normalizedMeta;
+        private final ItemStack sampleStack;
+
+        private ContainerItemKey(Material material, int slot, byte[] rawMeta, ItemStack sampleStack) {
+            this.material = material;
+            this.slot = slot;
+            this.normalizedMeta = rawMeta == null || rawMeta.length == 0 ? EMPTY_META : rawMeta;
+            this.sampleStack = sampleStack;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof ContainerItemKey)) {
+                return false;
+            }
+            ContainerItemKey other = (ContainerItemKey) obj;
+            if (material != other.material || slot != other.slot) {
+                return false;
+            }
+            if (Arrays.equals(normalizedMeta, other.normalizedMeta)) {
+                return true;
+            }
+            return sampleStack != null && other.sampleStack != null && sampleStack.isSimilar(other.sampleStack);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(material, slot);
+        }
+    }
+
+    private static final class ItemDeltaAccumulator {
+        private final Material material;
+        private final byte[] sampleMeta;
+        private final List<Object[]> rows = new ArrayList<>();
+        private long netDelta;
+
+        private ItemDeltaAccumulator(Material material, byte[] sampleMeta) {
+            this.material = material;
+            this.sampleMeta = sampleMeta;
+        }
+    }
+
+    private static void processInventoryRows(List<Object[]> rows, int rollbackType, String actor, EntitySpawnRollbackHandler.Context context, RollbackCounters counters, RollbackRowSnapshot.Builder snapshotBuilder, RollbackDiagnostics diagnostics) {
         Map<Player, List<InventoryRow>> inventoryRows = new LinkedHashMap<>();
         for (Object[] row : rows) {
             if (MaterialUtils.rolledBack((Integer) row[9], true) != rollbackType || (Integer) row[11] <= 0) {
@@ -511,12 +713,12 @@ public class RollbackProcessor extends Queue {
                 scheduleInventoryRows(context, actor, player, playerRows.getValue(), rollbackType);
             }
             else {
-                counters.addItems(applyInventoryRows(actor, player, playerRows.getValue(), rollbackType, context));
+                counters.addItems(applyInventoryRows(actor, player, playerRows.getValue(), rollbackType, context, snapshotBuilder));
             }
         }
     }
 
-    private static int applyInventoryRows(String actor, Player player, List<InventoryRow> rows, int rollbackType, EntitySpawnRollbackHandler.Context context) {
+    private static int applyInventoryRows(String actor, Player player, List<InventoryRow> rows, int rollbackType, EntitySpawnRollbackHandler.Context context, RollbackRowSnapshot.Builder snapshotBuilder) {
         if (!player.isOnline()) {
             return 0;
         }
@@ -544,7 +746,7 @@ public class RollbackProcessor extends Queue {
             }
         }
         finally {
-            publishInventoryRows(actor, applied, rollbackType);
+            publishInventoryRows(actor, applied, rollbackType, snapshotBuilder);
         }
         return items;
     }
@@ -586,7 +788,7 @@ public class RollbackProcessor extends Queue {
         }
     }
 
-    private static void publishInventoryRows(String actor, List<Object[]> rows, int rollbackType) {
+    private static void publishInventoryRows(String actor, List<Object[]> rows, int rollbackType, RollbackRowSnapshot.Builder snapshotBuilder) {
         Map<Integer, List<Object[]>> updates = new LinkedHashMap<>();
         for (Object[] row : rows) {
             updates.computeIfAbsent((Integer) row[14], key -> new ArrayList<>()).add(row);
@@ -595,19 +797,29 @@ public class RollbackProcessor extends Queue {
             int target = update.getKey();
             if (target == InventorySources.ENTITY_CONTAINER) {
                 Queue.queueEntityContainerRollbackUpdate(actor, (Location) null, update.getValue(), rollbackType, true);
+                if (snapshotBuilder != null) {
+                    snapshotBuilder.recordRows(RollbackUpdateTargets.ENTITY_CONTAINER, update.getValue());
+                }
                 continue;
             }
             int process;
+            int snapshotTarget;
             if (target == RollbackUpdateTargets.INVENTORY_ITEM) {
                 process = Process.INVENTORY_ROLLBACK_UPDATE;
+                snapshotTarget = RollbackUpdateTargets.INVENTORY_ITEM;
             }
             else if (target == RollbackUpdateTargets.CONTAINER) {
                 process = Process.INVENTORY_CONTAINER_ROLLBACK_UPDATE;
+                snapshotTarget = RollbackUpdateTargets.INVENTORY_CONTAINER;
             }
             else {
                 process = Process.BLOCK_INVENTORY_ROLLBACK_UPDATE;
+                snapshotTarget = RollbackUpdateTargets.BLOCK_INVENTORY;
             }
             Queue.queueRollbackUpdate(actor, null, update.getValue(), process, rollbackType);
+            if (snapshotBuilder != null) {
+                snapshotBuilder.recordRows(snapshotTarget, update.getValue());
+            }
         }
     }
 
@@ -622,12 +834,12 @@ public class RollbackProcessor extends Queue {
 
             boolean succeeded = false;
             try {
-                context.addItemCount(applyInventoryRows(actor, player, rows, rollbackType, context));
+                context.addItemCount(applyInventoryRows(actor, player, rows, rollbackType, context, context.snapshotBuilder()));
                 succeeded = true;
             }
             catch (Exception e) {
                 context.cancel();
-                ErrorReporter.report(e);
+                context.reportFailure("Deferred player inventory rollback failed", null, e);
             }
             finally {
                 context.endMutation();

@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BooleanSupplier;
 
 import org.bukkit.Bukkit;
 
@@ -398,6 +399,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             databaseReloadBlockedForShutdown = false;
             databaseReloadShutdownSignal.complete(null);
             databaseReloadShutdownSignal = new CompletableFuture<>();
+            rollbackPurgeGate.notifyAll();
         }
         synchronized (pauseMonitor) {
             operationPaused = false;
@@ -646,6 +648,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             databaseReloadBlockedForShutdown = true;
             databaseReloadShutdownSignal.complete(null);
             CoreProtectRuntime.active().beginShutdown();
+            rollbackPurgeGate.notifyAll();
         }
     }
 
@@ -875,6 +878,34 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             }
             pendingRollbackPublications -= count;
             CoreProtectRuntime.active().completeRollbackPublications(count);
+            if (pendingRollbackPublications == 0) {
+                rollbackPurgeGate.notifyAll();
+            }
+        }
+    }
+
+    public static boolean awaitPendingRollbackPublications(long timeoutMs, BooleanSupplier abortCheck) {
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
+        synchronized (rollbackPurgeGate) {
+            while (pendingRollbackPublications > 0) {
+                if (isPersistenceHalted() || databaseReloadPaused || ConfigHandler.pauseConsumer || isShutdownDrainStopped()
+                        || !isRunning() || (abortCheck != null && abortCheck.getAsBoolean())) {
+                    return pendingRollbackPublications == 0;
+                }
+                long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    return false;
+                }
+                long waitMillis = Math.min(50L, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+                try {
+                    rollbackPurgeGate.wait(waitMillis);
+                }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return true;
         }
     }
 

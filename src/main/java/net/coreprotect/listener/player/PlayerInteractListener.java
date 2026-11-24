@@ -343,7 +343,7 @@ public final class PlayerInteractListener implements Listener {
             return fallback;
         }
 
-        if ((heldType == Material.LILY_PAD || "FROG_SPAWN".equals(heldType.name())) && clickedBlock.isLiquid()) {
+        if ((heldType == Material.LILY_PAD || "FROGSPAWN".equals(heldType.name())) && clickedBlock.isLiquid()) {
             return clickedBlock.getRelative(BlockFace.UP);
         }
 

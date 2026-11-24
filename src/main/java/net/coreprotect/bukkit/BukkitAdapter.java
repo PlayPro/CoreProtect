@@ -389,6 +389,12 @@ public class BukkitAdapter implements BukkitInterface {
                 return Material.STRING;
             case BAMBOO_SAPLING:
                 return Material.BAMBOO;
+            case KELP_PLANT:
+                return Material.KELP;
+            case TWISTING_VINES_PLANT:
+                return Material.TWISTING_VINES;
+            case WEEPING_VINES_PLANT:
+                return Material.WEEPING_VINES;
             default:
                 return material;
         }

@@ -303,6 +303,8 @@ public class Bukkit_v1_17 extends BukkitAdapter {
             case CAVE_VINES:
             case CAVE_VINES_PLANT:
                 return Material.GLOW_BERRIES;
+            case BIG_DRIPLEAF_STEM:
+                return Material.BIG_DRIPLEAF;
             default:
                 return super.getPlantSeeds(material);
         }

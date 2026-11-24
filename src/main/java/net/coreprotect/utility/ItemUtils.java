@@ -396,7 +396,9 @@ public class ItemUtils {
             return material;
         }
 
-        material = BukkitAdapter.ADAPTER.getPlantSeeds(material);
+        if (BukkitAdapter.ADAPTER != null) {
+            material = BukkitAdapter.ADAPTER.getPlantSeeds(material);
+        }
         if (material.name().contains("WALL_")) {
             Material baseMaterial = Material.getMaterial(material.name().replace("WALL_", ""));
             if (baseMaterial != null) {

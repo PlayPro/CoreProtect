@@ -862,6 +862,9 @@ public final class CoreProtectRuntime {
         if (activeClaim != null) {
             activeClaim.requestCancellation();
         }
+        if (syncLegacyGlobals) {
+            ConfigHandler.clearRollbackSessions();
+        }
     }
 
     public boolean disable() {
@@ -1538,6 +1541,7 @@ public final class CoreProtectRuntime {
         }
         if (syncLegacyGlobals) {
             ConfigHandler.databaseReachable = false;
+            ConfigHandler.clearRollbackSessions();
         }
         operationMonitor.notifyAll();
     }
@@ -1803,6 +1807,7 @@ public final class CoreProtectRuntime {
             }
             if (syncLegacyGlobals) {
                 ConfigHandler.clearLookupSessions();
+                ConfigHandler.clearRollbackSessions();
             }
             EntitySpawnTracking.invalidateDatabaseVerification();
             NetworkHandler.stopThreads(2_000L);
@@ -1943,6 +1948,7 @@ public final class CoreProtectRuntime {
             }
             if (syncLegacyGlobals) {
                 ConfigHandler.clearLookupSessions();
+                ConfigHandler.clearRollbackSessions();
             }
             EntitySpawnTracking.invalidateDatabaseVerification();
             NetworkHandler.stopThreads(2_000L);
@@ -2066,6 +2072,7 @@ public final class CoreProtectRuntime {
             }
             if (syncLegacyGlobals) {
                 ConfigHandler.clearLookupSessions();
+                ConfigHandler.clearRollbackSessions();
                 Consumer.clearDatabaseReloadPause();
             }
             List<String> notes = ConfigHandler.configNotes(previousSnapshot, candidateSnapshot);
@@ -2160,6 +2167,7 @@ public final class CoreProtectRuntime {
             }
             if (syncLegacyGlobals) {
                 ConfigHandler.clearLookupSessions();
+                ConfigHandler.clearRollbackSessions();
                 Consumer.clearDatabaseReloadPause();
             }
             List<String> notes = ConfigHandler.configNotes(previousSnapshot, candidateSnapshot);
@@ -2232,6 +2240,7 @@ public final class CoreProtectRuntime {
             }
             if (syncLegacyGlobals) {
                 ConfigHandler.clearLookupSessions();
+                ConfigHandler.clearRollbackSessions();
             }
             EntitySpawnTracking.invalidateDatabaseVerification();
             NetworkHandler.stopThreads(2_000L);

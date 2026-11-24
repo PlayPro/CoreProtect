@@ -28,6 +28,7 @@ public final class PlayerQuitListener implements Listener {
         queuePlayerQuit(player);
         String playerName = player.getName();
         ConfigHandler.clearPlayerState(playerName);
+        ConfigHandler.clearRollbackConnection(player);
         CommandThrottle.clearConnection(player);
         PlayerInteractListener.clearInspectorEvent(player.getUniqueId());
         CommandHandler.clearVersionAlert(playerName);

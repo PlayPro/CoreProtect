@@ -33,6 +33,9 @@ import net.coreprotect.language.Selector;
 import net.coreprotect.model.action.EntityActionFilter;
 import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.model.lookup.StandardLookupRequest;
+import net.coreprotect.model.rollback.RollbackRowSnapshot;
+import net.coreprotect.model.rollback.SavedOrigin;
+import net.coreprotect.model.rollback.SavedRollbackEntry;
 import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
@@ -330,6 +333,25 @@ public class RollbackRestoreCommand {
                                     Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
                                     return;
                                 }
+                                SavedOrigin operationOrigin = SavedOrigin.capture(player2, ConfigHandler.savedRollbackStore().generation());
+                                RollbackRowSnapshot replaySnapshot = savedRollback != null
+                                        ? ConfigHandler.savedRollbackStore().snapshotFor(player2, savedRollback)
+                                        : null;
+                                if (savedRollback != null && !ConfigHandler.savedRollbackStore().isOriginCurrent(player2, savedRollback)) {
+                                    Consumer.releaseRollback(player2.getName());
+                                    claim.close();
+                                    return;
+                                }
+                                if (replaySnapshot != null && !replaySnapshot.isEmpty()) {
+                                    Consumer.awaitPendingRollbackPublications(5_000L, () ->
+                                            !ConfigHandler.savedRollbackStore().isOriginCurrent(player2, savedRollback)
+                                                    || !operationOrigin.isCurrent(player2, ConfigHandler.savedRollbackStore()));
+                                    if (!operationOrigin.isCurrent(player2, ConfigHandler.savedRollbackStore())) {
+                                        Consumer.releaseRollback(player2.getName());
+                                        claim.close();
+                                        return;
+                                    }
+                                }
                                 try (Connection connection = Database.getConnection(false, 1000);
                                         Statement statement = connection == null ? null : connection.createStatement()) {
                                     int action = finalAction;
@@ -405,7 +427,8 @@ public class RollbackRestoreCommand {
                                             BooleanSupplier admission = null;
                                             if (savedRollback != null) {
                                                 admission = () -> {
-                                                    if (!consumeSavedRollback(player2.getName(), savedRollback)) {
+                                                    if (!operationOrigin.isCurrent(player2, ConfigHandler.savedRollbackStore())
+                                                            || !consumeSavedRollback(player2, savedRollback)) {
                                                         Chat.sendMessage(player2, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.ROLLBACK_ABORTED));
                                                         return false;
                                                     }
@@ -417,12 +440,23 @@ public class RollbackRestoreCommand {
                                                 sendStarted(player2, userLabel, finalPreview, action);
                                             }
 
+                                            RollbackRowSnapshot.Builder snapshotBuilder = finalPreview == 0 ? RollbackRowSnapshot.builder() : null;
                                             boolean completed = true;
                                             if (finalArgAction.contains(LookupActions.INSPECT_CONTAINER) && LookupCommand.resolveContainerEntityId(player2.getName()) == null) {
-                                                completed = ContainerRollback.performContainerRollbackRestore(statement, player2, uuidList, rollbackusers2, rtime, blist, elist, euserlist, finalArgAction, location, radius, finalTimeStart, finalTimeEnd, restrictWorld, false, verbose, action, admission);
+                                                if (replaySnapshot != null || snapshotBuilder != null) {
+                                                    completed = ContainerRollback.performContainerRollbackRestore(statement, player2, uuidList, rollbackusers2, rtime, blist, elist, euserlist, finalArgAction, location, radius, finalTimeStart, finalTimeEnd, restrictWorld, false, verbose, action, admission, replaySnapshot, snapshotBuilder);
+                                                }
+                                                else {
+                                                    completed = ContainerRollback.performContainerRollbackRestore(statement, player2, uuidList, rollbackusers2, rtime, blist, elist, euserlist, finalArgAction, location, radius, finalTimeStart, finalTimeEnd, restrictWorld, false, verbose, action, admission);
+                                                }
                                             }
                                             else {
-                                                completed = Rollback.performRollbackRestore(statement, player2, uuidList, rollbackusers2, rtime, blist, elist, euserlist, finalArgAction, finalEntityActionFilter, location, radius, finalTimeStart, finalTimeEnd, restrictWorld, false, verbose, action, finalPreview, admission) != null;
+                                                if (replaySnapshot != null || snapshotBuilder != null) {
+                                                    completed = Rollback.performRollbackRestore(statement, player2, uuidList, rollbackusers2, rtime, blist, elist, euserlist, finalArgAction, finalEntityActionFilter, location, radius, finalTimeStart, finalTimeEnd, restrictWorld, false, verbose, action, finalPreview, admission, replaySnapshot, snapshotBuilder) != null;
+                                                }
+                                                else {
+                                                    completed = Rollback.performRollbackRestore(statement, player2, uuidList, rollbackusers2, rtime, blist, elist, euserlist, finalArgAction, finalEntityActionFilter, location, radius, finalTimeStart, finalTimeEnd, restrictWorld, false, verbose, action, finalPreview, admission) != null;
+                                                }
                                             }
                                             if (completed && finalPreview < 2) {
                                                 List<Object> list = new ArrayList<>();
@@ -430,7 +464,9 @@ public class RollbackRestoreCommand {
                                                 list.add(finalTimeEnd);
                                                 list.add(finalArgs);
                                                 list.add(locationFinal);
-                                                ConfigHandler.lastRollback.put(player2.getName(), list);
+                                                RollbackRowSnapshot capturedSnapshot = snapshotBuilder != null ? snapshotBuilder.build() : null;
+                                                SavedRollbackEntry entry = new SavedRollbackEntry(list, operationOrigin, finalPreview == 1, capturedSnapshot);
+                                                ConfigHandler.savedRollbackStore().rememberIfCurrent(player2, entry, ConfigHandler.lastRollback);
                                             }
                                         }
                                         else {
@@ -496,15 +532,8 @@ public class RollbackRestoreCommand {
         }
     }
 
-    private static boolean consumeSavedRollback(String playerName, List<Object> savedRollback) {
-        Map<String, List<Object>> history = ConfigHandler.lastRollback;
-        synchronized (history) {
-            if (history.get(playerName) != savedRollback) {
-                return false;
-            }
-            history.remove(playerName);
-            return true;
-        }
+    private static boolean consumeSavedRollback(CommandSender sender, List<Object> savedRollback) {
+        return ConfigHandler.savedRollbackStore().consumeIfCurrent(sender, savedRollback, ConfigHandler.lastRollback);
     }
 
     private static String findLookupOnlyFlag(String[] args) {

@@ -63,6 +63,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import net.coreprotect.model.lookup.InspectSessionStore;
 import net.coreprotect.model.lookup.LookupSession;
 import net.coreprotect.model.lookup.LookupSessionStore;
+import net.coreprotect.model.rollback.SavedRollbackStore;
 import net.coreprotect.CoreProtect;
 import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.command.CommandHandler;
@@ -1029,6 +1030,7 @@ public class ConfigHandler {
     public static Map<String, Integer> playerIdCache = syncLruMap(MAX_USER_CACHE_ENTRIES);
     public static Map<Integer, String> playerIdCacheReversed = syncLruMap(MAX_USER_CACHE_ENTRIES);
     public static Map<String, List<Object>> lastRollback = syncMap();
+    private static SavedRollbackStore savedRollbackStore = new SavedRollbackStore();
     public static Map<String, Boolean> activeRollbacks = syncMap();
     public static Map<String, Object[]> entityBlockMapper = new ConcurrentHashMap<>();
     public static ConcurrentHashMap<UUID, ConcurrentHashMap<Long, Long>> populatedChunks = new ConcurrentHashMap<>();
@@ -2919,6 +2921,23 @@ public class ConfigHandler {
         return store;
     }
 
+    public static SavedRollbackStore savedRollbackStore() {
+        SavedRollbackStore store = savedRollbackStore;
+        if (store == null) {
+            store = new SavedRollbackStore();
+            savedRollbackStore = store;
+        }
+        return store;
+    }
+
+    public static void clearRollbackSessions() {
+        savedRollbackStore().clearAll(lastRollback);
+    }
+
+    public static void clearRollbackConnection(Player player) {
+        savedRollbackStore().clearConnection(player, lastRollback);
+    }
+
     public static String sessionIdentity(CommandSender sender) {
         return sender == null ? null : sender.getName();
     }
@@ -3070,6 +3089,7 @@ public class ConfigHandler {
             teleportThrottle.clear();
             clearLookupHistory();
         }
+        clearRollbackSessions();
         CommandThrottle.clear();
         entityBlockMapper.clear();
         hopperAbort.clear();

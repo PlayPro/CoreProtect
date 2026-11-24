@@ -22,7 +22,7 @@ public class CancelCommand {
         }
 
         try {
-            cancelPreview(user, command, ConfigHandler.lastRollback.get(user.getName()));
+            cancelPreview(user, command, ConfigHandler.savedRollbackStore().resolveForCommand(user, ConfigHandler.lastRollback));
         }
         catch (Exception e) {
             ErrorReporter.report(e);

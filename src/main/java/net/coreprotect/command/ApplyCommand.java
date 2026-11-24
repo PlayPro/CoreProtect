@@ -23,7 +23,7 @@ public class ApplyCommand {
         }
 
         try {
-            List<Object> savedRollback = ConfigHandler.lastRollback.get(user.getName());
+            List<Object> savedRollback = ConfigHandler.savedRollbackStore().resolveForCommand(user, ConfigHandler.lastRollback);
             if (savedRollback != null) {
                 long startTime = (Long) savedRollback.get(0);
                 long endTime = (Long) savedRollback.get(1);

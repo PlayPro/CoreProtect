@@ -144,6 +144,10 @@ public class RollbackUtil extends Lookup {
             return stack;
         }
 
+        public boolean armorStand() {
+            return armorStand;
+        }
+
         public boolean sameTarget(ContainerItem previous) {
             if (previous == null || armorStand != previous.armorStand || !faceData.equals(previous.faceData)) {
                 return false;

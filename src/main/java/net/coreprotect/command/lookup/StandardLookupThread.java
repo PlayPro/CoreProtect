@@ -439,7 +439,7 @@ public class StandardLookupThread implements Runnable {
                                 byte[] metadata = data[11] == null ? null : data[11].getBytes(StandardCharsets.ISO_8859_1);
                                 String itemTooltip = ItemUtils.getEnchantments(metadata, dtype, amount);
                                 RollbackUtil.ContainerItem containerItem = ItemUtils.decodeContainerItem(metadata, dtype, amount);
-                                Integer slot = (containerItem != null && containerItem.slot() >= 0) ? Integer.valueOf(containerItem.slot()) : null;
+                                Integer slot = (containerItem != null && containerItem.armorStand() && containerItem.slot() >= 0) ? Integer.valueOf(containerItem.slot()) : null;
                                 String faceData = containerItem != null ? containerItem.faceData() : null;
                                 String dataText = (faceData != null && !faceData.isEmpty()) ? faceData : (ddata != 0 ? Integer.toString(ddata) : null);
                                 String storedBlockName = MaterialUtils.getBlockName(dtype);
@@ -520,7 +520,7 @@ public class StandardLookupThread implements Runnable {
                                     byte[] metadata = data[11] == null ? null : data[11].getBytes(StandardCharsets.ISO_8859_1);
                                     String itemTooltip = ItemUtils.getEnchantments(metadata, dtype, amount);
                                     RollbackUtil.ContainerItem containerItem = ItemUtils.decodeContainerItem(metadata, dtype, amount);
-                                    Integer slot = (containerItem != null && containerItem.slot() >= 0) ? Integer.valueOf(containerItem.slot()) : null;
+                                    Integer slot = (containerItem != null && containerItem.armorStand() && containerItem.slot() >= 0) ? Integer.valueOf(containerItem.slot()) : null;
                                     String faceData = containerItem != null ? containerItem.faceData() : null;
                                     String dataText = (faceData != null && !faceData.isEmpty()) ? faceData : (ddata != 0 ? Integer.toString(ddata) : null);
                                     String storedBlockName = MaterialUtils.getBlockName(dtype);

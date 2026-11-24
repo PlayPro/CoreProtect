@@ -137,7 +137,7 @@ public class ChestTransactionLookup {
                     byte[] resultMetadata = DatabaseUtils.getBytes(results, "metadata");
                     String itemTooltip = ItemUtils.getEnchantments(resultMetadata, resultType, resultAmount);
                     RollbackUtil.ContainerItem containerItem = ItemUtils.decodeContainerItem(resultMetadata, resultType, resultAmount);
-                    Integer slot = (containerItem != null && containerItem.slot() >= 0) ? Integer.valueOf(containerItem.slot()) : null;
+                    Integer slot = (containerItem != null && containerItem.armorStand() && containerItem.slot() >= 0) ? Integer.valueOf(containerItem.slot()) : null;
                     String faceData = containerItem != null ? containerItem.faceData() : null;
                     String dataText = (faceData != null && !faceData.isEmpty()) ? faceData : (resultData != 0 ? Integer.toString(resultData) : null);
 

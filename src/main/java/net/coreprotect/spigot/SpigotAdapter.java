@@ -105,6 +105,11 @@ public class SpigotAdapter implements SpigotInterface {
     }
 
     @Override
+    public void sendMessage(CommandSender sender, String message) {
+        sender.sendMessage(message);
+    }
+
+    @Override
     public boolean setVillagerReputations(Villager villager, List<?> reputations) {
         return false;
     }

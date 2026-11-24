@@ -1,5 +1,6 @@
 package net.coreprotect.utility;
 
+import java.util.Locale;
 import java.util.logging.Level;
 
 import org.bukkit.Bukkit;
@@ -97,12 +98,27 @@ public final class Chat {
         if (sender instanceof ConsoleCommandSender) {
             message = message.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
         }
+        else if (sender instanceof Player && SpigotAdapter.ADAPTER != null && containsUrlCandidate(message)) {
+            SpigotAdapter.ADAPTER.sendMessage(sender, message);
+            return;
+        }
 
         sender.sendMessage(message);
     }
 
     public static void sendConsoleMessage(String string) {
+        if (string != null) {
+            string = string.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
+        }
         Bukkit.getServer().getConsoleSender().sendMessage(string);
+    }
+
+    private static boolean containsUrlCandidate(String message) {
+        if (message == null || message.length() < 4) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("http://") || lower.contains("https://") || lower.contains("www.");
     }
 
     public static void console(String string) {

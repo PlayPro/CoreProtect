@@ -144,20 +144,24 @@ public class BlockLookup {
                     }
 
                     String target;
-                    if (resultAction == LookupActions.ENTITY_KILL || resultAction == LookupActions.ENTITY_SPAWN) {
+                    String tooltipType;
+                    boolean entityRow = resultAction == LookupActions.ENTITY_KILL || resultAction == LookupActions.ENTITY_SPAWN;
+                    if (entityRow) {
                         target = EntityInteractionLookup.entityName(resultType);
+                        tooltipType = EntityInteractionLookup.entityTooltipType(resultType);
                     }
                     else {
                         target = MaterialUtils.getBlockDisplayName(resultType, resultData);
                         if (target.length() > 0 && !target.contains(":")) {
                             target = "minecraft:" + target.toLowerCase(Locale.ROOT);
                         }
-                    }
-                    if (target.length() > 0) {
-                        target = "" + target + "";
+                        String storedBlockName = MaterialUtils.getBlockName(resultType);
+                        tooltipType = ChatUtils.normalizeTooltipType(storedBlockName != null && !storedBlockName.isEmpty() ? storedBlockName : target);
                     }
 
                     target = InspectorLookup.displayTarget(target);
+                    String dataText = (!entityRow && resultData > 0) ? Integer.toString(resultData) : null;
+                    String tooltip = ChatUtils.buildDetailsTooltip(null, tooltipType, null, dataText, rbFormat.length() > 0);
 
                     String coordinateInfo = "";
                     if (entitySpawnRowId != null) {
@@ -169,7 +173,7 @@ public class BlockLookup {
                             coordinateInfo = ChatUtils.getCoordinateTooltip(originWorldId, originX, originY, originZ, Phrase.build(Phrase.LOOKUP_ENTITY_ORIGIN), true);
                         }
                     }
-                    resultTextBuilder.append(timeAgo + " " + tag + " ").append(Phrase.build(phrase, Color.DARK_AQUA + rbFormat + resultUser + Color.WHITE + rbFormat, Color.DARK_AQUA + rbFormat + target + Color.WHITE + coordinateInfo, selector)).append("\n");
+                    resultTextBuilder.append(timeAgo + " " + tag + " ").append(Phrase.build(phrase, Color.DARK_AQUA + rbFormat + resultUser + Color.WHITE + rbFormat, ChatUtils.createTooltip(Color.DARK_AQUA + rbFormat + target, tooltip) + Color.WHITE + coordinateInfo, selector)).append("\n");
                     PluginChannelListener.getInstance().sendData(commandSender, resultTime, phrase, selector, resultUser, target, -1, x, y, z, worldId, rbFormat, false, tag.contains("+"));
                 }
             }

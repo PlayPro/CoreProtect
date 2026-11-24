@@ -725,6 +725,20 @@ public class ItemUtils {
         return (ItemStack) net.coreprotect.database.rollback.Rollback.populateItemStack(item, metadata)[2];
     }
 
+    public static net.coreprotect.database.rollback.RollbackUtil.ContainerItem decodeContainerItem(byte[] metadata, int type, int amount) {
+        if (metadata == null || metadata.length == 0 || amount <= 0) {
+            return null;
+        }
+
+        Material material = MaterialUtils.getType(type);
+        if (material == null || BlockUtils.isAir(material) || !material.isItem()) {
+            return null;
+        }
+
+        ItemStack item = new ItemStack(material, amount);
+        return net.coreprotect.database.rollback.RollbackUtil.decodeContainerItem(item, metadata);
+    }
+
     public static String getEnchantments(byte[] metadata, int type, int amount) {
         ItemStack item = getItemStack(metadata, type, amount);
         if (item == null || !item.hasItemMeta()) {

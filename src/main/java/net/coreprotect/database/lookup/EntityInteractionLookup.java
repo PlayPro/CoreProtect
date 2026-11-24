@@ -93,10 +93,11 @@ public final class EntityInteractionLookup {
                     long resultTime = results.getLong("time");
                     String rollbackFormat = rolledBack == 1 || rolledBack == 3 ? Color.STRIKETHROUGH : "";
                     String target = entityName(typeId);
+                    String tooltip = ChatUtils.buildDetailsTooltip(null, entityTooltipType(typeId), null, null, rollbackFormat.length() > 0);
                     String coordinateInfo = displayWorldId == originWorldId && displayX == originX && displayY == originY && displayZ == originZ ? "" : ChatUtils.getCoordinateTooltip(originWorldId, originX, originY, originZ, Phrase.build(Phrase.LOOKUP_ENTITY_INTERACTION_ORIGIN), true);
                     String selector = actionSelector(actionId);
                     String timeAgo = ChatUtils.getTimeSince(resultTime, currentTime, true);
-                    result.add(timeAgo + " " + Color.WHITE + "- " + Phrase.build(Phrase.LOOKUP_ENTITY_INTERACTION, Color.DARK_AQUA + rollbackFormat + resultUser + Color.WHITE + rollbackFormat, Color.DARK_AQUA + rollbackFormat + target + Color.WHITE + coordinateInfo, selector));
+                    result.add(timeAgo + " " + Color.WHITE + "- " + Phrase.build(Phrase.LOOKUP_ENTITY_INTERACTION, Color.DARK_AQUA + rollbackFormat + resultUser + Color.WHITE + rollbackFormat, ChatUtils.createTooltip(Color.DARK_AQUA + rollbackFormat + target, tooltip) + Color.WHITE + coordinateInfo, selector));
                     PluginChannelListener.getInstance().sendData(commandSender, resultTime, Phrase.LOOKUP_ENTITY_INTERACTION, selector, resultUser, target, -1, displayX, displayY, displayZ, displayWorldId, rollbackFormat, false, false);
                 }
             }
@@ -142,6 +143,25 @@ public final class EntityInteractionLookup {
     public static String entityName(int typeId) {
         EntityType type = EntityUtils.getEntityType(typeId);
         return type == null ? "unknown" : type.name().toLowerCase(Locale.ROOT);
+    }
+
+    public static String entityTooltipType(int typeId) {
+        EntityType type = EntityUtils.getEntityType(typeId);
+        if (type != null && type != EntityType.UNKNOWN) {
+            try {
+                if (type.getKey() != null) {
+                    return type.getKey().toString().toLowerCase(Locale.ROOT);
+                }
+            }
+            catch (RuntimeException ignored) {
+            }
+            return "minecraft:" + type.name().toLowerCase(Locale.ROOT);
+        }
+        String storedName = EntityUtils.getEntityName(typeId);
+        if (storedName != null && !storedName.isEmpty()) {
+            return ChatUtils.normalizeTooltipType(storedName);
+        }
+        return "unknown";
     }
 
     private static DisplayLocation resolveDisplayLocation(EntitySpawnRecord record, Location liveLocation) throws Exception {

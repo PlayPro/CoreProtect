@@ -17,6 +17,7 @@ import net.coreprotect.utility.LookupThrottle;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.DuckDBLookupQuery;
 import net.coreprotect.database.LocationQuery;
+import net.coreprotect.database.rollback.RollbackUtil;
 import net.coreprotect.database.statement.EntitySpawnStatement;
 import net.coreprotect.database.statement.UserStatement;
 import net.coreprotect.language.Phrase;
@@ -134,7 +135,11 @@ public class ChestTransactionLookup {
                     int resultY = results.getInt("y");
                     int resultZ = results.getInt("z");
                     byte[] resultMetadata = DatabaseUtils.getBytes(results, "metadata");
-                    String tooltip = ItemUtils.getEnchantments(resultMetadata, resultType, resultAmount);
+                    String itemTooltip = ItemUtils.getEnchantments(resultMetadata, resultType, resultAmount);
+                    RollbackUtil.ContainerItem containerItem = ItemUtils.decodeContainerItem(resultMetadata, resultType, resultAmount);
+                    Integer slot = (containerItem != null && containerItem.slot() >= 0) ? Integer.valueOf(containerItem.slot()) : null;
+                    String faceData = containerItem != null ? containerItem.faceData() : null;
+                    String dataText = (faceData != null && !faceData.isEmpty()) ? faceData : (resultData != 0 ? Integer.toString(resultData) : null);
 
                     String resultUser = UserStatement.getName(statement.getConnection(), resultUserId);
                     String timeAgo = ChatUtils.getTimeSince(resultTime, time, true);
@@ -155,8 +160,11 @@ public class ChestTransactionLookup {
                     if (target.length() > 0 && !target.contains(":")) {
                         target = "minecraft:" + target.toLowerCase(Locale.ROOT) + "";
                     }
+                    String storedBlockName = MaterialUtils.getBlockName(resultType);
+                    String tooltipType = ChatUtils.normalizeTooltipType(storedBlockName != null && !storedBlockName.isEmpty() ? storedBlockName : target);
 
                     target = InspectorLookup.displayTarget(target);
+                    String tooltip = ChatUtils.buildDetailsTooltip(itemTooltip, tooltipType, slot, dataText, rbFormat.length() > 0);
 
                     String coordinateInfo = "";
                     if (entitySpawnRowId != null && (displayWorldId != resultWorldId || displayX != resultX || displayY != resultY || displayZ != resultZ)) {

@@ -136,6 +136,10 @@ public class RollbackUtil extends Lookup {
             return slot;
         }
 
+        public String faceData() {
+            return faceData;
+        }
+
         public ItemStack stack() {
             return stack;
         }

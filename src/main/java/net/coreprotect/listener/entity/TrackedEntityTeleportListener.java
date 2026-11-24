@@ -14,12 +14,23 @@ public final class TrackedEntityTeleportListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntityTeleport(EntityTeleportEvent event) {
-        if (event.isCancelled() || !changesWorld(event)) {
+        if (event.isCancelled()) {
             return;
         }
 
-        VehicleDestroyListener.cancelTntRemoval(event.getEntity());
-        EntitySpawnTracking.handleTeleport(event.getEntity(), event.getTo());
+        Location from = event.getFrom();
+        Location to = event.getTo();
+        if (to == null || to.getWorld() == null) {
+            return;
+        }
+
+        if (changesWorld(from, to)) {
+            VehicleDestroyListener.cancelTntRemoval(event.getEntity());
+            EntitySpawnTracking.handleTeleport(event.getEntity(), to);
+        }
+        else if (EntitySpawnTracking.changesSection(from, to)) {
+            EntitySpawnTracking.handleSectionChange(event.getEntity(), to);
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -32,9 +43,7 @@ public final class TrackedEntityTeleportListener implements Listener {
         onEntityTeleport(event);
     }
 
-    private static boolean changesWorld(EntityTeleportEvent event) {
-        Location from = event.getFrom();
-        Location to = event.getTo();
+    private static boolean changesWorld(Location from, Location to) {
         return from != null && from.getWorld() != null && to != null && to.getWorld() != null && !from.getWorld().getUID().equals(to.getWorld().getUID());
     }
 }

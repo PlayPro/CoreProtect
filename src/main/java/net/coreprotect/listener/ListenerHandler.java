@@ -44,6 +44,7 @@ import net.coreprotect.listener.entity.HangingBreakListener;
 import net.coreprotect.listener.entity.HangingPlaceListener;
 import net.coreprotect.listener.entity.VehicleDamageListener;
 import net.coreprotect.listener.entity.VehicleDestroyListener;
+import net.coreprotect.listener.entity.VehicleMoveListener;
 import net.coreprotect.listener.entity.TrackedEntityRemoveListener;
 import net.coreprotect.listener.entity.TrackedEntityTeleportListener;
 import net.coreprotect.listener.player.ArmorStandManipulateListener;
@@ -75,6 +76,7 @@ import net.coreprotect.paper.listener.BlockPreDispenseListener;
 import net.coreprotect.paper.listener.CopperGolemChestListener;
 import net.coreprotect.paper.listener.CopperGolemSortListener;
 import net.coreprotect.paper.listener.CushionListener;
+import net.coreprotect.paper.listener.EntityMoveListener;
 import net.coreprotect.paper.listener.FlowerPotManipulateListener;
 import net.coreprotect.listener.player.FlowerPotListener;
 import net.coreprotect.paper.listener.LegacyTNTPrimeListener;
@@ -189,7 +191,15 @@ public final class ListenerHandler {
         pluginManager.registerEvents(new HangingBreakByEntityListener(), plugin);
         pluginManager.registerEvents(new VehicleDamageListener(), plugin);
         pluginManager.registerEvents(new VehicleDestroyListener(), plugin);
+        pluginManager.registerEvents(new VehicleMoveListener(), plugin);
         pluginManager.registerEvents(new TrackedEntityTeleportListener(), plugin);
+        try {
+            Class.forName("io.papermc.paper.event.entity.EntityMoveEvent");
+            pluginManager.registerEvents(new EntityMoveListener(), plugin);
+        }
+        catch (Exception | LinkageError ignored) {
+            // EntityMoveEvent is unavailable on non-Paper servers.
+        }
         try {
             Class.forName("org.bukkit.event.world.EntitiesUnloadEvent");
             pluginManager.registerEvents(new EntityChunkListener(), plugin);

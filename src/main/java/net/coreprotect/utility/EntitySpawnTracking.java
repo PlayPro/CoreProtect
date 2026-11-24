@@ -124,6 +124,22 @@ public final class EntitySpawnTracking {
         return entity != null && (isTracked(entity) || entity.getPersistentDataContainer().has(getPendingIdentityKey(), PersistentDataType.BYTE));
     }
 
+    public static boolean isTrackedCachedOrMarked(Entity entity) {
+        return entity != null && (trackedLocations.containsKey(entity.getUniqueId()) || isTracked(entity));
+    }
+
+    public static boolean changesSection(Location from, Location to) {
+        if (from == null || to == null || from.getWorld() == null || to.getWorld() == null) {
+            return false;
+        }
+        if (!from.getWorld().getUID().equals(to.getWorld().getUID())) {
+            return true;
+        }
+        return (from.getBlockX() >> 4) != (to.getBlockX() >> 4)
+                || (from.getBlockY() >> 4) != (to.getBlockY() >> 4)
+                || (from.getBlockZ() >> 4) != (to.getBlockZ() >> 4);
+    }
+
     public static boolean beginDatabaseIdentityPromotion(Entity entity) {
         if (entity == null) {
             return false;
@@ -374,6 +390,25 @@ public final class EntitySpawnTracking {
             return;
         }
         observe(entity.getUniqueId(), destination, true);
+    }
+
+    public static void handleSectionChange(Entity entity) {
+        if (entity == null) {
+            return;
+        }
+        handleSectionChange(entity, entity.getLocation());
+    }
+
+    public static void handleSectionChange(Entity entity, Location location) {
+        if (entity == null || location == null || location.getWorld() == null || !isTracked(entity)) {
+            return;
+        }
+        UUID uuid = entity.getUniqueId();
+        TrackedLocation previous = trackedLocations.get(uuid);
+        if (previous != null && previous.matches(location)) {
+            return;
+        }
+        observe(uuid, location, true);
     }
 
     public static void checkpoint(Entity entity, Location location) {

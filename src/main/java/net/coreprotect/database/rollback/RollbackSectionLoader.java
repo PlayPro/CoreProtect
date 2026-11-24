@@ -190,7 +190,8 @@ public final class RollbackSectionLoader implements AutoCloseable {
     }
 
     private void safeRemoveTicket(World world, int chunkX, int chunkZ) {
-        if (!isPluginEnabled()) {
+        AtomicInteger activeCount = GLOBAL_PINS.get(new ChunkPinKey(world, chunkX, chunkZ));
+        if (!isPluginEnabled() || (activeCount != null && activeCount.get() > 0)) {
             return;
         }
         try {

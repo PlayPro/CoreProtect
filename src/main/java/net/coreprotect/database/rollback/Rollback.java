@@ -106,7 +106,9 @@ public class Rollback extends RollbackUtil {
 
             List<Object[]> lookupList = new ArrayList<>();
             EntityLookupContext entityContext = EntityLookupContext.legacy(Collections.emptySet(), Collections.emptySet());
-            Integer exactEntityContainerId = user == null || !actionList.contains(5) ? null : LookupCommand.resolveContainerEntityId(user.getName());
+            Integer exactEntityContainerId = replaySnapshot != null
+                    ? (actionList.contains(5) && replaySnapshot.entityContainerRowIds().length > 0 && replaySnapshot.containerRowIds().length == 0 ? 0 : null)
+                    : (user == null || !actionList.contains(5) ? null : LookupCommand.resolveContainerEntityId(user.getName()));
             boolean rollbackContainerItems = false;
             List<Object> itemRestrictList = new ArrayList<>(restrictList);
             Map<Object, Boolean> itemExcludeList = new HashMap<>(excludeList);
@@ -217,7 +219,9 @@ public class Rollback extends RollbackUtil {
 
                 itemExcludeList.entrySet().removeIf(entry -> Boolean.TRUE.equals(entry.getValue()));
                 if (replaySnapshot != null) {
-                    if (replaySnapshot.containerRowIds().length > 0 || replaySnapshot.entityContainerRowIds().length > 0) {
+                    if (replaySnapshot.containerRowIds().length > 0
+                            || replaySnapshot.entityContainerRowIds().length > 0
+                            || (inventoryRollback && (replaySnapshot.itemRowIds().length > 0 || replaySnapshot.blockRowIds().length > 0))) {
                         itemList = Lookup.performLookupRaw(statement, user, checkUuids, checkUsers, itemRestrictList, itemExcludeList, excludeUserList, itemActionList, EntityActionFilter.DEFAULT, entityContext, location, radius, null, startTime, endTime, -1, -1, restrictWorld, lookup, null, replaySnapshot);
                     }
                 }
@@ -333,7 +337,7 @@ public class Rollback extends RollbackUtil {
             }
 
             Integer chunkCount = 0;
-            entitySpawnContext = EntitySpawnRollbackHandler.prepare(spawnList, entitySpawnRecords, trackedKillList, entityKillRecords, entityKillData, entityContainerList, rollbackType, inventoryRollback, preview, userString, location, radius, diagnostics, preview == 0 ? captureBuilder : null);
+            entitySpawnContext = EntitySpawnRollbackHandler.prepare(spawnList, entitySpawnRecords, trackedKillList, entityKillRecords, entityKillData, entityContainerList, rollbackType, inventoryRollback, preview, userString, location, replaySnapshot != null ? null : radius, diagnostics, preview == 0 ? captureBuilder : null);
             if (rollbackType == 1) {
                 entitySpawnContext.reverseWork();
             }

@@ -252,7 +252,7 @@ public class LookupRaw extends Queue {
                     try (ResultSet results = executeSnapshotQuery(statement, clickHouseLookup, query)) {
                         while (results.next()) {
                             long eventTime = results.getLong("time");
-                            Number resultTime = lookup ? eventTime : Math.toIntExact(eventTime);
+                            Number resultTime = lookup ? (Number) Long.valueOf(eventTime) : Integer.valueOf(Math.toIntExact(eventTime));
                             long resultId = results.getLong("id");
                             int resultUserId = results.getInt("user");
                             int resultWorldId = results.getInt("wid");
@@ -339,7 +339,7 @@ public class LookupRaw extends Queue {
             try (ResultSet results = executeSnapshotQuery(statement, clickHouseLookup, sql)) {
                 while (results.next()) {
                     long eventTime = results.getLong("time");
-                    Number resultTime = lookup ? eventTime : Math.toIntExact(eventTime);
+                    Number resultTime = lookup ? (Number) Long.valueOf(eventTime) : Integer.valueOf(Math.toIntExact(eventTime));
                     long resultId = results.getLong("id");
                     int resultUserId = results.getInt("user");
                     int resultAction = results.getInt("action");

@@ -4,6 +4,7 @@ import java.util.Objects;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.entity.AbstractArrow;
 import org.bukkit.entity.Firework;
 import org.bukkit.entity.Player;
@@ -12,6 +13,7 @@ import org.bukkit.entity.Trident;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.CrossbowMeta;
@@ -44,6 +46,25 @@ public final class ProjectileLaunchListener implements Listener {
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    protected void onEntityShootBow(EntityShootBowEvent event) {
+        if (!(event.getEntity() instanceof Player)) {
+            return;
+        }
+        ItemStack bow = event.getBow();
+        if (bow == null || bow.getType() != Material.BOW) {
+            return;
+        }
+
+        Player player = (Player) event.getEntity();
+        World world = player.getWorld();
+        Location location = player.getLocation();
+        String relativeBlockKey = world.getName() + "-" + location.getBlockX() + "-" + (location.getBlockY() + 1) + "-" + location.getBlockZ();
+        String blockKey = world.getName() + "-" + location.getBlockX() + "-" + (location.getBlockY() + 2) + "-" + location.getBlockZ();
+        Object[] keys = new Object[] { System.currentTimeMillis(), relativeBlockKey, blockKey, bow.clone(), world.getUID() };
+        ConfigHandler.entityBlockMapper.put(player.getName(), keys);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     protected void onProjectileLaunch(ProjectileLaunchEvent event) {
         Projectile projectile = event.getEntity();
         ProjectileSource shooter = projectile.getShooter();
@@ -58,7 +79,7 @@ public final class ProjectileLaunchListener implements Listener {
         String name = player.getName();
         Object[] launch = ConfigHandler.entityBlockMapper.get(name);
         Location location = projectile.getLocation();
-        if (launch == null || launch.length < 5 || !Objects.equals(location.getWorld().getUID(), launch[4])) {
+        if (launch == null || launch.length < 5 || location == null || location.getWorld() == null || !Objects.equals(location.getWorld().getUID(), launch[4])) {
             return;
         }
         ItemStack held = (ItemStack) launch[3];

@@ -15,6 +15,7 @@ import org.bukkit.entity.Projectile;
 import org.bukkit.entity.ThrowableProjectile;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.projectiles.ProjectileSource;
 
 import net.coreprotect.bukkit.BukkitAdapter;
@@ -107,7 +108,10 @@ public class EntityUtils {
 
     public static Material getEntityMaterial(final Entity entity) {
         if (entity instanceof ThrowableProjectile) {
-            return ((ThrowableProjectile) entity).getItem().getType();
+            ItemStack item = ((ThrowableProjectile) entity).getItem();
+            if (item != null) {
+                return item.getType();
+            }
         }
 
         return getEntityMaterial(entity.getType());
@@ -127,6 +131,8 @@ public class EntityUtils {
             case "POTION":
             case "SPLASH_POTION":
                 return Material.SPLASH_POTION;
+            case "LINGERING_POTION":
+                return Material.getMaterial("LINGERING_POTION");
             case "EXPERIENCE_BOTTLE":
             case "THROWN_EXP_BOTTLE":
                 return Material.EXPERIENCE_BOTTLE;

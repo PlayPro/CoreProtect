@@ -2910,6 +2910,7 @@ public class ConfigHandler {
             lookupEntityContainer.remove(playerName);
             lookupEntityInteraction.remove(playerName);
         }
+        entityBlockMapper.remove(playerName);
     }
 
     public static void clearLookupHistory() {
@@ -2930,6 +2931,7 @@ public class ConfigHandler {
             teleportThrottle.clear();
             clearLookupHistory();
         }
+        entityBlockMapper.clear();
         hopperAbort.clear();
         hopperSuccess.clear();
         dispenserNoChange.clear();

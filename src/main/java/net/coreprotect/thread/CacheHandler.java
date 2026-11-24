@@ -253,7 +253,7 @@ public class CacheHandler implements Runnable {
                                 break;
                             case 7:
                                 cache = ConfigHandler.entityBlockMapper;
-                                scanTime = 5;
+                                scanTime = 60;
                                 break;
                             case 13:
                                 cache = CacheHandler.fallingBlockSpawnCache;

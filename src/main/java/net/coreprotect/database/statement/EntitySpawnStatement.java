@@ -267,6 +267,7 @@ public final class EntitySpawnStatement {
         private final PreparedStatement currentLocation;
         private final PreparedStatement removed;
         private final PreparedStatement revived;
+        private final PreparedStatement revivedActive;
         private final PreparedStatement rollback;
         private final PreparedStatement restore;
         private final PreparedStatement killRollback;
@@ -300,6 +301,7 @@ public final class EntitySpawnStatement {
                 currentLocation = own(connection.prepareStatement("SELECT current_wid,x,y,z FROM " + ConfigHandler.prefix + "entity_spawn WHERE uuid=? AND removed=0 LIMIT 2"));
                 removed = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "entity_spawn SET current_wid=?,x=?,y=?,z=?,yaw=?,pitch=?,data=NULL,removed=1 WHERE uuid=? AND removed=0"));
                 revived = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "entity_spawn SET uuid=?,current_wid=?,x=?,y=?,z=?,yaw=?,pitch=?,data=NULL,removed=0 WHERE uuid=? AND removed=1"));
+                revivedActive = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "entity_spawn SET uuid=?,current_wid=?,x=?,y=?,z=?,yaw=?,pitch=?,data=NULL,removed=0 WHERE uuid=? AND removed=0"));
                 rollback = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "entity_spawn SET current_wid=?,x=?,y=?,z=?,yaw=?,pitch=?,data=?,kill_rowid=NULL,removed=1 WHERE rowid=?"));
                 restore = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "entity_spawn SET uuid=?,current_wid=?,x=?,y=?,z=?,yaw=?,pitch=?,data=NULL,kill_rowid=NULL,removed=0 WHERE rowid=?"));
                 killRollback = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "entity_spawn SET uuid=?,current_wid=?,x=?,y=?,z=?,yaw=?,pitch=?,data=NULL,removed=0 WHERE rowid=? AND kill_rowid=?"));
@@ -366,7 +368,14 @@ public final class EntitySpawnStatement {
                         revived.setString(1, data.getUuid().toString());
                         setLocation(revived, data.getLocation(), 2);
                         revived.setString(8, data.getPreviousUuid().toString());
-                        if (revived.executeUpdate() > 0 || exists(data.getUuid())) {
+                        int revivedCount = revived.executeUpdate();
+                        if (revivedCount == 0) {
+                            revivedActive.setString(1, data.getUuid().toString());
+                            setLocation(revivedActive, data.getLocation(), 2);
+                            revivedActive.setString(8, data.getPreviousUuid().toString());
+                            revivedCount = revivedActive.executeUpdate();
+                        }
+                        if (revivedCount > 0 || exists(data.getUuid())) {
                             coordinator.entityFound(data.getUuid());
                         }
                         else {

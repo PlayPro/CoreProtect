@@ -318,6 +318,9 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
 
     private void revive(EntitySpawnData data) throws Exception {
         ClickHouseEntityState state = findByUuid(data.getPreviousUuid(), true);
+        if (state == null) {
+            state = findByUuid(data.getPreviousUuid(), false);
+        }
         if (state != null) {
             requireAvailable(data.getUuid(), null, toTrackingRowId(state.getPointer().getRowId()));
             ClickHouseEntityState revived = withLocation(state.withUuid(data.getUuid()), data.getLocation()).withData(null).withRemoved(false);

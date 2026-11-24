@@ -29,6 +29,9 @@ public final class CreatureSpawnListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onCreatureSpawn(CreatureSpawnEvent event) {
         World world = event.getEntity().getWorld();
+        if (event.getSpawnReason() == SpawnReason.BEEHIVE) {
+            EntitySpawnTracking.handleLoad(event.getEntity());
+        }
         if (Config.getConfig(world).ENTITY_SPAWNS) {
             String user = null;
             if (event.getSpawnReason() == SpawnReason.SPAWNER_EGG) {

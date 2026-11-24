@@ -4,6 +4,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -56,6 +57,7 @@ public final class EntitySpawnTracking {
     private static final String TRACKING_KEY = "spawn";
     private static final String ORIGIN_SEED_KEY = "entity_origin";
     private static final String PENDING_IDENTITY_KEY = "pending_entity_identity";
+    private static final String HIVE_IDENTITY_KEY = "hive_entity_identity";
     private static final int ORIGIN_SEED_SIZE = Integer.BYTES + Double.BYTES * 3;
     private static final int KILL_LOCATION_INDEX = 8;
     private static final long PENDING_CLEAR_TTL_MILLIS = 300_000L;
@@ -69,12 +71,14 @@ public final class EntitySpawnTracking {
     private static final Map<UUID, PendingIdentityConfirmation> pendingIdentityConfirmations = new ConcurrentHashMap<>();
     private static final Map<UUID, PendingIdentityVerification> pendingIdentityVerifications = new ConcurrentHashMap<>();
     private static final Map<UUID, PendingIdentityPromotion> pendingIdentityPromotions = new ConcurrentHashMap<>();
+    private static final Map<UUID, PendingTrackingMove> pendingTrackingMoves = new ConcurrentHashMap<>();
     private static final Set<UUID> coreProtectRemovals = ConcurrentHashMap.newKeySet();
     private static final AtomicLong verificationEpoch = new AtomicLong();
     private static final AtomicLong nextCleanup = new AtomicLong();
     private static volatile NamespacedKey trackingKey;
     private static volatile NamespacedKey originSeedKey;
     private static volatile NamespacedKey pendingIdentityKey;
+    private static volatile NamespacedKey hiveIdentityKey;
 
     private EntitySpawnTracking() {
         throw new IllegalStateException("Utility class");
@@ -140,6 +144,17 @@ public final class EntitySpawnTracking {
                 || (from.getBlockZ() >> 4) != (to.getBlockZ() >> 4);
     }
 
+    public static void preserveHiveOccupant(Entity entity) {
+        if (!isTrackedOrPendingIdentity(entity)) {
+            return;
+        }
+        NamespacedKey key = getHiveIdentityKey();
+        if (key == null) {
+            return;
+        }
+        entity.getPersistentDataContainer().set(key, PersistentDataType.STRING, entity.getUniqueId().toString());
+    }
+
     public static boolean beginDatabaseIdentityPromotion(Entity entity) {
         if (entity == null) {
             return false;
@@ -165,12 +180,13 @@ public final class EntitySpawnTracking {
     }
 
     public static void cancelDatabaseIdentityPromotion(UUID uuid, Location location) {
-        if (uuid == null) {
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null) {
             return;
         }
 
         PendingIdentityPromotion[] cancelled = new PendingIdentityPromotion[1];
-        pendingIdentityPromotions.computeIfPresent(uuid, (key, count) -> {
+        pendingIdentityPromotions.computeIfPresent(targetUuid, (key, count) -> {
             if (count.count <= 1) {
                 cancelled[0] = new PendingIdentityPromotion(0, count.clearMarkerOnCancel);
                 return cancelled[0];
@@ -178,15 +194,15 @@ public final class EntitySpawnTracking {
             return count.decrement();
         });
         if (cancelled[0] != null) {
-            clearPendingIdentityMarker(uuid, location, cancelled[0]);
-            PendingClear request = pendingClear.get(uuid);
+            clearPendingIdentityMarker(targetUuid, location, cancelled[0]);
+            PendingClear request = pendingClear.get(targetUuid);
             if (request != null && request.reason == PendingClearReason.RECOVERY_MISSING) {
                 long now = System.currentTimeMillis();
                 if (request.expiry < now) {
-                    expirePendingClear(uuid, request, now);
+                    expirePendingClear(targetUuid, request, now);
                 }
                 else {
-                    schedulePendingClear(uuid, request);
+                    schedulePendingClear(targetUuid, request);
                 }
             }
         }
@@ -265,26 +281,27 @@ public final class EntitySpawnTracking {
     }
 
     private static void confirmDatabaseIdentity(UUID uuid, Location location, PendingIdentityVerification expectedVerification) {
-        if (uuid == null || location == null || location.getWorld() == null) {
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null || location == null || location.getWorld() == null) {
             return;
         }
 
         scheduleCleanup();
         PendingIdentityConfirmation confirmation = new PendingIdentityConfirmation(location, System.currentTimeMillis() + PENDING_CLEAR_TTL_MILLIS);
-        boolean registered = runIdentityUpdate(uuid, true, () -> {
-            if (expectedVerification != null && !pendingIdentityVerifications.remove(uuid, expectedVerification)) {
+        boolean registered = runIdentityUpdate(targetUuid, true, () -> {
+            if (expectedVerification != null && !pendingIdentityVerifications.remove(targetUuid, expectedVerification)) {
                 return false;
             }
-            pendingIdentityConfirmations.put(uuid, confirmation);
+            pendingIdentityConfirmations.put(targetUuid, confirmation);
             if (expectedVerification == null) {
-                pendingIdentityVerifications.remove(uuid);
+                pendingIdentityVerifications.remove(targetUuid);
             }
-            pendingIdentityPromotions.remove(uuid);
+            pendingIdentityPromotions.remove(targetUuid);
             return true;
         });
         if (!registered) {
             if (expectedVerification != null) {
-                pendingIdentityVerifications.remove(uuid, expectedVerification);
+                pendingIdentityVerifications.remove(targetUuid, expectedVerification);
             }
             return;
         }
@@ -295,7 +312,7 @@ public final class EntitySpawnTracking {
 
         try {
             Scheduler.runTask(plugin, () -> {
-                Entity entity = Bukkit.getEntity(uuid);
+                Entity entity = Bukkit.getEntity(targetUuid);
                 if (entity == null) {
                     return;
                 }
@@ -362,7 +379,12 @@ public final class EntitySpawnTracking {
 
     public static void handleLoad(Entity entity) {
         if (clearPendingTracking(entity)) {
+            consumeHiveIdentity(entity);
             return;
+        }
+        UUID hiveUuid = consumeHiveIdentity(entity);
+        if (hiveUuid != null && isTrackedOrPendingIdentity(entity)) {
+            rebindHiveIdentity(hiveUuid, entity);
         }
         PendingIdentityConfirmation confirmation = pendingIdentityConfirmations.get(entity.getUniqueId());
         if (confirmation != null && !confirmation.isExpired(System.currentTimeMillis())) {
@@ -710,9 +732,13 @@ public final class EntitySpawnTracking {
     }
 
     public static void clearTracking(UUID uuid) {
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null) {
+            return;
+        }
         scheduleCleanup();
-        PendingClear request = installTerminalClear(uuid, true);
-        schedulePendingClear(uuid, request);
+        PendingClear request = installTerminalClear(targetUuid, true);
+        schedulePendingClear(targetUuid, request);
     }
 
     public static void recordRemoval(Entity entity) {
@@ -874,15 +900,16 @@ public final class EntitySpawnTracking {
     }
 
     public static void reverifyDatabaseRow(UUID uuid, Location loggedLocation) {
-        if (uuid == null || loggedLocation == null || loggedLocation.getWorld() == null) {
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null || loggedLocation == null || loggedLocation.getWorld() == null) {
             return;
         }
 
-        runIdentityUpdate(uuid, true, () -> {
+        runIdentityUpdate(targetUuid, true, () -> {
             long[] epoch = new long[1];
             Location[] verificationLocation = new Location[1];
             boolean[] verify = new boolean[1];
-            trackedLocations.compute(uuid, (key, tracked) -> {
+            trackedLocations.compute(targetUuid, (key, tracked) -> {
                 epoch[0] = verificationEpoch.get();
                 if (tracked == null) {
                     verificationLocation[0] = loggedLocation;
@@ -896,10 +923,10 @@ public final class EntitySpawnTracking {
                 return tracked.withVerifiedEpoch(-1L);
             });
             if (verify[0]) {
-                Queue.queueEntitySpawnUpdate(EntitySpawnData.verify(uuid, epoch[0]));
+                Queue.queueEntitySpawnUpdate(EntitySpawnData.verify(targetUuid, epoch[0]));
             }
             else if (verificationLocation[0] != null) {
-                Queue.queueEntitySpawnLocation(uuid, verificationLocation[0], epoch[0]);
+                Queue.queueEntitySpawnLocation(targetUuid, verificationLocation[0], epoch[0]);
             }
             return true;
         });
@@ -933,15 +960,23 @@ public final class EntitySpawnTracking {
     }
 
     public static void confirmDatabaseIdentityMissing(UUID uuid) {
-        pendingIdentityVerifications.remove(uuid);
-        clearTracking(uuid);
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null) {
+            return;
+        }
+        pendingIdentityVerifications.remove(targetUuid);
+        clearTracking(targetUuid);
     }
 
     public static void confirmDatabaseIdentityMissing(UUID uuid, long epoch) {
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null) {
+            return;
+        }
         scheduleCleanup();
-        PendingClear request = installRecoveryClear(uuid, epoch);
+        PendingClear request = installRecoveryClear(targetUuid, epoch);
         if (request != null) {
-            schedulePendingClear(uuid, request);
+            schedulePendingClear(targetUuid, request);
         }
     }
 
@@ -950,43 +985,55 @@ public final class EntitySpawnTracking {
     }
 
     public static boolean retryPendingDatabaseIdentityVerification(UUID uuid, EntitySpawnData data) {
-        PendingIdentityVerification verification = pendingIdentityVerifications.get(uuid);
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null) {
+            return false;
+        }
+        PendingIdentityVerification verification = pendingIdentityVerifications.get(targetUuid);
         if (verification == null) {
             return false;
         }
         PendingIdentityVerification retry = new PendingIdentityVerification(verification.location, verificationEpoch.get(), System.currentTimeMillis() + PENDING_CLEAR_TTL_MILLIS);
-        EntitySpawnData retryData = data == null ? EntitySpawnData.verify(uuid, retry.epoch) : data.retryVerification(retry.epoch);
+        EntitySpawnData retryData = data == null ? EntitySpawnData.verify(targetUuid, retry.epoch) : data.retryVerification(retry.epoch);
         if (retryData == null) {
             return false;
         }
-        if (!pendingIdentityVerifications.replace(uuid, verification, retry)) {
+        if (!pendingIdentityVerifications.replace(targetUuid, verification, retry)) {
             return false;
         }
         try {
             if (!Queue.queueEntitySpawnUpdate(retryData)) {
-                pendingIdentityVerifications.remove(uuid, retry);
+                pendingIdentityVerifications.remove(targetUuid, retry);
                 return false;
             }
         }
         catch (RuntimeException exception) {
-            pendingIdentityVerifications.replace(uuid, retry, verification);
+            pendingIdentityVerifications.replace(targetUuid, retry, verification);
             throw exception;
         }
         return true;
     }
 
     public static void abandonDatabaseIdentityVerification(UUID uuid, long epoch) {
-        pendingClear.compute(uuid, (key, request) -> {
-            pendingIdentityVerifications.computeIfPresent(uuid, (id, verification) -> verification.epoch == epoch ? null : verification);
-            trackedLocations.computeIfPresent(uuid, (id, tracked) -> tracked.isPendingVerification(epoch) ? tracked.withVerifiedEpoch(-1L) : tracked);
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null) {
+            return;
+        }
+        pendingClear.compute(targetUuid, (key, request) -> {
+            pendingIdentityVerifications.computeIfPresent(targetUuid, (id, verification) -> verification.epoch == epoch ? null : verification);
+            trackedLocations.computeIfPresent(targetUuid, (id, tracked) -> tracked.isPendingVerification(epoch) ? tracked.withVerifiedEpoch(-1L) : tracked);
             return request;
         });
     }
 
     public static void confirmDatabaseVerification(UUID uuid, long epoch) {
-        runIdentityUpdate(uuid, true, () -> {
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null) {
+            return;
+        }
+        runIdentityUpdate(targetUuid, true, () -> {
             boolean[] confirmed = new boolean[1];
-            trackedLocations.computeIfPresent(uuid, (key, tracked) -> {
+            trackedLocations.computeIfPresent(targetUuid, (key, tracked) -> {
                 if (epoch == verificationEpoch.get() && tracked.isPendingVerification(epoch)) {
                     confirmed[0] = true;
                     return tracked.withVerifiedEpoch(epoch);
@@ -995,17 +1042,21 @@ public final class EntitySpawnTracking {
             });
             return confirmed[0];
         });
-        PendingIdentityVerification verification = pendingIdentityVerifications.get(uuid);
+        PendingIdentityVerification verification = pendingIdentityVerifications.get(targetUuid);
         if (verification != null && verification.epoch == epoch) {
-            confirmDatabaseIdentity(uuid, verification.location, verification);
+            confirmDatabaseIdentity(targetUuid, verification.location, verification);
         }
     }
 
     public static void confirmDatabaseLocation(UUID uuid, Location location, long epoch) {
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null) {
+            return;
+        }
         Location[] retryLocation = new Location[1];
-        runIdentityUpdate(uuid, true, () -> {
+        runIdentityUpdate(targetUuid, true, () -> {
             boolean[] confirmed = new boolean[1];
-            trackedLocations.computeIfPresent(uuid, (key, tracked) -> {
+            trackedLocations.computeIfPresent(targetUuid, (key, tracked) -> {
                 if (epoch != verificationEpoch.get()) {
                     return tracked;
                 }
@@ -1019,7 +1070,7 @@ public final class EntitySpawnTracking {
             return confirmed[0];
         });
         if (retryLocation[0] != null) {
-            Queue.queueEntitySpawnLocation(uuid, retryLocation[0], epoch);
+            Queue.queueEntitySpawnLocation(targetUuid, retryLocation[0], epoch);
         }
     }
 
@@ -1266,6 +1317,112 @@ public final class EntitySpawnTracking {
             }
         }
         return key;
+    }
+
+    private static NamespacedKey getHiveIdentityKey() {
+        NamespacedKey key = hiveIdentityKey;
+        if (key == null) {
+            synchronized (EntitySpawnTracking.class) {
+                key = hiveIdentityKey;
+                if (key == null) {
+                    CoreProtect plugin = CoreProtect.getInstance();
+                    if (plugin == null) {
+                        return null;
+                    }
+                    key = new NamespacedKey(plugin, HIVE_IDENTITY_KEY);
+                    hiveIdentityKey = key;
+                }
+            }
+        }
+        return key;
+    }
+
+    private static UUID consumeHiveIdentity(Entity entity) {
+        if (entity == null) {
+            return null;
+        }
+        NamespacedKey key = getHiveIdentityKey();
+        if (key == null) {
+            return null;
+        }
+        String rawUuid = entity.getPersistentDataContainer().get(key, PersistentDataType.STRING);
+        if (rawUuid == null) {
+            return null;
+        }
+        entity.getPersistentDataContainer().remove(key);
+        try {
+            return UUID.fromString(rawUuid);
+        }
+        catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private static void rebindHiveIdentity(UUID previousUuid, Entity current) {
+        if (previousUuid == null || current == null) {
+            return;
+        }
+        UUID currentUuid = current.getUniqueId();
+        Location location = current.getLocation();
+        if (previousUuid.equals(currentUuid) || location == null || location.getWorld() == null) {
+            return;
+        }
+
+        scheduleCleanup();
+        long now = System.currentTimeMillis();
+        long retentionExpiry = now + UNLOADED_CACHE_RETENTION_MILLIS;
+        boolean[] moved = new boolean[1];
+        runIdentityUpdate(currentUuid, true, () -> {
+            TrackedLocation previousLocation = trackedLocations.remove(previousUuid);
+            if (previousLocation != null || isTracked(current)) {
+                trackedLocations.put(currentUuid, TrackedLocation.from(location, true, -1L));
+            }
+            PendingIdentityConfirmation confirmation = pendingIdentityConfirmations.remove(previousUuid);
+            if (confirmation != null && !confirmation.isExpired(now)) {
+                pendingIdentityConfirmations.putIfAbsent(currentUuid, confirmation);
+            }
+            PendingIdentityVerification verification = pendingIdentityVerifications.remove(previousUuid);
+            if (verification != null && verification.expiry >= now) {
+                pendingIdentityVerifications.putIfAbsent(currentUuid, verification);
+            }
+            PendingIdentityPromotion promotion = pendingIdentityPromotions.remove(previousUuid);
+            if (promotion != null && promotion.expiry >= now) {
+                pendingIdentityPromotions.putIfAbsent(currentUuid, promotion);
+            }
+            pendingClear.computeIfPresent(previousUuid, (key, request) -> request.reason == PendingClearReason.RECOVERY_MISSING ? null : request);
+            pendingTrackingMoves.put(previousUuid, new PendingTrackingMove(currentUuid, retentionExpiry));
+            moved[0] = true;
+            return true;
+        });
+        if (moved[0]) {
+            Queue.queueEntitySpawnRevived(previousUuid, currentUuid, location);
+        }
+    }
+
+    private static UUID currentTrackingUuid(UUID uuid) {
+        if (uuid == null) {
+            return null;
+        }
+        UUID current = uuid;
+        long now = System.currentTimeMillis();
+        Set<UUID> visited = null;
+        while (true) {
+            PendingTrackingMove move = pendingTrackingMoves.get(current);
+            if (move == null) {
+                return current;
+            }
+            if (move.expiry < now) {
+                pendingTrackingMoves.remove(current, move);
+                return current;
+            }
+            if (visited == null) {
+                visited = new HashSet<>(4);
+            }
+            if (!visited.add(current)) {
+                return current;
+            }
+            current = move.targetUuid;
+        }
     }
 
     private static void clearPendingIdentityMarker(UUID uuid, Location location, PendingIdentityPromotion promotion) {
@@ -1615,6 +1772,7 @@ public final class EntitySpawnTracking {
         }
         pendingIdentityVerifications.entrySet().removeIf(entry -> entry.getValue().expiry < now);
         pendingIdentityPromotions.entrySet().removeIf(entry -> entry.getValue().expiry < now);
+        pendingTrackingMoves.entrySet().removeIf(entry -> entry.getValue().expiry < now);
     }
 
     private static final class PendingIdentityConfirmation {
@@ -1779,6 +1937,17 @@ public final class EntitySpawnTracking {
 
         private PendingClear(PendingClearReason reason, long expiry) {
             this.reason = reason;
+            this.expiry = expiry;
+        }
+    }
+
+    private static final class PendingTrackingMove {
+
+        private final UUID targetUuid;
+        private final long expiry;
+
+        private PendingTrackingMove(UUID targetUuid, long expiry) {
+            this.targetUuid = targetUuid;
             this.expiry = expiry;
         }
     }

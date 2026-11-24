@@ -30,6 +30,7 @@ import net.coreprotect.listener.entity.EntityChangeBlockListener;
 import net.coreprotect.listener.entity.EntityDamageByBlockListener;
 import net.coreprotect.listener.entity.EntityDamageByEntityListener;
 import net.coreprotect.listener.entity.EntityDeathListener;
+import net.coreprotect.listener.entity.EntityEnterBlockListener;
 import net.coreprotect.listener.entity.EntityExplodeListener;
 import net.coreprotect.listener.entity.EntityInteractListener;
 import net.coreprotect.listener.entity.EntityPlaceListener;
@@ -179,6 +180,7 @@ public final class ListenerHandler {
         pluginManager.registerEvents(new EntityDamageByBlockListener(), plugin);
         pluginManager.registerEvents(new EntityDamageByEntityListener(), plugin);
         pluginManager.registerEvents(new EntityDeathListener(), plugin);
+        pluginManager.registerEvents(new EntityEnterBlockListener(), plugin);
         pluginManager.registerEvents(new EntityExplodeListener(), plugin);
         pluginManager.registerEvents(new EntityInteractListener(), plugin);
         pluginManager.registerEvents(new EntityPlaceListener(), plugin);

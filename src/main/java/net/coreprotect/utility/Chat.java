@@ -25,36 +25,159 @@ public final class Chat {
     public static final String COMPONENT_NEWLINE = "<NEWLINE/>";
     public static final String COMPONENT_TAG_OPEN_ESCAPED = "<COMPONENT_OPEN/>";
     public static final String COMPONENT_TAG_CLOSE_ESCAPED = "<COMPONENT_CLOSE/>";
+    public static final String COMPONENT_ESCAPE = "<ESC/>";
+    private static final String LINK_TARGET_TOKEN = "\u0007__CP_LINK_TARGET__\u0007";
 
     private Chat() {
         throw new IllegalStateException("Utility class");
     }
 
     public static String escapeComponentTags(String text) {
-        if (text == null || text.isEmpty()) {
-            return text == null ? "" : text;
-        }
-        return text.replace(COMPONENT_TAG_OPEN, COMPONENT_TAG_OPEN_ESCAPED)
-                .replace(COMPONENT_TAG_CLOSE, COMPONENT_TAG_CLOSE_ESCAPED);
+        return escape(text, false);
     }
 
     public static String unescapeComponentTags(String text) {
-        if (text == null || text.isEmpty()) {
-            return text == null ? "" : text;
-        }
-        return text.replace(COMPONENT_TAG_OPEN_ESCAPED, COMPONENT_TAG_OPEN)
-                .replace(COMPONENT_TAG_CLOSE_ESCAPED, COMPONENT_TAG_CLOSE);
+        return unescape(text, false);
     }
 
     public static String escapeComponent(String text) {
-        return escapeComponentTags(text).replace("|", COMPONENT_PIPE).replace("\n", COMPONENT_NEWLINE);
+        return escape(text, true);
     }
 
     public static String unescapeComponent(String text) {
+        return unescape(text, true);
+    }
+
+    private static String escape(String text, boolean escapeDelimiters) {
         if (text == null || text.isEmpty()) {
-            return text == null ? "" : text;
+            return "";
         }
-        return unescapeComponentTags(text.replace(COMPONENT_PIPE, "|").replace(COMPONENT_NEWLINE, "\n"));
+        if (text.indexOf('<') < 0 && (!escapeDelimiters || (text.indexOf('|') < 0 && text.indexOf('\n') < 0))) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            char ch = text.charAt(i);
+            if (ch == '<') {
+                if (text.startsWith(COMPONENT_ESCAPE, i)) {
+                    out.append(COMPONENT_ESCAPE).append('E');
+                    i += COMPONENT_ESCAPE.length();
+                    continue;
+                }
+                if (text.startsWith(COMPONENT_TAG_OPEN, i)) {
+                    out.append(COMPONENT_TAG_OPEN_ESCAPED);
+                    i += COMPONENT_TAG_OPEN.length();
+                    continue;
+                }
+                if (text.startsWith(COMPONENT_TAG_CLOSE, i)) {
+                    out.append(COMPONENT_TAG_CLOSE_ESCAPED);
+                    i += COMPONENT_TAG_CLOSE.length();
+                    continue;
+                }
+                if (text.startsWith(COMPONENT_TAG_OPEN_ESCAPED, i)) {
+                    out.append(COMPONENT_ESCAPE).append('O');
+                    i += COMPONENT_TAG_OPEN_ESCAPED.length();
+                    continue;
+                }
+                if (text.startsWith(COMPONENT_TAG_CLOSE_ESCAPED, i)) {
+                    out.append(COMPONENT_ESCAPE).append('C');
+                    i += COMPONENT_TAG_CLOSE_ESCAPED.length();
+                    continue;
+                }
+                if (text.startsWith(COMPONENT_PIPE, i)) {
+                    out.append(COMPONENT_ESCAPE).append('P');
+                    i += COMPONENT_PIPE.length();
+                    continue;
+                }
+                if (text.startsWith(COMPONENT_NEWLINE, i)) {
+                    out.append(COMPONENT_ESCAPE).append('N');
+                    i += COMPONENT_NEWLINE.length();
+                    continue;
+                }
+            }
+            else if (escapeDelimiters) {
+                if (ch == '|') {
+                    out.append(COMPONENT_PIPE);
+                    i++;
+                    continue;
+                }
+                if (ch == '\n') {
+                    out.append(COMPONENT_NEWLINE);
+                    i++;
+                    continue;
+                }
+            }
+            out.append(ch);
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static String unescape(String text, boolean unescapeDelimiters) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        if (text.indexOf('<') < 0) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            char ch = text.charAt(i);
+            if (ch == '<') {
+                if (text.startsWith(COMPONENT_ESCAPE, i)) {
+                    int codeIndex = i + COMPONENT_ESCAPE.length();
+                    if (codeIndex < text.length()) {
+                        char code = text.charAt(codeIndex);
+                        String decoded = null;
+                        if (code == 'E') {
+                            decoded = COMPONENT_ESCAPE;
+                        }
+                        else if (code == 'O') {
+                            decoded = COMPONENT_TAG_OPEN_ESCAPED;
+                        }
+                        else if (code == 'C') {
+                            decoded = COMPONENT_TAG_CLOSE_ESCAPED;
+                        }
+                        else if (code == 'P') {
+                            decoded = COMPONENT_PIPE;
+                        }
+                        else if (code == 'N') {
+                            decoded = COMPONENT_NEWLINE;
+                        }
+                        if (decoded != null) {
+                            out.append(decoded);
+                            i = codeIndex + 1;
+                            continue;
+                        }
+                    }
+                }
+                if (text.startsWith(COMPONENT_TAG_OPEN_ESCAPED, i)) {
+                    out.append(COMPONENT_TAG_OPEN);
+                    i += COMPONENT_TAG_OPEN_ESCAPED.length();
+                    continue;
+                }
+                if (text.startsWith(COMPONENT_TAG_CLOSE_ESCAPED, i)) {
+                    out.append(COMPONENT_TAG_CLOSE);
+                    i += COMPONENT_TAG_CLOSE_ESCAPED.length();
+                    continue;
+                }
+                if (unescapeDelimiters && text.startsWith(COMPONENT_PIPE, i)) {
+                    out.append('|');
+                    i += COMPONENT_PIPE.length();
+                    continue;
+                }
+                if (unescapeDelimiters && text.startsWith(COMPONENT_NEWLINE, i)) {
+                    out.append('\n');
+                    i += COMPONENT_NEWLINE.length();
+                    continue;
+                }
+            }
+            out.append(ch);
+            i++;
+        }
+        return out.toString();
     }
 
     public static String translateColorCodes(String text) {
@@ -99,6 +222,9 @@ public final class Chat {
     }
 
     public static void sendMessage(CommandSender sender, String message) {
+        if (sender == null || message == null) {
+            return;
+        }
         if (sender instanceof ConsoleCommandSender) {
             message = message.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
         }
@@ -131,18 +257,28 @@ public final class Chat {
     public static void sendLink(CommandSender sender, String prefix, Phrase phrase, String valueColor, String display, String url) {
         String safePrefix = prefix == null ? "" : prefix;
         String safeDisplay = display == null ? "" : display;
-        String built = (valueColor != null && !valueColor.isEmpty())
-                ? Phrase.build(phrase, valueColor, safeDisplay)
-                : Phrase.build(phrase, safeDisplay);
-        String rendered = safePrefix + built;
-        if (!safeDisplay.isEmpty()) {
-            int index = rendered.lastIndexOf(safeDisplay);
-            if (index >= 0 && index + safeDisplay.length() == rendered.length()) {
-                sendLink(sender, rendered.substring(0, index), safeDisplay, url);
+        String safeValueColor = valueColor == null ? "" : valueColor;
+        boolean phraseColor = Color.WHITE.equals(safeValueColor) || Color.DARK_AQUA.equals(safeValueColor);
+        String built = phraseColor
+                ? Phrase.build(phrase, safeValueColor, LINK_TARGET_TOKEN)
+                : Phrase.build(phrase, LINK_TARGET_TOKEN);
+        int tokenIndex = built.indexOf(LINK_TARGET_TOKEN);
+        if (tokenIndex >= 0 && !safeDisplay.isEmpty()) {
+            String before = built.substring(0, tokenIndex);
+            String after = built.substring(tokenIndex + LINK_TARGET_TOKEN.length());
+            String label = safePrefix + before;
+            String styledDisplay = (!safeValueColor.isEmpty() && !before.endsWith(safeValueColor))
+                    ? safeValueColor + safeDisplay
+                    : safeDisplay;
+            if (after.isEmpty()) {
+                sendLink(sender, label, styledDisplay, url);
                 return;
             }
+            sendMessage(sender, label + styledDisplay + after);
+            return;
         }
-        sendMessage(sender, rendered);
+        String fallback = tokenIndex >= 0 ? built.replace(LINK_TARGET_TOKEN, safeDisplay) : built;
+        sendMessage(sender, safePrefix + fallback);
     }
 
     public static void sendConsoleMessage(String string) {

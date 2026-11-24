@@ -1186,13 +1186,13 @@ public class Process {
         }
     }
 
-    private static void retryEntityInteraction(String user, EntityInteraction interaction) {
+    private static void retryEntityInteraction(String user, EntityInteraction interaction, long trackingSession) {
         EntityInteraction retry = interaction.retry();
         if (retry != null) {
-            Queue.queueEntityInteraction(user, retry);
+            EntitySpawnSession.applyCommit(trackingSession, () -> Queue.queueEntityInteraction(user, retry));
         }
         else {
-            EntitySpawnSession.applyCommit(EntitySpawnSession.current(), () -> cancelEntityInteractionPromotion(interaction));
+            EntitySpawnSession.applyCommit(trackingSession, () -> cancelEntityInteractionPromotion(interaction));
             ErrorReporter.report(new IllegalStateException("Dropped entity interaction after repeated persistence failures: " + interaction.getEntityUuid()), ConfigHandler.EDITION_BRANCH.contains("-dev"));
         }
     }
@@ -1274,7 +1274,7 @@ public class Process {
                     continue;
                 }
                 try {
-                    retryEntityInteraction(pending.user, pending.interaction);
+                    retryEntityInteraction(pending.user, pending.interaction, trackingSession);
                 }
                 catch (Exception e) {
                     ErrorReporter.report(e);
@@ -1829,7 +1829,7 @@ public class Process {
         try {
             EntitySpawnData retry = spawnData.retryLog();
             if (retry != null) {
-                Queue.queueEntitySpawnLog(pending.user, retry);
+                EntitySpawnSession.applyCommit(trackingSession, () -> Queue.queueEntitySpawnLog(pending.user, retry));
             }
             else {
                 EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(spawnData.getUuid()));

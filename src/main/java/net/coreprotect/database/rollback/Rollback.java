@@ -25,6 +25,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import net.coreprotect.CoreProtect;
+import net.coreprotect.command.LookupCommand;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
@@ -77,7 +78,7 @@ public class Rollback extends RollbackUtil {
             long timeStart = System.currentTimeMillis();
             List<Object[]> lookupList = new ArrayList<>();
             EntityLookupContext entityContext = EntityLookupContext.legacy(Collections.emptySet(), Collections.emptySet());
-            Integer exactEntityContainerId = user == null || !actionList.contains(5) ? null : ConfigHandler.lookupEntityContainer.get(user.getName());
+            Integer exactEntityContainerId = user == null || !actionList.contains(5) ? null : LookupCommand.resolveContainerEntityId(user.getName());
             boolean rollbackContainerItems = false;
             List<Object> itemRestrictList = new ArrayList<>(restrictList);
             Map<Object, Boolean> itemExcludeList = new HashMap<>(excludeList);

@@ -18,7 +18,8 @@ import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 import org.bukkit.util.StringUtil;
 
-import net.coreprotect.model.lookup.LookupSession;
+import net.coreprotect.model.lookup.InspectSessionStore;
+import net.coreprotect.model.lookup.LookupSessionStore;
 import net.coreprotect.command.parser.ActionParser;
 import net.coreprotect.command.parser.MaterialParser;
 import net.coreprotect.command.parser.ParserUtils;
@@ -205,11 +206,10 @@ public class TabHandler implements TabCompleter {
         ParamState state = new ParamState();
         String senderName = sender.getName();
 
-        Integer lookupType = ConfigHandler.lookupType.get(senderName);
-        if (lookupType != null) {
-            state.pageLookup = lookupType == LookupSession.STANDARD_LOOKUP
-                    ? ConfigHandler.lookupSessions.containsKey(senderName) : ConfigHandler.lookupPage.containsKey(senderName);
-        }
+        LookupSessionStore.Session lookupSession = ConfigHandler.resolveLookupSession(senderName);
+        InspectSessionStore.InspectSession inspectSession = ConfigHandler.resolveInspectSession(senderName);
+        state.pageLookup = lookupSession != null
+                || (inspectSession != null && (inspectSession.page() > 0 || inspectSession.history() != null));
 
         for (int i = 1; i < args.length; i++) {
             String arg = ParserUtils.normalize(args[i]);

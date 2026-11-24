@@ -1801,6 +1801,9 @@ public final class CoreProtectRuntime {
                 Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
+            if (syncLegacyGlobals) {
+                ConfigHandler.clearLookupSessions();
+            }
             EntitySpawnTracking.invalidateDatabaseVerification();
             NetworkHandler.stopThreads(2_000L);
             if (abortLegacyReloadIfShuttingDown(null)) {
@@ -1938,6 +1941,9 @@ public final class CoreProtectRuntime {
                 Database.closeConnection();
                 return ReloadOutcome.failure(Phrase.RELOAD_FAILED, null);
             }
+            if (syncLegacyGlobals) {
+                ConfigHandler.clearLookupSessions();
+            }
             EntitySpawnTracking.invalidateDatabaseVerification();
             NetworkHandler.stopThreads(2_000L);
             if (abortLegacyReloadIfShuttingDown(claim)) {
@@ -2059,6 +2065,7 @@ public final class CoreProtectRuntime {
                 return ReloadOutcome.failure(Phrase.RELOAD_FAILED, null);
             }
             if (syncLegacyGlobals) {
+                ConfigHandler.clearLookupSessions();
                 Consumer.clearDatabaseReloadPause();
             }
             List<String> notes = ConfigHandler.configNotes(previousSnapshot, candidateSnapshot);
@@ -2152,6 +2159,7 @@ public final class CoreProtectRuntime {
                 return ReloadOutcome.failure(Phrase.RELOAD_FAILED, null);
             }
             if (syncLegacyGlobals) {
+                ConfigHandler.clearLookupSessions();
                 Consumer.clearDatabaseReloadPause();
             }
             List<String> notes = ConfigHandler.configNotes(previousSnapshot, candidateSnapshot);
@@ -2221,6 +2229,9 @@ public final class CoreProtectRuntime {
             if (!fenceValid) {
                 Database.closeConnection();
                 return ReloadOutcome.failure(Phrase.RELOAD_FAILED, null);
+            }
+            if (syncLegacyGlobals) {
+                ConfigHandler.clearLookupSessions();
             }
             EntitySpawnTracking.invalidateDatabaseVerification();
             NetworkHandler.stopThreads(2_000L);

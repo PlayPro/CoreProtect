@@ -11,6 +11,8 @@ import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.listener.channel.PluginChannelListener;
 import net.coreprotect.model.action.LookupActions;
+import net.coreprotect.model.lookup.InspectSessionStore;
+import net.coreprotect.model.lookup.LookupSession;
 import net.coreprotect.utility.*;
 import org.bukkit.Material;
 import org.bukkit.block.BlockState;
@@ -32,9 +34,12 @@ public class BlockLookup {
     public static String performEntityLookup(String command, Statement statement, BlockState block, CommandSender commandSender, int page, int limit, UUID entityUuid) throws SQLException {
         Integer entitySpawnRowId = EntitySpawnStatement.findRowIdByUuid(statement.getConnection(), entityUuid);
         if (entitySpawnRowId == null) {
-            String name = commandSender.getName();
+            String name = ConfigHandler.sessionIdentity(commandSender);
             LookupThrottle.publish(name, () -> {
-                ConfigHandler.lookupType.remove(name);
+                ConfigHandler.inspectSessionStore().remove(name);
+                if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
+                    ConfigHandler.lookupType.remove(name);
+                }
                 ConfigHandler.lookupCommand.remove(name);
                 ConfigHandler.lookupPage.remove(name);
             });
@@ -45,6 +50,7 @@ public class BlockLookup {
 
     public static String performLookup(String command, Statement statement, BlockState block, CommandSender commandSender, int offset, int page, int limit, Integer entitySpawnRowId) {
         String resultText = "";
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
 
         try {
             if (block == null) {
@@ -201,9 +207,14 @@ public class BlockLookup {
                 }
             }
 
-            String name = commandSender.getName();
+            String name = ConfigHandler.sessionIdentity(commandSender);
             String history = x + "." + y + "." + z + "." + worldId + ".0." + limit + (entitySpawnRowId == null ? "" : "." + entitySpawnRowId);
+            long updatedAt = ConfigHandler.nextSessionTimestamp();
+            InspectSessionStore.InspectSession inspectSession = new InspectSessionStore.InspectSession(2, x, y, z, worldId, x, y, z, page, limit, entitySpawnRowId, history, updatedAt);
             LookupThrottle.publish(name, () -> {
+                if (!ConfigHandler.inspectSessionStore().putIfCurrent(inspectGeneration, name, inspectSession)) {
+                    return;
+                }
                 ConfigHandler.lookupPage.put(name, page);
                 ConfigHandler.lookupType.put(name, 2);
                 ConfigHandler.lookupCommand.put(name, history);

@@ -24,6 +24,8 @@ import net.coreprotect.language.Selector;
 import net.coreprotect.listener.channel.PluginChannelListener;
 import net.coreprotect.model.entity.EntityInteractionAction;
 import net.coreprotect.model.entity.EntitySpawnRecord;
+import net.coreprotect.model.lookup.InspectSessionStore;
+import net.coreprotect.model.lookup.LookupSession;
 import net.coreprotect.utility.ChatUtils;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.EntitySpawnTracking;
@@ -47,6 +49,7 @@ public final class EntityInteractionLookup {
             result.add(noData());
             return result;
         }
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
 
         try {
             String resolvedCommand = InspectorLookup.resolveCommand(command, commandSender);
@@ -111,9 +114,19 @@ public final class EntityInteractionLookup {
                 result.add(pageQuery.end > count && count > 0 ? Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS_PAGE, Selector.SECOND) : noData());
             }
 
-            String name = commandSender.getName();
+            String name = ConfigHandler.sessionIdentity(commandSender);
             String history = displayLocation == null ? "0.0.0.0.9." + limit : displayLocation.x + "." + displayLocation.y + "." + displayLocation.z + "." + displayLocation.worldId + ".9." + limit;
+            int scopeX = displayLocation == null ? 0 : displayLocation.x;
+            int scopeY = displayLocation == null ? 0 : displayLocation.y;
+            int scopeZ = displayLocation == null ? 0 : displayLocation.z;
+            int scopeWorldId = displayLocation == null ? 0 : displayLocation.worldId;
+            long updatedAt = ConfigHandler.nextSessionTimestamp();
+            InspectSessionStore.InspectSession inspectSession = new InspectSessionStore.InspectSession(
+                    9, scopeX, scopeY, scopeZ, scopeWorldId, scopeX, scopeY, scopeZ, page, limit, entitySpawnRowId, history, updatedAt);
             LookupThrottle.publish(name, () -> {
+                if (!ConfigHandler.inspectSessionStore().putIfCurrent(inspectGeneration, name, inspectSession)) {
+                    return;
+                }
                 ConfigHandler.lookupEntityInteraction.put(name, entitySpawnRowId);
                 ConfigHandler.lookupType.put(name, 9);
                 ConfigHandler.lookupPage.put(name, page);
@@ -192,10 +205,13 @@ public final class EntityInteractionLookup {
     }
 
     private static void clearLookup(CommandSender commandSender) {
-        String name = commandSender.getName();
+        String name = ConfigHandler.sessionIdentity(commandSender);
         LookupThrottle.publish(name, () -> {
+            ConfigHandler.inspectSessionStore().remove(name);
             ConfigHandler.lookupEntityInteraction.remove(name);
-            ConfigHandler.lookupType.remove(name);
+            if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
+                ConfigHandler.lookupType.remove(name);
+            }
             ConfigHandler.lookupCommand.remove(name);
         });
     }

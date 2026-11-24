@@ -17,6 +17,7 @@ import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.listener.channel.PluginChannelListener;
 import net.coreprotect.model.action.LookupActions;
+import net.coreprotect.model.lookup.InspectSessionStore;
 import net.coreprotect.utility.ChatUtils;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.MaterialUtils;
@@ -26,6 +27,7 @@ public class InteractionLookup {
 
     public static String performLookup(String command, Statement statement, Block block, CommandSender commandSender, int offset, int page, int limit) {
         String result = "";
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
 
         try {
             if (block == null) {
@@ -116,9 +118,15 @@ public class InteractionLookup {
                 }
             }
 
-            String name = commandSender.getName();
+            String name = ConfigHandler.sessionIdentity(commandSender);
             String history = x + "." + y + "." + z + "." + worldId + ".2." + limit;
+            long updatedAt = ConfigHandler.nextSessionTimestamp();
+            InspectSessionStore.InspectSession inspectSession = new InspectSessionStore.InspectSession(
+                    7, x, y, z, worldId, x, y, z, page, limit, null, history, updatedAt);
             LookupThrottle.publish(name, () -> {
+                if (!ConfigHandler.inspectSessionStore().putIfCurrent(inspectGeneration, name, inspectSession)) {
+                    return;
+                }
                 ConfigHandler.lookupPage.put(name, page);
                 ConfigHandler.lookupType.put(name, 7);
                 ConfigHandler.lookupCommand.put(name, history);

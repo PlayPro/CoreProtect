@@ -24,6 +24,7 @@ import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.listener.channel.PluginChannelListener;
 import net.coreprotect.model.entity.EntitySpawnRecord;
+import net.coreprotect.model.lookup.InspectSessionStore;
 import net.coreprotect.utility.ChatUtils;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.ItemUtils;
@@ -40,7 +41,8 @@ public class ChestTransactionLookup {
 
     public static List<String> performLookup(String command, Statement statement, Location l, CommandSender commandSender, int page, int limit, boolean exact, Integer entitySpawnRowId) {
         List<String> result = new ArrayList<>();
-        String name = commandSender.getName();
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
+        String name = ConfigHandler.sessionIdentity(commandSender);
         if (entitySpawnRowId == null) {
             LookupThrottle.publish(name, () -> ConfigHandler.lookupEntityContainer.remove(name));
         }
@@ -194,12 +196,28 @@ public class ChestTransactionLookup {
             String history = entitySpawnRowId == null && !exact
                     ? x + "." + y + "." + z + "." + worldId + "." + x2 + "." + y2 + "." + z2 + "." + limit
                     : displayX + "." + displayY + "." + displayZ + "." + displayWorldId + "." + displayX + "." + displayY + "." + displayZ + "." + limit;
+            int scopeX = entitySpawnRowId == null && !exact ? x : displayX;
+            int scopeY = entitySpawnRowId == null && !exact ? y : displayY;
+            int scopeZ = entitySpawnRowId == null && !exact ? z : displayZ;
+            int scopeWorldId = entitySpawnRowId == null && !exact ? worldId : displayWorldId;
+            int scopeX2 = entitySpawnRowId == null && !exact ? x2 : displayX;
+            int scopeY2 = entitySpawnRowId == null && !exact ? y2 : displayY;
+            int scopeZ2 = entitySpawnRowId == null && !exact ? z2 : displayZ;
+            long updatedAt = ConfigHandler.nextSessionTimestamp();
+            InspectSessionStore.InspectSession inspectSession = new InspectSessionStore.InspectSession(
+                    1, scopeX, scopeY, scopeZ, scopeWorldId, scopeX2, scopeY2, scopeZ2, page, limit, entitySpawnRowId, history, updatedAt);
             LookupThrottle.publish(name, () -> {
+                if (!ConfigHandler.inspectSessionStore().putIfCurrent(inspectGeneration, name, inspectSession)) {
+                    return;
+                }
                 ConfigHandler.lookupType.put(name, 1);
                 ConfigHandler.lookupPage.put(name, page);
                 ConfigHandler.lookupCommand.put(name, history);
                 if (entitySpawnRowId != null) {
                     ConfigHandler.lookupEntityContainer.put(name, entitySpawnRowId);
+                }
+                else {
+                    ConfigHandler.lookupEntityContainer.remove(name);
                 }
             });
         }

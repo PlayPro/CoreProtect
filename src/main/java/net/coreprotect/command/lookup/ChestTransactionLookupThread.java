@@ -9,6 +9,7 @@ import org.bukkit.command.CommandSender;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.lookup.ChestTransactionLookup;
+import net.coreprotect.model.lookup.InspectSessionStore;
 import net.coreprotect.utility.Chat;
 
 public class ChestTransactionLookupThread extends LookupWorker {
@@ -24,7 +25,10 @@ public class ChestTransactionLookupThread extends LookupWorker {
         this.location = location;
         this.page = page;
         this.limit = limit;
-        this.entitySpawnRowId = ConfigHandler.lookupEntityContainer.get(player.getName());
+        String identity = ConfigHandler.sessionIdentity(player);
+        InspectSessionStore.InspectSession inspectSession = ConfigHandler.resolveInspectSession(identity);
+        Integer storeEntityId = inspectSession != null && inspectSession.type() == 1 ? inspectSession.entitySpawnRowId() : null;
+        this.entitySpawnRowId = storeEntityId != null ? storeEntityId : ConfigHandler.lookupEntityContainer.get(identity);
     }
 
     @Override

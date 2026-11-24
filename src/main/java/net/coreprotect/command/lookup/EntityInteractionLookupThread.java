@@ -8,6 +8,7 @@ import org.bukkit.command.CommandSender;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.lookup.EntityInteractionLookup;
+import net.coreprotect.model.lookup.InspectSessionStore;
 import net.coreprotect.utility.Chat;
 
 public final class EntityInteractionLookupThread extends LookupWorker {
@@ -21,7 +22,10 @@ public final class EntityInteractionLookupThread extends LookupWorker {
         this.command = command;
         this.page = page;
         this.limit = limit;
-        this.entitySpawnRowId = ConfigHandler.lookupEntityInteraction.get(player.getName());
+        String identity = ConfigHandler.sessionIdentity(player);
+        InspectSessionStore.InspectSession inspectSession = ConfigHandler.resolveInspectSession(identity);
+        Integer storeEntityId = inspectSession != null && inspectSession.type() == 9 ? inspectSession.entitySpawnRowId() : null;
+        this.entitySpawnRowId = storeEntityId != null ? storeEntityId : ConfigHandler.lookupEntityInteraction.get(identity);
     }
 
     @Override

@@ -25,6 +25,7 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 
 
+import net.coreprotect.command.LookupCommand;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.Lookup;
@@ -46,6 +47,7 @@ import net.coreprotect.model.item.ItemTransactionActions;
 import net.coreprotect.model.lookup.EntityLookupContext;
 import net.coreprotect.model.lookup.LookupCursor;
 import net.coreprotect.model.lookup.LookupSession;
+import net.coreprotect.model.lookup.LookupSessionStore;
 import net.coreprotect.model.lookup.StandardLookupRequest;
 import net.coreprotect.model.lookup.LookupOutputMode;
 import net.coreprotect.model.lookup.LookupPage;
@@ -75,6 +77,9 @@ public class StandardLookupThread implements Runnable {
     private final StandardLookupRequest request;
     private final LookupSession previousSession;
     private final LookupThrottle.Claim claim;
+    private final long sessionGeneration;
+    private final LookupSessionStore.Session expectedStoreEntry;
+    private final Integer capturedEntityContainerId;
 
     public StandardLookupThread(CommandSender player, Command command, StandardLookupRequest request, LookupSession previousSession) {
         this.player = player;
@@ -82,6 +87,20 @@ public class StandardLookupThread implements Runnable {
         this.request = request;
         this.previousSession = previousSession;
         this.claim = LookupThrottle.acquire(player, 50);
+        this.sessionGeneration = ConfigHandler.lookupSessionStore().generation();
+        String identity = ConfigHandler.sessionIdentity(player);
+        LookupSessionStore.Session storeEntry = ConfigHandler.lookupSessionStore().get(identity);
+        this.expectedStoreEntry = (previousSession != null && storeEntry != null && storeEntry.session() == previousSession) ? storeEntry : null;
+        if (request != null && request.filters != null && request.filters.actions.contains(LookupActions.INSPECT_CONTAINER)) {
+            Integer resolved = previousSession != null ? previousSession.entityContainerId() : LookupCommand.resolveContainerEntityId(identity);
+            if (resolved == null && identity != null) {
+                resolved = ConfigHandler.lookupEntityContainer.get(identity);
+            }
+            this.capturedEntityContainerId = resolved;
+        }
+        else {
+            this.capturedEntityContainerId = null;
+        }
     }
 
     @Override
@@ -128,8 +147,10 @@ public class StandardLookupThread implements Runnable {
             return;
         }
         try (Connection connection = CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(true))) {
-            if (previousSession != null && (ConfigHandler.lookupSessions.get(player.getName()) != previousSession
-                    || !Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(player.getName())))) {
+            String identity = ConfigHandler.sessionIdentity(player);
+            LookupSessionStore.Session currentStore = ConfigHandler.resolveLookupSession(identity);
+            if (previousSession != null && (currentStore == null || currentStore.session() != previousSession
+                    || ConfigHandler.lookupSessionStore().generation() != sessionGeneration)) {
                 sendLookupBusy();
                 return;
             }
@@ -160,7 +181,7 @@ public class StandardLookupThread implements Runnable {
             }
 
             List<String> uuidList = new ArrayList<>();
-            Integer entityContainerId = actions.contains(LookupActions.INSPECT_CONTAINER) ? ConfigHandler.lookupEntityContainer.get(player.getName()) : null;
+            Integer entityContainerId = capturedEntityContainerId;
             Location finalLocation = request.scope.location();
             boolean exists = false;
             if (connection == null) {
@@ -647,7 +668,7 @@ public class StandardLookupThread implements Runnable {
                     else {
                         Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS));
                     }
-                    saveSession(scopedWorldId, rowData, cursor);
+                    saveSession(scopedWorldId, rowData, cursor, entityContainerId);
                 }
                 else {
                     Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.USER_NOT_FOUND, baduser));
@@ -680,21 +701,35 @@ public class StandardLookupThread implements Runnable {
         Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
     }
 
-    private void saveSession(int scopedWorldId, Long[] rowData, LookupCursor cursor) {
-        String name = player.getName();
-        LookupSession session = new LookupSession(request.forSession(scopedWorldId), rowData, cursor);
+    private void saveSession(int scopedWorldId, Long[] rowData, LookupCursor cursor, Integer entityContainerId) {
+        String name = ConfigHandler.sessionIdentity(player);
+        long updatedAt = ConfigHandler.nextSessionTimestamp();
+        LookupSession session = new LookupSession(request.forSession(scopedWorldId), rowData, cursor, updatedAt, entityContainerId);
         LookupThrottle.publish(name, () -> {
             if (previousSession == null) {
-                ConfigHandler.lookupSessions.put(name, session);
+                if (!ConfigHandler.lookupSessionStore().putIfCurrent(sessionGeneration, name, session, entityContainerId, updatedAt)) {
+                    return;
+                }
             }
-            else if (!ConfigHandler.lookupSessions.replace(name, previousSession, session)) {
+            else if (expectedStoreEntry != null) {
+                if (!ConfigHandler.lookupSessionStore().replaceIfCurrent(sessionGeneration, name, expectedStoreEntry, session, entityContainerId, updatedAt)) {
+                    return;
+                }
+            }
+            else if (ConfigHandler.lookupSessions.get(name) != previousSession
+                    || !ConfigHandler.lookupSessionStore().putIfCurrent(sessionGeneration, name, session, entityContainerId, updatedAt)) {
                 return;
             }
-            ConfigHandler.lookupEntityInteraction.remove(name);
-            if (!request.filters.actions.contains(LookupActions.INSPECT_CONTAINER)) {
-                ConfigHandler.lookupEntityContainer.remove(name);
-            }
+            ConfigHandler.lookupSessions.put(name, session);
             ConfigHandler.lookupType.put(name, LookupSession.STANDARD_LOOKUP);
+            if (request.filters.actions.contains(LookupActions.INSPECT_CONTAINER)) {
+                if (entityContainerId != null) {
+                    ConfigHandler.lookupEntityContainer.put(name, entityContainerId);
+                }
+                else {
+                    ConfigHandler.lookupEntityContainer.remove(name);
+                }
+            }
         });
     }
 

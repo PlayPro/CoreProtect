@@ -13,6 +13,7 @@ import net.coreprotect.database.lookup.ChestTransactionLookup;
 import net.coreprotect.database.statement.EntitySpawnStatement;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
+import net.coreprotect.model.lookup.LookupSession;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.LookupThrottle;
@@ -42,17 +43,23 @@ public class ContainerInspector extends BaseInspector {
     public void performEntityContainerLookup(Player player, UUID entityUuid, Location location) {
         int rows = lookupRows(player, location);
         startInspection(player, () -> {
-            String name = player.getName();
+            String name = ConfigHandler.sessionIdentity(player);
             LookupThrottle.publish(name, () -> {
+                ConfigHandler.inspectSessionStore().remove(name);
                 ConfigHandler.lookupEntityContainer.remove(name);
-                ConfigHandler.lookupType.remove(name);
+                if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
+                    ConfigHandler.lookupType.remove(name);
+                }
             });
             withStatement(player, (connection, statement) -> {
                 Integer entitySpawnRowId = EntitySpawnStatement.findRowIdByUuid(connection, entityUuid);
                 if (entitySpawnRowId == null) {
                     LookupThrottle.publish(name, () -> {
+                        ConfigHandler.inspectSessionStore().remove(name);
                         ConfigHandler.lookupEntityContainer.remove(name);
-                        ConfigHandler.lookupType.remove(name);
+                        if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
+                            ConfigHandler.lookupType.remove(name);
+                        }
                         ConfigHandler.lookupCommand.remove(name);
                     });
                     Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_DATA_LOCATION, Selector.SECOND));

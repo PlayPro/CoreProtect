@@ -1426,12 +1426,12 @@ public final class EntitySpawnTracking {
             if (promotion != null && promotion.expiry >= now) {
                 pendingIdentityPromotions.putIfAbsent(currentUuid, promotion);
             }
-            pendingClear.computeIfPresent(previousUuid, (key, request) -> request.reason == PendingClearReason.RECOVERY_MISSING ? null : request);
             pendingTrackingMoves.put(previousUuid, new PendingTrackingMove(currentUuid, retentionExpiry));
             moved[0] = true;
             return true;
         });
         if (moved[0]) {
+            pendingClear.computeIfPresent(previousUuid, (key, request) -> request.reason == PendingClearReason.RECOVERY_MISSING ? null : request);
             Queue.queueEntitySpawnRevived(previousUuid, currentUuid, location);
         }
     }

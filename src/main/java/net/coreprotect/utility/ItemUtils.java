@@ -411,7 +411,7 @@ public class ItemUtils {
 
     public static Material inventoryItemFilter(Material material, boolean blockTable) {
         material = itemFilter(material, blockTable);
-        if (material == null) {
+        if (material == null || BlockUtils.isAir(material) || "AIR".equals(material.name()) || "CAVE_AIR".equals(material.name()) || "VOID_AIR".equals(material.name())) {
             return null;
         }
 

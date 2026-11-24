@@ -417,7 +417,7 @@ public class Queue {
         for (Map.Entry<Integer, List<ItemStack>> entry : groups.entrySet()) {
             List<ItemStack> items = new ArrayList<>();
             for (ItemStack item : entry.getValue()) {
-                if (item != null && !BlockUtils.isAir(item.getType()) && item.getAmount() > 0) {
+                if (item != null && item.getType() != null && !BlockUtils.isAir(item.getType()) && item.getAmount() > 0) {
                     items.add(item.clone());
                 }
             }

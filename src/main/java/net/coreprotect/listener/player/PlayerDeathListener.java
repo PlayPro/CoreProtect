@@ -30,7 +30,7 @@ public final class PlayerDeathListener implements Listener {
         }
 
         Location location = entity.getLocation();
-        if (!Config.getConfig(location.getWorld()).ITEM_DROPS) {
+        if (location == null || location.getWorld() == null || !Config.getConfig(location.getWorld()).ITEM_DROPS) {
             return;
         }
 

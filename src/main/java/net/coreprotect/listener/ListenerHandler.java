@@ -73,6 +73,7 @@ import net.coreprotect.listener.world.PortalCreateListener;
 import net.coreprotect.listener.world.StructureGrowListener;
 import net.coreprotect.paper.listener.BlockPreDispenseListener;
 import net.coreprotect.paper.listener.CopperGolemChestListener;
+import net.coreprotect.paper.listener.CopperGolemSortListener;
 import net.coreprotect.paper.listener.CushionListener;
 import net.coreprotect.paper.listener.FlowerPotManipulateListener;
 import net.coreprotect.listener.player.FlowerPotListener;
@@ -98,7 +99,15 @@ public final class ListenerHandler {
 
         try {
             Class.forName("io.papermc.paper.event.entity.ItemTransportingEntityValidateTargetEvent"); // Paper 1.21.10+
-            pluginManager.registerEvents(new CopperGolemChestListener(plugin), plugin);
+            CopperGolemChestListener copperGolemChestListener = new CopperGolemChestListener(plugin);
+            pluginManager.registerEvents(copperGolemChestListener, plugin);
+            try {
+                Class.forName("io.papermc.paper.event.entity.ItemTransportingEntitySortEvent"); // Paper 26.3+
+                pluginManager.registerEvents(new CopperGolemSortListener(copperGolemChestListener), plugin);
+            }
+            catch (Exception | LinkageError ignored) {
+                // ItemTransportingEntitySortEvent is unavailable before Paper 26.3.
+            }
         }
         catch (Exception | LinkageError e) {
             // Ignore registration failures to remain compatible with older servers.

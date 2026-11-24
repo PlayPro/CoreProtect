@@ -45,6 +45,7 @@ import net.coreprotect.model.entity.EntitySpawnData;
 import net.coreprotect.model.entity.EntitySpawnIdentity;
 import net.coreprotect.model.rollback.RollbackUpdateTargets;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.EntitySpawnSession;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.HopperTransactionUtils;
 import net.coreprotect.utility.StringUtils;
@@ -398,6 +399,7 @@ public class Process {
     }
 
     private static AttemptResult processConsumerAttempt(int processId, boolean lastRun, ArrayList<Object[]> consumerData) {
+        final long trackingSession = EntitySpawnSession.current();
         List<PendingEntitySpawnLog> pendingEntitySpawnLogs = new ArrayList<>();
         Map<UUID, EntitySpawnIdentity> entitySpawnIdentities = new LinkedHashMap<>();
         Map<UUID, Location> pendingEntityIdentityConfirmations = new LinkedHashMap<>();
@@ -666,13 +668,13 @@ public class Process {
                             subbatchEventCount = 0;
                             batchedDuckDBEntityEvent = false;
                         }
-                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome);
+                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome, trackingSession);
                         if (commitResult.outcome != TransactionOutcome.COMMITTED) {
                             if (commitResult.outcome == TransactionOutcome.RETAINED && shouldRetrySqliteBusy(writeBatch, commitResult.failure)) {
                                 consumerDataCleared = discardProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, processedThrough);
                                 throw new SqliteBusySignal(commitResult.failure, true);
                             }
-                            completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i, commitResult);
+                            completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i, commitResult, trackingSession);
                             return AttemptResult.done();
                         }
                         if (!beginConsumerTransaction(writeBatch)) {
@@ -746,7 +748,7 @@ public class Process {
                                     EntityInteraction interaction = (EntityInteraction) object;
                                     EntityInteractionLogger.LogContext logContext = EntityInteractionLogger.prepare(user, interaction);
                                     if (logContext == null) {
-                                        cancelEntityInteractionPromotion(interaction);
+                                        EntitySpawnSession.applyCommit(trackingSession, () -> cancelEntityInteractionPromotion(interaction));
                                         break;
                                     }
 
@@ -874,7 +876,7 @@ public class Process {
                                             pendingEntitySpawnLogs.add(new PendingEntitySpawnLog(user, spawnData, false, true));
                                         }
                                         else if (existingSpawnIdentity == null) {
-                                            EntitySpawnTracking.clearTracking(spawnData.getUuid());
+                                            EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(spawnData.getUuid()));
                                         }
                                         throw e;
                                     }
@@ -888,7 +890,7 @@ public class Process {
                                         }
                                     }
                                     else if (existingSpawnIdentity == null) {
-                                        EntitySpawnTracking.clearTracking(spawnData.getUuid());
+                                        EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(spawnData.getUuid()));
                                     }
                                     break;
                                 case Process.ENTITY_SPAWN_UPDATE:
@@ -936,13 +938,13 @@ public class Process {
                             subbatchEventCount = 0;
                             batchedDuckDBEntityEvent = false;
                         }
-                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome);
+                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome, trackingSession);
                         if (commitResult.outcome != TransactionOutcome.COMMITTED) {
                             if (commitResult.outcome == TransactionOutcome.RETAINED && shouldRetrySqliteBusy(writeBatch, commitResult.failure)) {
                                 consumerDataCleared = discardProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, processedThrough);
                                 throw new SqliteBusySignal(commitResult.failure, true);
                             }
-                            completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i + 1, commitResult);
+                            completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i + 1, commitResult, trackingSession);
                             return AttemptResult.done();
                         }
                         if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse()) {
@@ -992,13 +994,13 @@ public class Process {
                             subbatchEventCount = 0;
                             batchedDuckDBEntityEvent = false;
                         }
-                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome);
+                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome, trackingSession);
                         if (commitResult.outcome != TransactionOutcome.COMMITTED) {
                             if (commitResult.outcome == TransactionOutcome.RETAINED && shouldRetrySqliteBusy(writeBatch, commitResult.failure)) {
                                 consumerDataCleared = discardProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, processedThrough);
                                 throw new SqliteBusySignal(commitResult.failure, true);
                             }
-                            completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i + 1, commitResult);
+                            completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i + 1, commitResult, trackingSession);
                             return AttemptResult.done();
                         }
                         if (!beginConsumerTransaction(writeBatch)) {
@@ -1016,13 +1018,13 @@ public class Process {
                 lockUpdatePending = false;
                 processedThrough = consumerDataSize;
             }
-            completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome);
+            completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome, trackingSession);
             if (commitResult.outcome != TransactionOutcome.COMMITTED) {
                 if (commitResult.outcome == TransactionOutcome.RETAINED && shouldRetrySqliteBusy(writeBatch, commitResult.failure)) {
                     consumerDataCleared = discardProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, processedThrough);
                     throw new SqliteBusySignal(commitResult.failure, true);
                 }
-                completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, consumerDataSize, commitResult);
+                completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, consumerDataSize, commitResult, trackingSession);
                 return AttemptResult.done();
             }
             consumerDataCleared = clearConsumerData(processId, consumerData, batchData, users, consumerObject, consumerDataSize);
@@ -1043,7 +1045,7 @@ public class Process {
                 }
                 if (processingStarted && !consumerDataCleared && consumerData != null && users != null && consumerObject != null) {
                     try {
-                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, TransactionOutcome.RETAINED);
+                        completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, TransactionOutcome.RETAINED, trackingSession);
                         consumerDataCleared = discardProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, processedThrough);
                     }
                     catch (Exception cleanupException) {
@@ -1074,7 +1076,7 @@ public class Process {
                             && EventPreparationException.shouldLimitRetries(failure, ConfigHandler.databaseType)
                             && eventFailures.merge(failedToken, 1, Integer::sum) >= MAX_EVENT_FAILURES) {
                         try {
-                            consumerDataCleared = discardFailedConsumerData(processId, consumerData, users, consumerObject, failedEvent, failure instanceof Exception ? (Exception) failure : e);
+                            consumerDataCleared = discardFailedConsumerData(processId, consumerData, users, consumerObject, failedEvent, failure instanceof Exception ? (Exception) failure : e, trackingSession);
                             ErrorReporter.report(new IllegalStateException("Dropped consumer record after " + MAX_EVENT_FAILURES + " failed attempts", failure));
                         }
                         catch (Exception cleanupException) {
@@ -1119,8 +1121,8 @@ public class Process {
             }
         }
         TransactionOutcome cleanupOutcome = TransactionOutcome.RETRY;
-        completeEntityInteractions(pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, cleanupOutcome);
-        completeEntitySpawnLogs(pendingEntitySpawnLogs, cleanupOutcome);
+        completeEntityInteractions(pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, cleanupOutcome, trackingSession);
+        completeEntitySpawnLogs(pendingEntitySpawnLogs, cleanupOutcome, trackingSession);
 
         if (consumerDataCleared) {
             currentConsumerSize = 0;
@@ -1190,7 +1192,7 @@ public class Process {
             Queue.queueEntityInteraction(user, retry);
         }
         else {
-            cancelEntityInteractionPromotion(interaction);
+            EntitySpawnSession.applyCommit(EntitySpawnSession.current(), () -> cancelEntityInteractionPromotion(interaction));
             ErrorReporter.report(new IllegalStateException("Dropped entity interaction after repeated persistence failures: " + interaction.getEntityUuid()), ConfigHandler.EDITION_BRANCH.contains("-dev"));
         }
     }
@@ -1210,13 +1212,17 @@ public class Process {
     }
 
     private static void completeEntityInteractions(List<PendingEntityInteraction> interactions, Map<UUID, Location> identityConfirmations, Set<UUID> invalidatedIdentities, Set<UUID> promotedIdentities, Map<UUID, EntitySpawnIdentity> identities, TransactionOutcome outcome) {
+        completeEntityInteractions(interactions, identityConfirmations, invalidatedIdentities, promotedIdentities, identities, outcome, EntitySpawnSession.current());
+    }
+
+    private static void completeEntityInteractions(List<PendingEntityInteraction> interactions, Map<UUID, Location> identityConfirmations, Set<UUID> invalidatedIdentities, Set<UUID> promotedIdentities, Map<UUID, EntitySpawnIdentity> identities, TransactionOutcome outcome, long trackingSession) {
         if (outcome == TransactionOutcome.COMMITTED) {
             for (Map.Entry<UUID, Location> entry : identityConfirmations.entrySet()) {
                 if (invalidatedIdentities.contains(entry.getKey())) {
                     continue;
                 }
                 try {
-                    EntitySpawnTracking.confirmDatabaseIdentity(entry.getKey(), entry.getValue());
+                    EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.confirmDatabaseIdentity(entry.getKey(), entry.getValue()));
                 }
                 catch (Exception e) {
                     ErrorReporter.report(e);
@@ -1230,7 +1236,7 @@ public class Process {
             }
             for (UUID uuid : clearedIdentities) {
                 try {
-                    EntitySpawnTracking.clearTracking(uuid);
+                    EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(uuid));
                 }
                 catch (Exception e) {
                     ErrorReporter.report(e);
@@ -1241,7 +1247,7 @@ public class Process {
             Set<UUID> verifiedIdentities = new HashSet<>();
             for (PendingEntityInteraction pending : interactions) {
                 if (pending.retryRequired) {
-                    cancelEntityInteractionPromotion(pending.interaction);
+                    EntitySpawnSession.applyCommit(trackingSession, () -> cancelEntityInteractionPromotion(pending.interaction));
                     continue;
                 }
                 UUID uuid = pending.interaction.getEntityUuid();
@@ -1249,7 +1255,7 @@ public class Process {
                     continue;
                 }
                 try {
-                    EntitySpawnTracking.verifyPendingDatabaseIdentity(uuid, pending.interaction.getCurrentLocation());
+                    EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.verifyPendingDatabaseIdentity(uuid, pending.interaction.getCurrentLocation()));
                 }
                 catch (Exception e) {
                     verifiedIdentities.remove(uuid);
@@ -1258,7 +1264,7 @@ public class Process {
             }
             for (PendingEntityInteraction pending : interactions) {
                 if (!pending.retryRequired && verifiedIdentities.contains(pending.interaction.getEntityUuid())) {
-                    cancelEntityInteractionPromotion(pending.interaction);
+                    EntitySpawnSession.applyCommit(trackingSession, () -> cancelEntityInteractionPromotion(pending.interaction));
                 }
             }
         }
@@ -1556,7 +1562,7 @@ public class Process {
     }
 
     private static boolean discardFailedConsumerData(int processId, ArrayList<Object[]> consumerData, Map<Integer, String[]> users,
-            Map<Integer, Object> consumerObject, Object[] failedEvent, Exception failure) {
+            Map<Integer, Object> consumerObject, Object[] failedEvent, Exception failure, long trackingSession) {
         int failedIndex;
         Set<Integer> failedIds;
         int action = failedEvent.length > 1 && failedEvent[1] instanceof Integer ? (int) failedEvent[1] : -1;
@@ -1608,7 +1614,7 @@ public class Process {
                     }
                 }
                 if (object instanceof EntityInteraction) {
-                    cancelEntityInteractionPromotion((EntityInteraction) object);
+                    EntitySpawnSession.applyCommit(trackingSession, () -> cancelEntityInteractionPromotion((EntityInteraction) object));
                 }
                 EntitySpawnData spawnData = getEntitySpawnUpdate(object);
                 if (spawnData != null) {
@@ -1621,10 +1627,10 @@ public class Process {
                         }
                     }
                     if (spawnData.getOperation() == null) {
-                        EntitySpawnTracking.reverifyDatabaseRow(spawnData.getUuid(), spawnData.getLocation());
+                        EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.reverifyDatabaseRow(spawnData.getUuid(), spawnData.getLocation()));
                     }
                     else if (spawnData.getOperation() == EntitySpawnData.Operation.VERIFY) {
-                        EntitySpawnTracking.abandonDatabaseIdentityVerification(spawnData.getUuid(), spawnData.getVerificationEpoch());
+                        EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.abandonDatabaseIdentityVerification(spawnData.getUuid(), spawnData.getVerificationEpoch()));
                     }
                 }
             }
@@ -1693,7 +1699,7 @@ public class Process {
 
     private static void completeFailedSubbatch(int processId, ArrayList<Object[]> consumerData, List<Object[]> batchData,
             Map<Integer, String[]> users, Map<Integer, Object> consumerObject,
-            int processedThrough, int attemptedThrough, CommitResult commitResult) {
+            int processedThrough, int attemptedThrough, CommitResult commitResult, long trackingSession) {
         if (commitResult.outcome == TransactionOutcome.RETAINED) {
             completeFailedConsumerBatch(processId, consumerData, batchData, users, consumerObject, processedThrough, attemptedThrough, true);
             return;
@@ -1703,7 +1709,7 @@ public class Process {
             Exception failure = commitResult.failure instanceof Exception
                     ? (Exception) commitResult.failure
                     : new IllegalStateException("Consumer transaction failed", commitResult.failure);
-            discardFailedConsumerData(processId, consumerData, users, consumerObject, commitResult.isolatedPoisonEntry, failure);
+            discardFailedConsumerData(processId, consumerData, users, consumerObject, commitResult.isolatedPoisonEntry, failure, trackingSession);
             retrySubbatchLimits.remove(processId);
             deferConsumerRetry();
             return;
@@ -1782,19 +1788,23 @@ public class Process {
     }
 
     private static void completeEntitySpawnLogs(List<PendingEntitySpawnLog> pendingEntitySpawnLogs, TransactionOutcome outcome) {
+        completeEntitySpawnLogs(pendingEntitySpawnLogs, outcome, EntitySpawnSession.current());
+    }
+
+    private static void completeEntitySpawnLogs(List<PendingEntitySpawnLog> pendingEntitySpawnLogs, TransactionOutcome outcome, long trackingSession) {
         for (PendingEntitySpawnLog pending : pendingEntitySpawnLogs) {
             EntitySpawnData spawnData = pending.data;
             if (outcome == TransactionOutcome.COMMITTED) {
                 if (pending.retryRequired) {
-                    retryEntitySpawnLog(pending);
+                    retryEntitySpawnLog(pending, trackingSession);
                 }
                 else {
                     try {
                         if (pending.confirmIdentity) {
-                            EntitySpawnTracking.confirmDatabaseIdentity(spawnData.getUuid(), spawnData.getLocation());
+                            EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.confirmDatabaseIdentity(spawnData.getUuid(), spawnData.getLocation()));
                         }
                         else {
-                            EntitySpawnTracking.clearTracking(spawnData.getUuid());
+                            EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(spawnData.getUuid()));
                         }
                     }
                     catch (Exception e) {
@@ -1804,7 +1814,7 @@ public class Process {
             }
             else if (outcome != TransactionOutcome.RETAINED) {
                 try {
-                    EntitySpawnTracking.reverifyDatabaseRow(spawnData.getUuid(), spawnData.getLocation());
+                    EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.reverifyDatabaseRow(spawnData.getUuid(), spawnData.getLocation()));
                 }
                 catch (Exception e) {
                     ErrorReporter.report(e);
@@ -1814,7 +1824,7 @@ public class Process {
         pendingEntitySpawnLogs.clear();
     }
 
-    private static void retryEntitySpawnLog(PendingEntitySpawnLog pending) {
+    private static void retryEntitySpawnLog(PendingEntitySpawnLog pending, long trackingSession) {
         EntitySpawnData spawnData = pending.data;
         try {
             EntitySpawnData retry = spawnData.retryLog();
@@ -1822,7 +1832,7 @@ public class Process {
                 Queue.queueEntitySpawnLog(pending.user, retry);
             }
             else {
-                EntitySpawnTracking.clearTracking(spawnData.getUuid());
+                EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(spawnData.getUuid()));
                 ErrorReporter.report(new IllegalStateException("Dropped entity spawn log after repeated persistence failures: " + spawnData.getUuid()), ConfigHandler.EDITION_BRANCH.contains("-dev"));
             }
         }
@@ -1860,7 +1870,7 @@ public class Process {
         return !batch.wasCommitAttempted() || batch.wasCommitDefinitelyRejected() ? TransactionOutcome.RETAINED : TransactionOutcome.DISCARDED;
     }
 
-    private static void completeTransactionState(ConsumerEntitySpawnUpdates entitySpawnUpdates, List<PendingEntityContainerTransaction> pendingEntityContainerTransactions, List<EntityContainerRollbackRetry> pendingEntityContainerRollbacks, List<PendingEntityInteraction> pendingEntityInteractions, Map<UUID, Location> pendingEntityIdentityConfirmations, Set<UUID> invalidatedEntityIdentityConfirmations, Set<UUID> promotedEntityIdentities, Map<UUID, EntitySpawnIdentity> entitySpawnIdentities, List<PendingEntitySpawnLog> pendingEntitySpawnLogs, TransactionOutcome outcome) {
+    private static void completeTransactionState(ConsumerEntitySpawnUpdates entitySpawnUpdates, List<PendingEntityContainerTransaction> pendingEntityContainerTransactions, List<EntityContainerRollbackRetry> pendingEntityContainerRollbacks, List<PendingEntityInteraction> pendingEntityInteractions, Map<UUID, Location> pendingEntityIdentityConfirmations, Set<UUID> invalidatedEntityIdentityConfirmations, Set<UUID> promotedEntityIdentities, Map<UUID, EntitySpawnIdentity> entitySpawnIdentities, List<PendingEntitySpawnLog> pendingEntitySpawnLogs, TransactionOutcome outcome, long trackingSession) {
         try {
             if (entitySpawnUpdates != null) {
                 if (outcome == TransactionOutcome.RETAINED) {
@@ -1884,10 +1894,10 @@ public class Process {
                 }
                 finally {
                     try {
-                        completeEntityInteractions(pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, outcome);
+                        completeEntityInteractions(pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, outcome, trackingSession);
                     }
                     finally {
-                        completeEntitySpawnLogs(pendingEntitySpawnLogs, outcome);
+                        completeEntitySpawnLogs(pendingEntitySpawnLogs, outcome, trackingSession);
                     }
                 }
             }

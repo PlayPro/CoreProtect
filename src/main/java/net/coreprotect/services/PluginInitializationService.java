@@ -82,6 +82,8 @@ public class PluginInitializationService {
                 return false;
             }
 
+            EntitySpawnTracking.clearSession();
+
             // Initialize core components
             PurgeCommand.resetShutdownCancellation();
             Consumer.initialize();
@@ -100,6 +102,7 @@ public class PluginInitializationService {
                 new ListenerHandler(plugin);
             }
             else {
+                EntitySpawnTracking.clearSession();
                 DuckDBRecovery.shutdown(runtime);
                 runtime.markEnableFailed();
                 ErrorReporter.abortOnStartupFailure();
@@ -108,6 +111,7 @@ public class PluginInitializationService {
         }
         catch (Exception e) {
             ErrorReporter.report(e);
+            EntitySpawnTracking.clearSession();
             DuckDBRecovery.shutdown(runtime);
             runtime.markEnableFailed();
             ErrorReporter.abortOnStartupFailure();
@@ -115,6 +119,7 @@ public class PluginInitializationService {
             return false;
         }
         catch (Error e) {
+            EntitySpawnTracking.clearSession();
             DuckDBRecovery.shutdown(runtime);
             runtime.markEnableFailed();
             ErrorReporter.abortOnStartupFailure();

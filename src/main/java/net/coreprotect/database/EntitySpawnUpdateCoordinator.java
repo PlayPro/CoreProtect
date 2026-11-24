@@ -16,6 +16,7 @@ import net.coreprotect.consumer.Queue;
 import net.coreprotect.database.rollback.EntitySpawnRollbackHandler;
 import net.coreprotect.model.entity.EntityContainerRollbackUpdate;
 import net.coreprotect.model.entity.EntitySpawnData;
+import net.coreprotect.utility.EntitySpawnSession;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.ErrorReporter;
 
@@ -33,6 +34,7 @@ public final class EntitySpawnUpdateCoordinator {
     private final Map<Integer, EntityContainerRollbackUpdate> combinedTransitionData = new LinkedHashMap<>();
     private final Set<Integer> combinedTransitionRows = new HashSet<>();
     private final Set<Integer> permanentCombinedTransitionRows = new HashSet<>();
+    private final long trackingSession = EntitySpawnSession.current();
 
     public boolean begin(EntitySpawnData data) {
         Objects.requireNonNull(data, "data");
@@ -211,7 +213,7 @@ public final class EntitySpawnUpdateCoordinator {
                 }
             }
             retries.addAll(lifecycleRetries);
-            queueRetries(combinedRetries, retries, transitionRetries);
+            EntitySpawnSession.applyCommit(trackingSession, () -> queueRetries(combinedRetries, retries, transitionRetries, trackingSession));
             clearPending();
         }
     }
@@ -327,26 +329,26 @@ public final class EntitySpawnUpdateCoordinator {
         }
     }
 
-    private static void queueRetries(List<EntityContainerRollbackUpdate> combinedRetries, List<EntitySpawnData> retries, List<EntitySpawnData> transitionRetries) {
+    private static void queueRetries(List<EntityContainerRollbackUpdate> combinedRetries, List<EntitySpawnData> retries, List<EntitySpawnData> transitionRetries, long trackingSession) {
         try {
             Queue.queueEntityRetriesFirst(combinedRetries, retries);
         }
         catch (Exception exception) {
             for (EntitySpawnData data : transitionRetries) {
-                cleanupFailedRetry(data, exception);
+                cleanupFailedRetry(data, exception, trackingSession);
             }
             for (EntityContainerRollbackUpdate update : combinedRetries) {
-                cleanupFailedRetry(update.getTransition(), exception);
+                cleanupFailedRetry(update.getTransition(), exception, trackingSession);
             }
             ErrorReporter.report(exception);
         }
     }
 
-    private static void cleanupFailedRetry(EntitySpawnData data, Exception failure) {
+    private static void cleanupFailedRetry(EntitySpawnData data, Exception failure, long trackingSession) {
         try {
             EntitySpawnRollbackHandler.releaseTrackingRow(data.getTrackingRowId());
             if (data.getUuid() != null) {
-                EntitySpawnTracking.clearTracking(data.getUuid());
+                EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(data.getUuid()));
             }
         }
         catch (Exception cleanupException) {
@@ -354,7 +356,7 @@ public final class EntitySpawnUpdateCoordinator {
         }
     }
 
-    private static void clearTracking(EntitySpawnData data) {
+    private void clearTracking(EntitySpawnData data) {
         if (data.getUuid() != null) {
             runTrackingConfirmation(() -> EntitySpawnTracking.clearTracking(data.getUuid()));
         }
@@ -383,13 +385,15 @@ public final class EntitySpawnUpdateCoordinator {
         }
     }
 
-    private static void runTrackingConfirmation(Runnable confirmation) {
-        try {
-            confirmation.run();
-        }
-        catch (Exception exception) {
-            ErrorReporter.report(exception);
-        }
+    private void runTrackingConfirmation(Runnable confirmation) {
+        EntitySpawnSession.applyCommit(trackingSession, () -> {
+            try {
+                confirmation.run();
+            }
+            catch (Exception exception) {
+                ErrorReporter.report(exception);
+            }
+        });
     }
 
     private static <K, V> void replace(Map<K, V> target, Map<K, V> source) {

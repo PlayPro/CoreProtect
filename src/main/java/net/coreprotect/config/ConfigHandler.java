@@ -3187,6 +3187,7 @@ public class ConfigHandler {
     public static void performDisable() {
         try {
             clearTransientPlayerState();
+            EntitySpawnTracking.clearSession();
             UpdateCheckService.reset();
             DonationKeyService.reset();
             Database.closeConnection();

@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
@@ -82,6 +83,33 @@ public final class EntitySpawnTracking {
 
     private EntitySpawnTracking() {
         throw new IllegalStateException("Utility class");
+    }
+
+    public static long trackingSession() {
+        return EntitySpawnSession.current();
+    }
+
+    public static boolean trySessionCommit(long session, BooleanSupplier action) {
+        return EntitySpawnSession.tryCommit(session, action);
+    }
+
+    public static void applySessionCommit(long session, Runnable action) {
+        EntitySpawnSession.applyCommit(session, action);
+    }
+
+    public static void clearSession() {
+        synchronized (EntitySpawnSession.LOCK) {
+            EntitySpawnSession.advance();
+            verificationEpoch.incrementAndGet();
+            trackedLocations.clear();
+            pendingClear.clear();
+            pendingIdentityConfirmations.clear();
+            pendingIdentityVerifications.clear();
+            pendingIdentityPromotions.clear();
+            pendingTrackingMoves.clear();
+            coreProtectRemovals.clear();
+            nextCleanup.set(0L);
+        }
     }
 
     public static boolean isPlacedEntity(Entity entity) {
@@ -188,7 +216,7 @@ public final class EntitySpawnTracking {
         PendingIdentityPromotion[] cancelled = new PendingIdentityPromotion[1];
         pendingIdentityPromotions.computeIfPresent(targetUuid, (key, count) -> {
             if (count.count <= 1) {
-                cancelled[0] = new PendingIdentityPromotion(0, count.clearMarkerOnCancel);
+                cancelled[0] = new PendingIdentityPromotion(0, count.clearMarkerOnCancel, count.session);
                 return cancelled[0];
             }
             return count.decrement();
@@ -287,7 +315,9 @@ public final class EntitySpawnTracking {
         }
 
         scheduleCleanup();
-        PendingIdentityConfirmation confirmation = new PendingIdentityConfirmation(location, System.currentTimeMillis() + PENDING_CLEAR_TTL_MILLIS);
+        long registrationSession = EntitySpawnSession.current();
+        long registrationEpoch = expectedVerification != null ? expectedVerification.epoch : verificationEpoch.get();
+        PendingIdentityConfirmation confirmation = new PendingIdentityConfirmation(location, System.currentTimeMillis() + PENDING_CLEAR_TTL_MILLIS, registrationSession, registrationEpoch);
         boolean registered = runIdentityUpdate(targetUuid, true, () -> {
             if (expectedVerification != null && !pendingIdentityVerifications.remove(targetUuid, expectedVerification)) {
                 return false;
@@ -312,6 +342,9 @@ public final class EntitySpawnTracking {
 
         try {
             Scheduler.runTask(plugin, () -> {
+                if (EntitySpawnSession.current() != confirmation.session) {
+                    return;
+                }
                 Entity entity = Bukkit.getEntity(targetUuid);
                 if (entity == null) {
                     return;
@@ -356,14 +389,15 @@ public final class EntitySpawnTracking {
         if (plugin == null || !plugin.isEnabled()) {
             return;
         }
-        Runnable confirm = () -> {
+        long session = EntitySpawnSession.current();
+        Runnable confirm = () -> EntitySpawnSession.applyCommit(session, () -> {
             if (primary != source && primary.isValid() && !primary.isDead()) {
                 trackRevivedEntity(primary, sourceUuid);
                 if (!sourceUuid.equals(primary.getUniqueId())) {
                     clearTracking(sourceUuid);
                 }
             }
-        };
+        });
         try {
             if (ConfigHandler.isFolia) {
                 PaperAdapter.ADAPTER.executeEntityTask(plugin, primary, confirm, null, 1L);
@@ -768,6 +802,9 @@ public final class EntitySpawnTracking {
 
         try {
             Scheduler.runTask(CoreProtect.getInstance(), () -> {
+                if (EntitySpawnSession.current() != request.session) {
+                    return;
+                }
                 try {
                     Entity entity = Bukkit.getEntity(uuid);
                     if (entity == null) {
@@ -940,7 +977,7 @@ public final class EntitySpawnTracking {
         scheduleCleanup();
         long now = System.currentTimeMillis();
         PendingIdentityVerification verification = new PendingIdentityVerification(location, verificationEpoch.get(), now + PENDING_CLEAR_TTL_MILLIS);
-        PendingIdentityVerification registered = pendingIdentityVerifications.compute(uuid, (key, current) -> current == null || current.expiry < now ? verification : current);
+        PendingIdentityVerification registered = pendingIdentityVerifications.compute(uuid, (key, current) -> current == null || current.expiry < now || current.epoch != verification.epoch ? verification : current);
         if (registered != verification) {
             return;
         }
@@ -1442,14 +1479,17 @@ public final class EntitySpawnTracking {
     }
 
     private static void clearPendingIdentityMarker(CoreProtect plugin, UUID uuid, PendingIdentityPromotion promotion) {
-        Runnable retired = () -> removePendingIdentityPromotion(uuid, promotion);
+        if (EntitySpawnSession.current() != promotion.session) {
+            return;
+        }
+        Runnable retired = () -> EntitySpawnSession.applyCommit(promotion.session, () -> removePendingIdentityPromotion(uuid, promotion));
         try {
             Entity entity = Bukkit.getEntity(uuid);
             if (entity == null) {
                 retired.run();
                 return;
             }
-            Runnable clear = () -> {
+            Runnable clear = () -> EntitySpawnSession.applyCommit(promotion.session, () -> {
                 runIdentityUpdate(uuid, false, () -> {
                     if (!pendingIdentityPromotions.remove(uuid, promotion)) {
                         return false;
@@ -1462,7 +1502,7 @@ public final class EntitySpawnTracking {
                     }
                     return true;
                 });
-            };
+            });
             if (ConfigHandler.isFolia && !PaperAdapter.ADAPTER.isOwnedByCurrentRegion(entity)) {
                 if (!PaperAdapter.ADAPTER.executeEntityTask(plugin, entity, clear, retired)) {
                     retired.run();
@@ -1484,9 +1524,16 @@ public final class EntitySpawnTracking {
 
     private static void applyIdentityConfirmation(Entity entity, PendingIdentityConfirmation confirmation) {
         UUID uuid = entity.getUniqueId();
-        boolean applied = runIdentityUpdate(uuid, true, () -> {
+        boolean[] reverify = new boolean[1];
+        boolean applied = EntitySpawnSession.tryCommit(confirmation.session, () -> runIdentityUpdate(uuid, true, () -> {
             if (!pendingIdentityConfirmations.remove(uuid, confirmation)) {
                 return false;
+            }
+
+            long currentEpoch = verificationEpoch.get();
+            if (confirmation.epoch != currentEpoch) {
+                reverify[0] = !isTracked(entity) && entity.getPersistentDataContainer().has(getPendingIdentityKey(), PersistentDataType.BYTE);
+                return true;
             }
 
             pendingIdentityVerifications.remove(uuid);
@@ -1495,15 +1542,18 @@ public final class EntitySpawnTracking {
             entity.getPersistentDataContainer().remove(getPendingIdentityKey());
             entity.getPersistentDataContainer().remove(getOriginSeedKey());
             Location location = entity.getLocation();
-            long epoch = verificationEpoch.get();
-            boolean locationConfirmed = TrackedLocation.from(confirmation.location, true, epoch).matches(location);
-            trackedLocations.put(uuid, TrackedLocation.from(location, true, locationConfirmed ? epoch : -1L));
+            boolean locationConfirmed = TrackedLocation.from(confirmation.location, true, currentEpoch).matches(location);
+            trackedLocations.put(uuid, TrackedLocation.from(location, true, locationConfirmed ? currentEpoch : -1L));
             if (!locationConfirmed) {
-                Queue.queueEntitySpawnLocation(uuid, location, epoch);
+                Queue.queueEntitySpawnLocation(uuid, location, currentEpoch);
             }
             return true;
-        });
-        if (!applied) {
+        }));
+        if (reverify[0]) {
+            verifyPendingDatabaseIdentity(uuid, entity.getLocation());
+            return;
+        }
+        if (!applied && confirmation.session == EntitySpawnSession.current()) {
             pendingIdentityConfirmations.remove(uuid, confirmation);
         }
     }
@@ -1534,7 +1584,7 @@ public final class EntitySpawnTracking {
 
     private static PendingClear installTerminalClear(UUID uuid, boolean replaceExisting) {
         long now = System.currentTimeMillis();
-        PendingClear request = new PendingClear(PendingClearReason.TERMINAL, now + PENDING_CLEAR_TTL_MILLIS);
+        PendingClear request = new PendingClear(PendingClearReason.TERMINAL, now + PENDING_CLEAR_TTL_MILLIS, EntitySpawnSession.current());
         PendingClear installed = pendingClear.compute(uuid, (key, current) -> {
             if (!replaceExisting && current != null && current.reason == PendingClearReason.TERMINAL && current.expiry >= now) {
                 return current;
@@ -1548,7 +1598,7 @@ public final class EntitySpawnTracking {
     }
 
     private static PendingClear installRecoveryClear(UUID uuid, long epoch) {
-        PendingClear request = new PendingClear(PendingClearReason.RECOVERY_MISSING, System.currentTimeMillis() + PENDING_CLEAR_TTL_MILLIS);
+        PendingClear request = new PendingClear(PendingClearReason.RECOVERY_MISSING, System.currentTimeMillis() + PENDING_CLEAR_TTL_MILLIS, EntitySpawnSession.current());
         boolean[] installed = new boolean[1];
         pendingClear.compute(uuid, (key, current) -> {
             long now = System.currentTimeMillis();
@@ -1602,28 +1652,31 @@ public final class EntitySpawnTracking {
 
     private static boolean applyPendingClear(UUID uuid, PendingClear request, Runnable action, boolean completed) {
         boolean[] applied = new boolean[1];
-        pendingClear.compute(uuid, (key, current) -> {
-            if (current != request) {
-                return current;
-            }
-            long now = System.currentTimeMillis();
-            if (request.expiry < now) {
-                return null;
-            }
-            if (request.reason == PendingClearReason.RECOVERY_MISSING) {
-                PendingIdentityPromotion promotion = pendingIdentityPromotions.get(uuid);
-                if ((promotion != null && promotion.count > 0)
-                        || getPendingIdentityConfirmation(uuid, now) != null
-                        || pendingIdentityVerifications.containsKey(uuid)) {
+        EntitySpawnSession.tryCommit(request.session, () -> {
+            pendingClear.compute(uuid, (key, current) -> {
+                if (current != request) {
                     return current;
                 }
-                if (promotion != null) {
-                    pendingIdentityPromotions.remove(uuid, promotion);
+                long now = System.currentTimeMillis();
+                if (request.expiry < now) {
+                    return null;
                 }
-            }
-            action.run();
-            applied[0] = true;
-            return completed && request.reason == PendingClearReason.RECOVERY_MISSING ? null : current;
+                if (request.reason == PendingClearReason.RECOVERY_MISSING) {
+                    PendingIdentityPromotion promotion = pendingIdentityPromotions.get(uuid);
+                    if ((promotion != null && promotion.count > 0)
+                            || getPendingIdentityConfirmation(uuid, now) != null
+                            || pendingIdentityVerifications.containsKey(uuid)) {
+                        return current;
+                    }
+                    if (promotion != null) {
+                        pendingIdentityPromotions.remove(uuid, promotion);
+                    }
+                }
+                action.run();
+                applied[0] = true;
+                return completed && request.reason == PendingClearReason.RECOVERY_MISSING ? null : current;
+            });
+            return applied[0];
         });
         return applied[0];
     }
@@ -1746,9 +1799,10 @@ public final class EntitySpawnTracking {
             return;
         }
 
+        long session = EntitySpawnSession.current();
         long next = now + CLEANUP_INTERVAL_MILLIS;
         try {
-            Scheduler.runTaskAsynchronously(plugin, () -> cleanupExpiredEntries(System.currentTimeMillis()));
+            Scheduler.runTaskAsynchronously(plugin, () -> EntitySpawnSession.applyCommit(session, () -> cleanupExpiredEntries(System.currentTimeMillis())));
         }
         catch (Exception e) {
             nextCleanup.compareAndSet(next, 0L);
@@ -1779,10 +1833,18 @@ public final class EntitySpawnTracking {
 
         private final Location location;
         private final long expiry;
+        private final long session;
+        private final long epoch;
 
         private PendingIdentityConfirmation(Location location, long expiry) {
+            this(location, expiry, EntitySpawnSession.current(), verificationEpoch.get());
+        }
+
+        private PendingIdentityConfirmation(Location location, long expiry, long session, long epoch) {
             this.location = location.clone();
             this.expiry = expiry;
+            this.session = session;
+            this.epoch = epoch;
         }
 
         private boolean isExpired(long now) {
@@ -1807,20 +1869,26 @@ public final class EntitySpawnTracking {
 
         private final int count;
         private final boolean clearMarkerOnCancel;
+        private final long session;
         private final long expiry;
 
         private PendingIdentityPromotion(int count, boolean clearMarkerOnCancel) {
+            this(count, clearMarkerOnCancel, EntitySpawnSession.current());
+        }
+
+        private PendingIdentityPromotion(int count, boolean clearMarkerOnCancel, long session) {
             this.count = count;
             this.clearMarkerOnCancel = clearMarkerOnCancel;
+            this.session = session;
             this.expiry = System.currentTimeMillis() + PENDING_CLEAR_TTL_MILLIS;
         }
 
         private PendingIdentityPromotion increment() {
-            return new PendingIdentityPromotion(count + 1, clearMarkerOnCancel);
+            return new PendingIdentityPromotion(count + 1, clearMarkerOnCancel, session);
         }
 
         private PendingIdentityPromotion decrement() {
-            return new PendingIdentityPromotion(count - 1, clearMarkerOnCancel);
+            return new PendingIdentityPromotion(count - 1, clearMarkerOnCancel, session);
         }
     }
 
@@ -1934,10 +2002,12 @@ public final class EntitySpawnTracking {
 
         private final PendingClearReason reason;
         private final long expiry;
+        private final long session;
 
-        private PendingClear(PendingClearReason reason, long expiry) {
+        private PendingClear(PendingClearReason reason, long expiry, long session) {
             this.reason = reason;
             this.expiry = expiry;
+            this.session = session;
         }
     }
 

@@ -202,6 +202,10 @@ public class Language {
         defaults.put(Phrase.LOOKUP_SEARCHING, "Lookup searching. Please wait...");
         defaults.put(Phrase.LOOKUP_STORAGE, "{0} {deposited|withdrew} {1} {2}.");
         defaults.put(Phrase.LOOKUP_TIME, "{0} ago");
+        defaults.put(Phrase.LOOKUP_TOOLTIP_DATA, "Data: {0}");
+        defaults.put(Phrase.LOOKUP_TOOLTIP_ROLLED_BACK, "Rolled back: yes");
+        defaults.put(Phrase.LOOKUP_TOOLTIP_SLOT, "Slot: {0}");
+        defaults.put(Phrase.LOOKUP_TOOLTIP_TYPE, "Type: {0}");
         defaults.put(Phrase.LOOKUP_USERNAME, "{0} logged in as {1}.");
         defaults.put(Phrase.MAXIMUM_PURGE_RADIUS, "The maximum purge radius is {0}.");
         defaults.put(Phrase.MAXIMUM_RADIUS, "The maximum {lookup|rollback|restore} radius is {0}.");

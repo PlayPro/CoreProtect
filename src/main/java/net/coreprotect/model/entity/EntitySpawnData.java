@@ -188,10 +188,15 @@ public final class EntitySpawnData {
     }
 
     public EntitySpawnData retryVerification(long epoch) {
+        return retryVerification(uuid, epoch);
+    }
+
+    public EntitySpawnData retryVerification(UUID targetUuid, long epoch) {
         if (operation != Operation.VERIFY || persistenceAttempts >= MAX_PERSISTENCE_ATTEMPTS) {
             return null;
         }
-        return new EntitySpawnData(operation, uuid, previousUuid, entityType, location, blockRowId, trackingRowId, state,
+        UUID resolvedUuid = targetUuid != null ? targetUuid : uuid;
+        return new EntitySpawnData(operation, resolvedUuid, previousUuid, entityType, location, blockRowId, trackingRowId, state,
                 rolledBack, epoch, killRowId, pairedBlockRowId, persistenceAttempts + 1, removalOrigin, removalTime);
     }
 }

@@ -970,18 +970,19 @@ public final class EntitySpawnTracking {
     }
 
     public static void verifyPendingDatabaseIdentity(UUID uuid, Location location) {
-        if (uuid == null || location == null || location.getWorld() == null) {
+        UUID targetUuid = currentTrackingUuid(uuid);
+        if (targetUuid == null || location == null || location.getWorld() == null) {
             return;
         }
 
         scheduleCleanup();
         long now = System.currentTimeMillis();
         PendingIdentityVerification verification = new PendingIdentityVerification(location, verificationEpoch.get(), now + PENDING_CLEAR_TTL_MILLIS);
-        PendingIdentityVerification registered = pendingIdentityVerifications.compute(uuid, (key, current) -> current == null || current.expiry < now || current.epoch != verification.epoch ? verification : current);
+        PendingIdentityVerification registered = pendingIdentityVerifications.compute(targetUuid, (key, current) -> current == null || current.expiry < now || current.epoch != verification.epoch ? verification : current);
         if (registered != verification) {
             return;
         }
-        queuePendingDatabaseIdentityVerification(uuid, verification);
+        queuePendingDatabaseIdentityVerification(targetUuid, verification);
     }
 
     private static void queuePendingDatabaseIdentityVerification(UUID uuid, PendingIdentityVerification verification) {
@@ -1031,7 +1032,7 @@ public final class EntitySpawnTracking {
             return false;
         }
         PendingIdentityVerification retry = new PendingIdentityVerification(verification.location, verificationEpoch.get(), System.currentTimeMillis() + PENDING_CLEAR_TTL_MILLIS);
-        EntitySpawnData retryData = data == null ? EntitySpawnData.verify(targetUuid, retry.epoch) : data.retryVerification(retry.epoch);
+        EntitySpawnData retryData = data == null ? EntitySpawnData.verify(targetUuid, retry.epoch) : data.retryVerification(targetUuid, retry.epoch);
         if (retryData == null) {
             return false;
         }

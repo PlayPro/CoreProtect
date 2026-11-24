@@ -67,6 +67,7 @@ public class Bukkit_v1_17 extends BukkitAdapter {
         BlockGroup.TRACK_BOTTOM.addAll(List.of(Material.CAVE_VINES, Material.CAVE_VINES_PLANT, Material.HANGING_ROOTS, Material.SPORE_BLOSSOM));
 
         BlockGroup.VINES.add(Material.CAVE_VINES);
+        BlockGroup.MULTIFACE.add(Material.GLOW_LICHEN);
 
         BlockGroup.AMETHYST.addAll(List.of(Material.SMALL_AMETHYST_BUD, Material.MEDIUM_AMETHYST_BUD, Material.LARGE_AMETHYST_BUD, Material.AMETHYST_CLUSTER));
 

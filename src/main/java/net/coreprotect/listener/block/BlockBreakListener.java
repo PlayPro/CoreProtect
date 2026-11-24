@@ -1,5 +1,10 @@
 package net.coreprotect.listener.block;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import org.bukkit.GameMode;
@@ -29,6 +34,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.inventory.ItemStack;
 
+import net.coreprotect.CoreProtect;
 import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.config.Config;
 import net.coreprotect.consumer.Queue;
@@ -38,16 +44,26 @@ import net.coreprotect.model.SignState;
 import net.coreprotect.model.action.SignActions;
 import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.thread.CacheHandler;
+import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.ItemUtils;
 
 public final class BlockBreakListener extends Queue implements Listener {
 
     static boolean isAttached(Block block, Block scanBlock, int scanMin) {
-        return isAttached(block, scanBlock, scanBlock.getBlockData(), scanMin);
+        return isAttached(block, scanBlock, scanBlock.getBlockData(), scanMin, null, false);
+    }
+
+    static boolean isAttached(Block block, Block scanBlock, int scanMin, Set<Block> recordedBlocks, boolean confirmMultiface) {
+        return isAttached(block, scanBlock, scanBlock.getBlockData(), scanMin, recordedBlocks, confirmMultiface);
     }
 
     static boolean isAttached(Block block, Block scanBlock, BlockData blockData, int scanMin) {
+        return isAttached(block, scanBlock, blockData, scanMin, null, false);
+    }
+
+    static boolean isAttached(Block block, Block scanBlock, BlockData blockData, int scanMin, Set<Block> recordedBlocks, boolean confirmMultiface) {
         if (blockData instanceof Bell) {
             Bell bell = (Bell) blockData;
             switch (bell.getAttachment()) {
@@ -81,7 +97,21 @@ public final class BlockBreakListener extends Queue implements Listener {
         }
         else if (blockData instanceof MultipleFacing) {
             MultipleFacing multipleFacing = (MultipleFacing) blockData;
-            for (BlockFace blockFace : multipleFacing.getFaces()) {
+            Set<BlockFace> faces = multipleFacing.getFaces();
+            if (confirmMultiface && BlockGroup.MULTIFACE.contains(scanBlock.getType())) {
+                if (faces.isEmpty()) {
+                    return false;
+                }
+                for (BlockFace blockFace : faces) {
+                    Block attachedTo = scanBlock.getRelative(blockFace);
+                    if (!attachedTo.getLocation().equals(block.getLocation())
+                            && (recordedBlocks == null || !recordedBlocks.contains(attachedTo))) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            for (BlockFace blockFace : faces) {
                 boolean adjacent = scanBlock.getRelative(blockFace).getLocation().equals(block.getLocation());
                 if (adjacent) {
                     return true;
@@ -122,6 +152,15 @@ public final class BlockBreakListener extends Queue implements Listener {
     }
 
     static void processBlockBreak(Player player, String user, Block block, boolean logBreak, int skipScan, Set<Block> recordedBlocks) {
+        CoreProtect plugin = CoreProtect.getInstance();
+        List<PendingAdjacentBreak> pendingAdjacent = plugin != null ? new ArrayList<>() : null;
+        processBlockBreak(player, user, block, logBreak, skipScan, recordedBlocks, pendingAdjacent, true);
+        if (pendingAdjacent != null && !pendingAdjacent.isEmpty()) {
+            scheduleAdjacentBreakVerification(plugin, pendingAdjacent);
+        }
+    }
+
+    static void processBlockBreak(Player player, String user, Block block, boolean logBreak, int skipScan, Set<Block> recordedBlocks, List<PendingAdjacentBreak> pendingAdjacent, boolean isRoot) {
         Material type = block.getType();
         World world = block.getWorld();
         int x = block.getX();
@@ -172,17 +211,17 @@ public final class BlockBreakListener extends Queue implements Listener {
                     seedGravityFallAttribution(user, world, x, z, y + 1, scanType);
                 }
                 if (BlockGroup.TRACK_ANY.contains(scanType)) {
-                    log = scanType == Material.PISTON_HEAD ? isPiston(type) : isAttached(block, scanBlock, scanMin);
+                    log = scanType == Material.PISTON_HEAD ? isPiston(type) : isAttached(block, scanBlock, scanMin, recordedBlocks, true);
                 }
                 else if (scanMin < BlockUtil.TOP) {
-                    log = BlockGroup.TRACK_SIDE.contains(scanType) && isAttached(block, scanBlock, scanMin);
+                    log = BlockGroup.TRACK_SIDE.contains(scanType) && isAttached(block, scanBlock, scanMin, recordedBlocks, true);
                 }
-                else if (BlockUtil.verticalBreakScan(player, user, block, scanBlock, scanType, scanMin, recordedBlocks)) {
+                else if (BlockUtil.verticalBreakScan(player, user, block, scanBlock, scanType, scanMin, recordedBlocks, pendingAdjacent)) {
                     log = false;
                 }
                 else {
                     Set<Material> tracked = scanMin == BlockUtil.TOP ? BlockGroup.TRACK_TOP : BlockGroup.TRACK_BOTTOM;
-                    log = (tracked.contains(scanType) || BlockGroup.TRACK_TOP_BOTTOM.contains(scanType)) && isAttached(block, scanBlock, scanMin);
+                    log = (tracked.contains(scanType) || BlockGroup.TRACK_TOP_BOTTOM.contains(scanType)) && isAttached(block, scanBlock, scanMin, recordedBlocks, true);
                 }
                 if (!log && type == Material.PISTON_HEAD && isPiston(scanType)) {
                     log = true;
@@ -202,34 +241,115 @@ public final class BlockBreakListener extends Queue implements Listener {
 
             Material blockType = blockLog.getType();
             BlockState blockState = blockLog.getState();
+            SignState signState = null;
             if (blockState instanceof Sign && Config.getConfig(world).SIGN_TEXT) {
                 try {
-                    Queue.queueSignText(user, blockState.getLocation(), SignActions.BREAK, SignState.capture((Sign) blockState), true, 5);
+                    signState = SignState.capture((Sign) blockState);
                 }
                 catch (Exception e) {
                     ErrorReporter.report(e);
                 }
             }
 
-            Database.containerBreakCheck(user, blockType, blockLog, null, blockLog.getLocation());
-            Queue.queueBlockBreak(user, blockState, blockType, blockState.getBlockData().getAsString(), type, 0, scanMin);
-
+            boolean iceBreak = false;
             if (player != null && BlockUtils.iceBreakCheck(blockState, user, blockType)) {
                 ItemStack handItem = player.getInventory().getItemInMainHand();
                 if (!(player.getGameMode().equals(GameMode.CREATIVE)) && !(handItem != null && handItem.containsEnchantment(Enchantment.SILK_TOUCH))) {
-                    Queue.queueBlockPlaceValidate(user, blockState, blockLog, null, Material.WATER, -1, 0, null, 0);
+                    iceBreak = true;
                 }
             }
 
             BlockData blockDataB1 = blockState.getBlockData();
-            if (blockDataB1 instanceof Waterlogged) {
-                Waterlogged waterlogged = (Waterlogged) blockDataB1;
-                if (waterlogged.isWaterlogged()) {
-                    Queue.queueBlockPlace(user, blockState, blockLog.getType(), null, Material.WATER, -1, 0, null);
+            boolean waterlogged = blockDataB1 instanceof Waterlogged && ((Waterlogged) blockDataB1).isWaterlogged();
+            String blockDataString = blockDataB1.getAsString();
+
+            if (pendingAdjacent != null && (!isRoot || scanMin < 7)) {
+                ItemStack[] containerContents = BlockGroup.CONTAINERS.contains(blockType) ? ItemUtils.getContainerContents(blockType, blockLog, blockLog.getLocation()) : null;
+                pendingAdjacent.add(new PendingAdjacentBreak(user, blockLog, blockState, blockType, blockDataString, type, scanMin, signState, containerContents, iceBreak, waterlogged));
+            }
+            else {
+                if (signState != null) {
+                    Queue.queueSignText(user, blockState.getLocation(), SignActions.BREAK, signState, true, 5);
+                }
+                Database.containerBreakCheck(user, blockType, blockLog, null, blockLog.getLocation());
+                Queue.queueBlockBreak(user, blockState, blockType, blockDataString, type, 0, scanMin);
+                if (iceBreak) {
+                    Queue.queueBlockPlaceValidate(user, blockState, blockLog, null, Material.WATER, -1, 0, null, 0);
+                }
+                if (waterlogged) {
+                    Queue.queueBlockPlace(user, blockState, blockType, null, Material.WATER, -1, 0, null);
                 }
             }
 
             scanMin++;
+        }
+    }
+
+    private static void scheduleAdjacentBreakVerification(CoreProtect plugin, List<PendingAdjacentBreak> pendingAdjacent) {
+        Map<Long, List<PendingAdjacentBreak>> byChunk = new LinkedHashMap<>();
+        for (PendingAdjacentBreak candidate : pendingAdjacent) {
+            long chunkKey = ((long) (candidate.block.getX() >> 4) << 32) | (candidate.block.getZ() >> 4 & 0xFFFFFFFFL);
+            byChunk.computeIfAbsent(chunkKey, unused -> new ArrayList<>()).add(candidate);
+        }
+        for (List<PendingAdjacentBreak> group : byChunk.values()) {
+            Location regionLocation = group.get(0).block.getLocation();
+            Scheduler.runTask(plugin, () -> {
+                for (PendingAdjacentBreak candidate : group) {
+                    try {
+                        if (!Objects.equals(candidate.block.getType(), candidate.type)) {
+                            logConfirmedBreak(candidate);
+                        }
+                    }
+                    catch (Exception e) {
+                        ErrorReporter.report(e);
+                    }
+                }
+            }, regionLocation);
+        }
+    }
+
+    private static void logConfirmedBreak(PendingAdjacentBreak candidate) {
+        if (candidate.signState != null) {
+            Queue.queueSignText(candidate.user, candidate.blockState.getLocation(), SignActions.BREAK, candidate.signState, true, 5);
+        }
+        if (candidate.containerContents != null) {
+            Database.containerBreakCheck(candidate.user, candidate.type, candidate.block, candidate.containerContents, candidate.block.getLocation());
+        }
+        Queue.queueBlockBreak(candidate.user, candidate.blockState, candidate.type, candidate.blockData, candidate.breakType, 0, candidate.scanMin);
+        if (candidate.iceBreak) {
+            Queue.queueBlockPlaceValidate(candidate.user, candidate.blockState, candidate.block, null, Material.WATER, -1, 0, null, 0);
+        }
+        if (candidate.waterlogged) {
+            Queue.queueBlockPlace(candidate.user, candidate.blockState, candidate.type, null, Material.WATER, -1, 0, null);
+        }
+    }
+
+    static final class PendingAdjacentBreak {
+        final String user;
+        final Block block;
+        final BlockState blockState;
+        final Material type;
+        final String blockData;
+        final Material breakType;
+        final int scanMin;
+        final SignState signState;
+        final ItemStack[] containerContents;
+        final boolean iceBreak;
+        final boolean waterlogged;
+
+        PendingAdjacentBreak(String user, Block block, BlockState blockState, Material type, String blockData, Material breakType, int scanMin,
+                SignState signState, ItemStack[] containerContents, boolean iceBreak, boolean waterlogged) {
+            this.user = user;
+            this.block = block;
+            this.blockState = blockState;
+            this.type = type;
+            this.blockData = blockData;
+            this.breakType = breakType;
+            this.scanMin = scanMin;
+            this.signState = signState;
+            this.containerContents = containerContents;
+            this.iceBreak = iceBreak;
+            this.waterlogged = waterlogged;
         }
     }
 

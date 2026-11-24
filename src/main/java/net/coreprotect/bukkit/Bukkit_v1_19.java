@@ -173,6 +173,7 @@ public class Bukkit_v1_19 extends Bukkit_v1_18 {
     private void initializeSculkBlocks() {
         BlockGroup.SCULK.addAll(List.of(Material.SCULK, Material.SCULK_VEIN, Material.SCULK_SENSOR, Material.SCULK_SHRIEKER, Material.SCULK_CATALYST));
         BlockGroup.TRACK_ANY.add(Material.SCULK_VEIN);
+        BlockGroup.MULTIFACE.add(Material.SCULK_VEIN);
         BlockGroup.NON_ATTACHABLE.add(Material.SCULK_VEIN);
     }
 

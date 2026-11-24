@@ -98,6 +98,7 @@ public class Bukkit_v1_21 extends Bukkit_v1_20 {
         Material resinClump = Material.getMaterial("RESIN_CLUMP");
         if (resinClump != null) {
             BlockGroup.TRACK_ANY.add(resinClump);
+            BlockGroup.MULTIFACE.add(resinClump);
             BlockGroup.NON_ATTACHABLE.add(resinClump);
         }
 

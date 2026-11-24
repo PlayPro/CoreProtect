@@ -1,5 +1,6 @@
 package net.coreprotect.listener.block;
 
+import java.util.List;
 import java.util.Set;
 
 import org.bukkit.Location;
@@ -30,6 +31,10 @@ public class BlockUtil {
     }
 
     static boolean verticalBreakScan(Player player, String user, Block block, Block scanBlock, Material scanType, int scanMin, Set<Block> recordedBlocks) {
+        return verticalBreakScan(player, user, block, scanBlock, scanType, scanMin, recordedBlocks, null);
+    }
+
+    static boolean verticalBreakScan(Player player, String user, Block block, Block scanBlock, Material scanType, int scanMin, Set<Block> recordedBlocks, List<BlockBreakListener.PendingAdjacentBreak> pendingAdjacent) {
         if (!BlockGroup.VERTICAL.contains(scanType)) {
             return false;
         }
@@ -45,13 +50,13 @@ public class BlockUtil {
         boolean top = BlockGroup.VERTICAL_TOP_BOTTOM.contains(scanType) || BlockGroup.VERTICAL_TOP.contains(scanType);
         boolean bottom = BlockGroup.VERTICAL_TOP_BOTTOM.contains(scanType) || BlockGroup.VERTICAL_BOTTOM.contains(scanType);
         if ((top && scanMin == TOP) || (bottom && scanMin == BOTTOM)) {
-            if (!BlockBreakListener.isAttached(block, scanBlock, scanMin)) {
+            if (!BlockBreakListener.isAttached(block, scanBlock, scanMin, recordedBlocks, true)) {
                 return false;
             }
             if (recordedBlocks != null) {
                 recordedBlocks.add(scanBlock);
             }
-            BlockBreakListener.processBlockBreak(player, user, scanBlock, true, (scanMin == BOTTOM ? TOP : BOTTOM), recordedBlocks);
+            BlockBreakListener.processBlockBreak(player, user, scanBlock, true, (scanMin == BOTTOM ? TOP : BOTTOM), recordedBlocks, pendingAdjacent, false);
             return true;
         }
 

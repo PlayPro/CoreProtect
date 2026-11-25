@@ -1,6 +1,7 @@
 package net.coreprotect.thread;
 
 import org.bukkit.Bukkit;
+import org.bukkit.entity.Entity;
 import org.bukkit.scheduler.BukkitTask;
 
 import net.coreprotect.CoreProtect;
@@ -11,6 +12,46 @@ public class Scheduler {
 
     private Scheduler() {
         throw new IllegalStateException("Scheduler class");
+    }
+
+    public static boolean executeEntityTask(CoreProtect plugin, Entity entity, Runnable task, Runnable retiredTask) {
+        if (plugin == null || !plugin.isEnabled() || entity == null || task == null) {
+            if (retiredTask != null) {
+                retiredTask.run();
+            }
+            return false;
+        }
+        if (ConfigHandler.isFolia) {
+            try {
+                if (PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.executeEntityTask(plugin, entity, task, retiredTask)) {
+                    return true;
+                }
+            }
+            catch (RuntimeException | Error failure) {
+                if (retiredTask != null) {
+                    retiredTask.run();
+                }
+                return false;
+            }
+            if (retiredTask != null) {
+                retiredTask.run();
+            }
+            return false;
+        }
+        if (Bukkit.getServer() == null || Bukkit.isPrimaryThread()) {
+            task.run();
+            return true;
+        }
+        try {
+            plugin.getServer().getScheduler().runTask(plugin, task);
+            return true;
+        }
+        catch (RuntimeException | Error failure) {
+            if (retiredTask != null) {
+                retiredTask.run();
+            }
+            return false;
+        }
     }
 
     public static void scheduleSyncDelayedTask(CoreProtect plugin, Runnable task, Object regionData, int delay) {

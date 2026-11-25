@@ -4,11 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.ArrayDeque;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -18,6 +14,7 @@ import net.coreprotect.consumer.process.Process;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
+import net.coreprotect.utility.Throwables;
 
 public final class RelationalDatabaseLock implements AutoCloseable {
 
@@ -578,36 +575,13 @@ public final class RelationalDatabaseLock implements AutoCloseable {
     }
 
     private static boolean isConnectionError(SQLException root) {
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        ArrayDeque<Throwable> pending = new ArrayDeque<>();
-        if (root != null) {
-            pending.add(root);
-        }
-        while (!pending.isEmpty()) {
-            Throwable current = pending.removeLast();
-            if (!visited.add(current)) {
-                continue;
+        return Throwables.anyMatch(root, current -> {
+            if (!(current instanceof SQLException)) {
+                return false;
             }
-            if (current instanceof SQLException) {
-                SQLException sqlException = (SQLException) current;
-                String state = sqlException.getSQLState();
-                if (state != null && state.startsWith("08")) {
-                    return true;
-                }
-                if (sqlException.getNextException() != null) {
-                    pending.add(sqlException.getNextException());
-                }
-            }
-            if (current.getCause() != null) {
-                pending.add(current.getCause());
-            }
-            for (Throwable suppressed : current.getSuppressed()) {
-                if (suppressed != null) {
-                    pending.add(suppressed);
-                }
-            }
-        }
-        return false;
+            String state = ((SQLException) current).getSQLState();
+            return state != null && state.startsWith("08");
+        });
     }
 
     private static void closeQuietly(Connection connection, Throwable primaryFailure) {

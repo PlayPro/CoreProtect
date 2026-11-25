@@ -9,7 +9,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Statement;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -830,36 +829,8 @@ public class Database extends Queue {
     }
 
     public static boolean isLockOwnershipFailure(Throwable failure) {
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        ArrayDeque<Throwable> pending = new ArrayDeque<>();
-        if (failure != null) {
-            pending.add(failure);
-        }
-        while (!pending.isEmpty()) {
-            Throwable current = pending.removeLast();
-            if (!visited.add(current)) {
-                continue;
-            }
-            if (current instanceof RelationalDatabaseLock.DatabaseLockOwnershipException
-                    || ClickHouseDatabase.isOwnershipFailure(current)) {
-                return true;
-            }
-            if (current instanceof SQLException) {
-                SQLException next = ((SQLException) current).getNextException();
-                if (next != null) {
-                    pending.add(next);
-                }
-            }
-            if (current.getCause() != null) {
-                pending.add(current.getCause());
-            }
-            for (Throwable suppressed : current.getSuppressed()) {
-                if (suppressed != null) {
-                    pending.add(suppressed);
-                }
-            }
-        }
-        return false;
+        return Throwables.anyMatch(failure, RelationalDatabaseLock.DatabaseLockOwnershipException.class)
+                || ClickHouseDatabase.isOwnershipFailure(failure);
     }
 
     private static void releaseRelationalLock(boolean releaseOwnership) {

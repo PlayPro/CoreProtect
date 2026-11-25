@@ -6,6 +6,8 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 
+import net.coreprotect.utility.Throwables;
+
 public final class DuckDBNativeSupport {
 
     private static final String NATIVE_CLASS = "org.duckdb.DuckDBNative";
@@ -41,8 +43,7 @@ public final class DuckDBNativeSupport {
     }
 
     public static boolean isNativeUnavailable(Throwable failure) {
-        Throwable cause = failure;
-        for (int depth = 0; cause != null && depth < 32; depth++, cause = cause.getCause()) {
+        return Throwables.anyMatch(failure, cause -> {
             if (cause instanceof UnsatisfiedLinkError) {
                 return true;
             }
@@ -56,11 +57,8 @@ public final class DuckDBNativeSupport {
             if (cause instanceof IllegalStateException && message != null && (message.startsWith("Unsupported OS:") || message.startsWith("Unsupported system architecture:"))) {
                 return true;
             }
-            if (cause instanceof NoClassDefFoundError && message != null && message.contains(NATIVE_CLASS)) {
-                return true;
-            }
-        }
-        return false;
+            return cause instanceof NoClassDefFoundError && message != null && message.contains(NATIVE_CLASS);
+        });
     }
 
     private static boolean isNativeLoadFramePresent(Throwable failure) {

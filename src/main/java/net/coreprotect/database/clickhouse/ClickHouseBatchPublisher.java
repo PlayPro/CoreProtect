@@ -8,15 +8,13 @@ import java.sql.SQLDataException;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLNonTransientException;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
 import net.coreprotect.consumer.Consumer;
+import net.coreprotect.utility.Throwables;
 
 import com.clickhouse.client.api.ServerException;
 
@@ -347,8 +345,7 @@ final class ClickHouseBatchPublisher {
     }
 
     private static boolean isPermanent(SQLException failure) {
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
+        return Throwables.anyMatch(failure, cause -> {
             if (cause instanceof SQLNonTransientException && !(cause instanceof SQLNonTransientConnectionException)) {
                 return true;
             }
@@ -359,21 +356,12 @@ final class ClickHouseBatchPublisher {
                 }
             }
             int code = cause instanceof ServerException ? ((ServerException) cause).getCode() : cause instanceof SQLException ? ((SQLException) cause).getErrorCode() : 0;
-            if (code == MEMORY_LIMIT_EXCEEDED || code == NOT_ENOUGH_SPACE || code == TOO_MANY_PARTS || code == ACCESS_DENIED) {
-                return true;
-            }
-        }
-        return false;
+            return code == MEMORY_LIMIT_EXCEEDED || code == NOT_ENOUGH_SPACE || code == TOO_MANY_PARTS || code == ACCESS_DENIED;
+        });
     }
 
     private static boolean isServerAccessDenied(SQLException failure) {
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
-            if (cause instanceof ServerException && ((ServerException) cause).getCode() == ACCESS_DENIED) {
-                return true;
-            }
-        }
-        return false;
+        return Throwables.anyMatch(failure, cause -> cause instanceof ServerException && ((ServerException) cause).getCode() == ACCESS_DENIED);
     }
 
     private static final class DefiniteRejectionException extends SQLException {

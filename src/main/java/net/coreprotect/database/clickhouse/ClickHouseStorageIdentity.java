@@ -5,14 +5,13 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 
 import com.clickhouse.client.api.ServerException;
+
+import net.coreprotect.utility.Throwables;
 
 final class ClickHouseStorageIdentity {
 
@@ -117,8 +116,7 @@ final class ClickHouseStorageIdentity {
     }
 
     private static boolean isMissingProducerColumn(SQLException failure) {
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
+        return Throwables.anyMatch(failure, cause -> {
             int code = cause instanceof ServerException ? ((ServerException) cause).getCode()
                     : cause instanceof SQLException ? ((SQLException) cause).getErrorCode() : 0;
             String message = cause.getMessage();
@@ -129,11 +127,8 @@ final class ClickHouseStorageIdentity {
             if (lower.contains("unknown expression") && lower.contains("producer_id")) {
                 return true;
             }
-            if (lower.contains("missing column") && lower.contains("producer_id")) {
-                return true;
-            }
-        }
-        return false;
+            return lower.contains("missing column") && lower.contains("producer_id");
+        });
     }
 
     private static UUID readTableUuid(Connection connection, String database, String tableName) throws SQLException {

@@ -17,6 +17,16 @@ public final class Throwables {
         return find(failure, predicate) != null;
     }
 
+    public static boolean anyMatch(Throwable failure, Class<? extends Throwable> type) {
+        Objects.requireNonNull(type, "type");
+        return anyMatch(failure, type::isInstance);
+    }
+
+    public static <T extends Throwable> T find(Throwable failure, Class<T> type) {
+        Objects.requireNonNull(type, "type");
+        return type.cast(find(failure, type::isInstance));
+    }
+
     public static Throwable find(Throwable failure, Predicate<Throwable> predicate) {
         Objects.requireNonNull(predicate, "predicate");
         if (failure == null) {

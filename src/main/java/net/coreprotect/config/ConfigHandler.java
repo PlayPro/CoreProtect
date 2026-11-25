@@ -25,7 +25,6 @@ import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -100,6 +99,7 @@ import net.coreprotect.utility.Color;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.SystemUtils;
+import net.coreprotect.utility.Throwables;
 import net.coreprotect.utility.VersionUtils;
 
 public class ConfigHandler {
@@ -1830,74 +1830,27 @@ public class ConfigHandler {
     }
 
     private static boolean isIncompleteMigrationException(Throwable failure) {
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        ArrayDeque<Throwable> pending = new ArrayDeque<>();
-        if (failure != null) {
-            pending.add(failure);
-        }
-        while (!pending.isEmpty()) {
-            Throwable current = pending.removeLast();
-            if (!visited.add(current)) {
-                continue;
-            }
-            if (current instanceof RelationalDatabaseLock.DatabaseMigrationIncompleteException) {
-                return true;
-            }
-            if (current instanceof SQLException) {
-                SQLException next = ((SQLException) current).getNextException();
-                if (next != null) {
-                    pending.add(next);
-                }
-            }
-            if (current.getCause() != null) {
-                pending.add(current.getCause());
-            }
-            for (Throwable suppressed : current.getSuppressed()) {
-                if (suppressed != null) {
-                    pending.add(suppressed);
-                }
-            }
-        }
-        return false;
+        return Throwables.anyMatch(failure, RelationalDatabaseLock.DatabaseMigrationIncompleteException.class);
     }
 
-    private static boolean isMissingDatabaseLockTable(SQLException exception) {
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-        ArrayDeque<Throwable> pending = new ArrayDeque<>();
-        if (exception != null) {
-            pending.add(exception);
-        }
-        while (!pending.isEmpty()) {
-            Throwable current = pending.removeLast();
-            if (!visited.add(current)) {
-                continue;
+    private static boolean isMissingDatabaseLockTable(Throwable exception) {
+        return Throwables.anyMatch(exception, current -> {
+            if (!(current instanceof SQLException)) {
+                return false;
             }
-            if (current instanceof SQLException) {
-                SQLException sqlException = (SQLException) current;
-                if (sqlException.getErrorCode() == 1146 && "42S02".equals(sqlException.getSQLState())) {
+            SQLException sqlException = (SQLException) current;
+            if (sqlException.getErrorCode() == 1146 && "42S02".equals(sqlException.getSQLState())) {
+                return true;
+            }
+            String message = sqlException.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                if (lower.contains("no such table") || lower.contains("does not exist") || lower.contains("catalog error")) {
                     return true;
                 }
-                String message = sqlException.getMessage();
-                if (message != null) {
-                    String lower = message.toLowerCase(Locale.ROOT);
-                    if (lower.contains("no such table") || lower.contains("does not exist") || lower.contains("catalog error")) {
-                        return true;
-                    }
-                }
-                if (sqlException.getNextException() != null) {
-                    pending.add(sqlException.getNextException());
-                }
             }
-            if (current.getCause() != null) {
-                pending.add(current.getCause());
-            }
-            for (Throwable suppressed : current.getSuppressed()) {
-                if (suppressed != null) {
-                    pending.add(suppressed);
-                }
-            }
-        }
-        return false;
+            return false;
+        });
     }
 
     public static boolean loadMaterials(Statement statement) {
@@ -2358,7 +2311,7 @@ public class ConfigHandler {
                     }
                 }
                 catch (Exception exception) {
-                    if (!(exception instanceof SQLException && isMissingDatabaseLockTable((SQLException) exception))) {
+                    if (!isMissingDatabaseLockTable(exception)) {
                         ErrorReporter.report(exception);
                     }
                 }
@@ -2524,7 +2477,7 @@ public class ConfigHandler {
                     activeTx.batch.flushDuckDBBlockAppenderIfNeeded();
                 }
                 catch (Exception e) {
-                    if (!(e instanceof SQLException && isMissingDatabaseLockTable((SQLException) e))) {
+                    if (!isMissingDatabaseLockTable(e)) {
                         ErrorReporter.report(e);
                     }
                     return null;
@@ -2547,7 +2500,7 @@ public class ConfigHandler {
             return value;
         }
         catch (Exception e) {
-            if (!(e instanceof SQLException && isMissingDatabaseLockTable((SQLException) e))) {
+            if (!isMissingDatabaseLockTable(e)) {
                 ErrorReporter.report(e);
             }
             return null;

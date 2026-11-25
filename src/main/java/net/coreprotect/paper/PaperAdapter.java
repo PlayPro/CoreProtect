@@ -26,6 +26,8 @@ import org.bukkit.plugin.Plugin;
 
 import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.utility.AdapterRegistry;
+import net.coreprotect.utility.MinecraftVersion;
 import net.coreprotect.utility.SkullProfileUtils;
 
 public class PaperAdapter implements PaperInterface {
@@ -49,33 +51,26 @@ public class PaperAdapter implements PaperInterface {
     public static final int PAPER_V26_3 = BukkitAdapter.BUKKIT_V26_3;
 
     public static void loadAdapter() {
-        int paperVersion = ConfigHandler.SERVER_VERSION;
-        if (!ConfigHandler.isPaper || paperVersion == PAPER_UNAVAILABLE) {
-            PaperAdapter.ADAPTER = new PaperAdapter();
-            return;
+        PaperAdapter.ADAPTER = resolveAdapter(ConfigHandler.isPaper, ConfigHandler.SERVER_VERSION);
+    }
+
+    static PaperInterface resolveAdapter(boolean paper, int paperVersion) {
+        if (!paper || paperVersion == PAPER_UNAVAILABLE) {
+            return new PaperAdapter();
         }
 
-        if (paperVersion >= PAPER_V26_2) {
-            PaperAdapter.ADAPTER = new Paper_v26_2();
-        }
-        else if (paperVersion >= PAPER_V26_1) {
-            PaperAdapter.ADAPTER = new Paper_v26_1();
-        }
-        else if (paperVersion >= PAPER_V26_0) {
-            PaperAdapter.ADAPTER = new Paper_v26_0();
-        }
-        else if (paperVersion >= PAPER_V1_20) {
-            PaperAdapter.ADAPTER = new Paper_v1_20();
-        }
-        else if (paperVersion >= PAPER_V1_19) {
-            PaperAdapter.ADAPTER = new Paper_v1_19();
-        }
-        else if (paperVersion >= PAPER_V1_17) {
-            PaperAdapter.ADAPTER = new Paper_v1_17();
-        }
-        else {
-            PaperAdapter.ADAPTER = new PaperHandler();
-        }
+        return Registry.ADAPTERS.resolve(paperVersion);
+    }
+
+    private static final class Registry {
+        private static final AdapterRegistry<PaperInterface> ADAPTERS = AdapterRegistry.<PaperInterface>builder(PaperHandler::new)
+                .register(MinecraftVersion.of(26, 2), Paper_v26_2::new)
+                .register(MinecraftVersion.of(26, 1), Paper_v26_1::new)
+                .register(MinecraftVersion.of(26, 0), Paper_v26_0::new)
+                .register(MinecraftVersion.of(1, 20), Paper_v1_20::new)
+                .register(MinecraftVersion.of(1, 19), Paper_v1_19::new)
+                .register(MinecraftVersion.of(1, 17), Paper_v1_17::new)
+                .build();
     }
 
     @Override

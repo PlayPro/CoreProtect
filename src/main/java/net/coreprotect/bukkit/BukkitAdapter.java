@@ -57,7 +57,9 @@ import org.bukkit.util.Vector;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.utility.AdapterMethods;
+import net.coreprotect.utility.AdapterRegistry;
 import net.coreprotect.utility.BlockUtils;
+import net.coreprotect.utility.MinecraftVersion;
 
 /**
  * Base adapter implementation for Bukkit API compatibility.
@@ -91,11 +93,7 @@ public class BukkitAdapter implements BukkitInterface {
     }
 
     public static int getAdapterVersion(int major, int minor, int patch) {
-        if (major == 1) {
-            return minor == 21 && patch >= 5 ? (minor * 1000) + patch : minor;
-        }
-
-        return (major * 10000) + (minor * 100) + patch;
+        return MinecraftVersion.toAdapterVersion(major, minor, patch);
     }
 
     /**
@@ -103,37 +101,21 @@ public class BukkitAdapter implements BukkitInterface {
      * This method should be called during plugin initialization.
      */
     public static void loadAdapter() {
-        int bukkitVersion = ConfigHandler.SERVER_VERSION;
-        if (bukkitVersion >= BUKKIT_V26_3) {
-            ADAPTER = new Bukkit_v26_3();
-        }
-        else if (bukkitVersion >= BUKKIT_V26_2) {
-            ADAPTER = new Bukkit_v26_2();
-        }
-        else if (bukkitVersion >= BUKKIT_V1_21_11) {
-            ADAPTER = new Bukkit_v1_21_11();
-        }
-        else if (bukkitVersion >= BUKKIT_V1_21_5) {
-            ADAPTER = new Bukkit_v1_21_5();
-        }
-        else if (bukkitVersion >= BUKKIT_V1_21) {
-            ADAPTER = new Bukkit_v1_21();
-        }
-        else if (bukkitVersion >= BUKKIT_V1_20) {
-            ADAPTER = new Bukkit_v1_20();
-        }
-        else if (bukkitVersion >= BUKKIT_V1_19) {
-            ADAPTER = new Bukkit_v1_19();
-        }
-        else if (bukkitVersion >= BUKKIT_V1_18) {
-            ADAPTER = new Bukkit_v1_18();
-        }
-        else if (bukkitVersion >= BUKKIT_V1_17) {
-            ADAPTER = new Bukkit_v1_17();
-        }
-        else {
-            ADAPTER = new BukkitAdapter();
-        }
+        ADAPTER = Registry.ADAPTERS.resolve(ConfigHandler.SERVER_VERSION);
+    }
+
+    private static final class Registry {
+        private static final AdapterRegistry<BukkitInterface> ADAPTERS = AdapterRegistry.<BukkitInterface>builder(BukkitAdapter::new)
+                .register(MinecraftVersion.of(26, 3), Bukkit_v26_3::new)
+                .register(MinecraftVersion.of(26, 2), Bukkit_v26_2::new)
+                .register(MinecraftVersion.of(1, 21, 11), Bukkit_v1_21_11::new)
+                .register(MinecraftVersion.of(1, 21, 5), Bukkit_v1_21_5::new)
+                .register(MinecraftVersion.of(1, 21), Bukkit_v1_21::new)
+                .register(MinecraftVersion.of(1, 20), Bukkit_v1_20::new)
+                .register(MinecraftVersion.of(1, 19), Bukkit_v1_19::new)
+                .register(MinecraftVersion.of(1, 18), Bukkit_v1_18::new)
+                .register(MinecraftVersion.of(1, 17), Bukkit_v1_17::new)
+                .build();
     }
 
     // -------------------- Basic data conversion methods --------------------

@@ -60,13 +60,17 @@ public final class InventoryChangeListener implements Listener {
     }
 
     public static boolean inventoryTransaction(String user, BlockState blockState, ItemStack[] inventoryData) {
+        return inventoryTransaction(user, blockState, inventoryData, null);
+    }
+
+    public static boolean inventoryTransaction(String user, BlockState blockState, ItemStack[] inventoryData, ItemStack extraAdded) {
         if (user != null && blockState != null) {
             if (user.length() > 0) {
                 Material type = blockState.getType();
 
                 if (BlockGroup.CONTAINERS.contains(type) && blockState instanceof InventoryHolder) {
                     InventoryHolder inventoryHolder = (InventoryHolder) blockState;
-                    return onInventoryInteract(user, inventoryHolder.getInventory(), inventoryData, null, blockState.getLocation(), false);
+                    return onInventoryInteract(user, inventoryHolder.getInventory(), inventoryData, null, blockState.getLocation(), false, extraAdded);
                 }
             }
         }
@@ -145,6 +149,10 @@ public final class InventoryChangeListener implements Listener {
     }
 
     static boolean onInventoryInteract(String user, final Inventory inventory, ItemStack[] inventoryData, Material containerType, Location location, boolean aSync) {
+        return onInventoryInteract(user, inventory, inventoryData, containerType, location, aSync, null);
+    }
+
+    static boolean onInventoryInteract(String user, final Inventory inventory, ItemStack[] inventoryData, Material containerType, Location location, boolean aSync, ItemStack extraAdded) {
         if (inventory != null && location != null) {
             World world = location.getWorld();
 
@@ -202,7 +210,7 @@ public final class InventoryChangeListener implements Listener {
                     if (capturedType != Material.ENDER_CHEST) {
                         HopperPullListener.flushPendingPull(capturedLocation, capturedState);
                     }
-                    return ContainerCapture.begin(user, capturedType, capturedLocation, inventory, capturedState, null);
+                    return ContainerCapture.begin(user, capturedType, capturedLocation, inventory, capturedState, null, extraAdded);
                 }
             }
         }

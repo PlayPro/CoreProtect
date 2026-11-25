@@ -1,5 +1,6 @@
 package net.coreprotect.listener.player;
 
+import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -13,6 +14,7 @@ import net.coreprotect.CoreProtect;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.thread.Scheduler;
+import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.HopperTransactionUtils;
 import net.coreprotect.utility.ItemUtils;
@@ -27,19 +29,21 @@ final class ContainerCapture {
     private final Inventory inventory;
     private final ItemStack[] before;
     private final Player owner;
+    private final ItemStack extraAdded;
     private final boolean regionThreaded;
     private final String transactionId;
     private final String group;
     private final String blockId;
     private final String snapshotOwner;
 
-    private ContainerCapture(String user, Material type, Location location, Inventory inventory, ItemStack[] before, Player owner, boolean regionThreaded) {
+    private ContainerCapture(String user, Material type, Location location, Inventory inventory, ItemStack[] before, Player owner, ItemStack extraAdded, boolean regionThreaded) {
         this.user = user;
         this.type = type;
         this.location = location;
         this.inventory = inventory;
         this.before = before;
         this.owner = owner;
+        this.extraAdded = extraAdded == null ? null : extraAdded.clone();
         this.regionThreaded = regionThreaded;
         this.transactionId = HopperTransactionUtils.getTransactionId(user, type, location);
         this.group = HopperTransactionUtils.getViewerGroupId(user, type, location);
@@ -48,23 +52,32 @@ final class ContainerCapture {
     }
 
     static boolean begin(String user, Material type, Location location, Inventory inventory, ItemStack[] before, Player owner) {
-        return begin(user, type, location, inventory, before, owner, ConfigHandler.isFolia);
+        return begin(user, type, location, inventory, before, owner, null, ConfigHandler.isFolia);
+    }
+
+    static boolean begin(String user, Material type, Location location, Inventory inventory, ItemStack[] before, Player owner, ItemStack extraAdded) {
+        return begin(user, type, location, inventory, before, owner, extraAdded, ConfigHandler.isFolia);
     }
 
     static boolean begin(String user, Material type, Location location, Inventory inventory, ItemStack[] before, Player owner, boolean regionThreaded) {
+        return begin(user, type, location, inventory, before, owner, null, regionThreaded);
+    }
+
+    static boolean begin(String user, Material type, Location location, Inventory inventory, ItemStack[] before, Player owner, ItemStack extraAdded, boolean regionThreaded) {
         CoreProtect plugin = CoreProtect.getInstance();
         if (plugin == null || before == null) {
             return false;
         }
 
-        ContainerCapture capture = new ContainerCapture(user, type, location, inventory, before, owner, regionThreaded);
+        ContainerCapture capture = new ContainerCapture(user, type, location, inventory, before, owner, extraAdded, regionThreaded);
         StartResult started = HopperTransactionUtils.synchronizeTransaction(capture.transactionId, () -> {
             ContainerCapture previous = PENDING.get(capture.group);
             boolean sameOwner = previous != null && previous.owner == owner;
-            if (sameOwner && previous.user.equals(user) && previous.type == type && previous.blockId.equals(capture.blockId)) {
+            if (sameOwner && previous.user.equals(user) && previous.type == type && previous.blockId.equals(capture.blockId)
+                    && previous.extraAdded == null && capture.extraAdded == null) {
                 return new StartResult(false, null);
             }
-            Runnable previousCompletion = sameOwner ? previous.finishLocked(before) : null;
+            Runnable previousCompletion = (sameOwner || previous != null && capture.extraAdded != null) ? previous.finishLocked(before) : null;
             PENDING.put(capture.group, capture);
             if (type != Material.ENDER_CHEST) {
                 HopperTransactionUtils.registerSnapshot(capture.transactionId, capture.snapshotOwner, true);
@@ -160,8 +173,34 @@ final class ContainerCapture {
                 HopperTransactionUtils.removeOwner(transactionId, snapshotOwner);
             }
         }
+        if (extraAdded != null && !BlockUtils.isAir(extraAdded.getType()) && extraAdded.getAmount() > 0
+                && !containersMatch(before, after)) {
+            ItemStack[] extended = Arrays.copyOf(after, after.length + 1);
+            extended[after.length] = extraAdded.clone();
+            after = extended;
+        }
         ItemStack[] capturedAfter = after;
         return () -> InventoryChangeListener.publishCapturedContainer(user, location, type, before, capturedAfter);
+    }
+
+    private static boolean containersMatch(ItemStack[] before, ItemStack[] after) {
+        if (before == null || after == null || before.length != after.length) {
+            return false;
+        }
+        for (int i = 0; i < before.length; i++) {
+            ItemStack oldItem = before[i];
+            ItemStack newItem = after[i];
+            if (oldItem == newItem) {
+                continue;
+            }
+            if (oldItem == null || newItem == null) {
+                return false;
+            }
+            if (!oldItem.equals(newItem) && (!oldItem.isSimilar(newItem) || oldItem.getAmount() != newItem.getAmount())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void publish(Runnable completion) {

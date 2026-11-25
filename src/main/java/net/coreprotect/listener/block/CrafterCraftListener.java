@@ -53,7 +53,7 @@ public final class CrafterCraftListener implements Listener {
             return;
         }
 
-        InventoryChangeListener.inventoryTransaction("#crafter", blockState, contents);
+        InventoryChangeListener.inventoryTransaction("#crafter", blockState, contents, event.getResult());
     }
 
 }

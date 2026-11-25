@@ -167,7 +167,16 @@ public class Bukkit_v1_21 extends Bukkit_v1_20 {
 
     private BlockType getBlockType(String key) {
         NamespacedKey namespacedKey = NamespacedKey.fromString(BlockTypeUtils.normalizeKey(key));
-        return namespacedKey == null ? null : Registry.BLOCK.get(namespacedKey);
+        if (namespacedKey == null) {
+            return null;
+        }
+        if (NamespacedKey.MINECRAFT.equals(namespacedKey.getNamespace())) {
+            Material material = Material.matchMaterial(namespacedKey.getKey());
+            if (material == null || !material.isBlock()) {
+                return null;
+            }
+        }
+        return Registry.BLOCK.get(namespacedKey);
     }
 
     /**

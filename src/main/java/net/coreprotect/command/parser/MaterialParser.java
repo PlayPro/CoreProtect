@@ -280,11 +280,19 @@ public class MaterialParser {
     private static Object resolveTarget(String token, List<Integer> argAction) {
         token = normalizeDefaultNamespace(token);
         boolean containerAction = argAction != null && argAction.contains(LookupActions.CONTAINER);
+        boolean entityAction = argAction != null && !argAction.isEmpty()
+                && argAction.stream().allMatch(action -> action == LookupActions.ENTITY_KILL || action == LookupActions.ENTITY_SPAWN);
+        if (entityAction) {
+            EntityType entityType = EntityUtils.getEntityType(token);
+            if (entityType != null) {
+                return entityType;
+            }
+        }
         Material material = MaterialUtils.getType(token);
         if (material != null && (material.isBlock() || containerAction)) {
             return material;
         }
-        if (!containerAction && BlockTypeUtils.hasBlockType(token)) {
+        if (!containerAction && !entityAction && BlockTypeUtils.hasBlockType(token)) {
             return BlockTypeUtils.normalizeKey(token);
         }
         EntityType entityType = EntityUtils.getEntityType(token);

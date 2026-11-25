@@ -342,11 +342,15 @@ public class Queue {
     }
 
     public static void queueSpecifiedContainerTransaction(String user, Location location, Material type, BlockFace face, ItemStack[] before, ItemStack[] after) {
+        tryQueueSpecifiedContainerTransaction(user, location, type, face, before, after);
+    }
+
+    protected static boolean tryQueueSpecifiedContainerTransaction(String user, Location location, Material type, BlockFace face, ItemStack[] before, ItemStack[] after) {
         if (user == null || user.isEmpty() || location == null || location.getWorld() == null || type == null || before == null || after == null) {
-            return;
+            return false;
         }
         ContainerLogger.PreparedTransaction transaction = ContainerLogger.prepareSpecifiedTransaction(location, type, face, before, after);
-        queueStandardData(new Object[] { null, Process.CONTAINER_TRANSACTION, type, 0, null, 0, 0, null }, new String[] { user, null }, transaction, false, Consumer.reserveConsumer());
+        return queueStandardData(new Object[] { null, Process.CONTAINER_TRANSACTION, type, 0, null, 0, 0, null }, new String[] { user, null }, transaction, false, Consumer.reserveConsumer());
     }
 
     public static void queueEntityContainerTransaction(String user, java.util.UUID entityUuid, Location currentLocation, ItemStack[] oldContents, ItemStack[] newContents) {
@@ -439,6 +443,14 @@ public class Queue {
                 ConfigHandler.loggingItem.put(key, generation);
             }
         }
+    }
+
+    protected static boolean queueSpecifiedItemTransaction(String user, Location location, ItemStack item, int action) {
+        if (user == null || user.isBlank() || location == null || location.getWorld() == null || item == null || item.getAmount() <= 0 || item.getType() == null || BlockUtils.isAir(item.getType())) {
+            return false;
+        }
+        ItemLogger.PreparedTransaction transaction = ItemLogger.prepareSpecifiedTransaction(location, item, action);
+        return queueStandardData(new Object[] { null, Process.ITEM_TRANSACTION, null, 0, null, 0, 0, null }, new String[] { user, null }, transaction, false, Consumer.reserveConsumer());
     }
 
     public static boolean queueItemTransaction(String user, Location location, int time, int offset, int itemId) {

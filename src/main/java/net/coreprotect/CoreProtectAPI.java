@@ -5,6 +5,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
@@ -19,6 +20,7 @@ import org.bukkit.block.BlockState;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 
 import net.coreprotect.api.BlockAPI;
 import net.coreprotect.api.EntityAPI;
@@ -49,8 +51,11 @@ import net.coreprotect.database.rollback.Rollback;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.listener.player.InventoryChangeListener;
 import net.coreprotect.model.action.LookupActions;
+import net.coreprotect.model.item.ItemTransactionActions;
+import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.thread.Scheduler;
+import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.MaterialUtils;
 import net.coreprotect.utility.ErrorReporter;
@@ -560,6 +565,77 @@ public class CoreProtectAPI extends Queue {
         }
 
         return InventoryChangeListener.inventoryTransaction(user, location, null);
+    }
+
+    /**
+     * Logs a container item transaction by a user at a location.
+     *
+     * @param user
+     *            The username
+     * @param location
+     *            The container location
+     * @param item
+     *            The item moved
+     * @param action
+     *            The container action ("add" or "remove")
+     * @return True if the transaction was logged
+     */
+    public boolean logContainerTransaction(String user, Location location, ItemStack item, String action) {
+        if (!isEnabled() || !isValidUserAndLocation(user, location) || !isValidTransactionItem(item) || Consumer.isPersistenceHalted()) {
+            return false;
+        }
+
+        Material itemType = item.getType();
+        if (ConfigHandler.isBlacklisted(user, getMaterialKey(itemType))) {
+            return false;
+        }
+
+        Location capturedLocation = location.clone();
+        ItemStack capturedItem = item.clone();
+        int parsedAction = parseContainerAction(action);
+        World world = capturedLocation.getWorld();
+        if (ConfigHandler.isFolia && PaperAdapter.ADAPTER != null
+                && !PaperAdapter.ADAPTER.isOwnedByCurrentRegion(world, capturedLocation.getBlockX() >> 4, capturedLocation.getBlockZ() >> 4)) {
+            CoreProtect plugin = CoreProtect.getInstance();
+            if (plugin == null || !plugin.isEnabled()) {
+                return false;
+            }
+            Scheduler.runTask(plugin, () -> {
+                if (isEnabled() && !Consumer.isPersistenceHalted()) {
+                    queueContainerItemTransaction(user, capturedLocation, capturedItem, parsedAction);
+                }
+            }, capturedLocation);
+            return true;
+        }
+
+        return queueContainerItemTransaction(user, capturedLocation, capturedItem, parsedAction);
+    }
+
+    /**
+     * Logs a world item transaction by a user at a location.
+     *
+     * @param user
+     *            The username
+     * @param location
+     *            The transaction location
+     * @param item
+     *            The item involved
+     * @param action
+     *            The item transaction action name
+     * @return True if the transaction was logged
+     */
+    public boolean logItemTransaction(String user, Location location, ItemStack item, String action) {
+        if (!isEnabled() || !isValidUserAndLocation(user, location) || !isValidTransactionItem(item) || Consumer.isPersistenceHalted()) {
+            return false;
+        }
+
+        Material itemType = item.getType();
+        if (ConfigHandler.isBlacklisted(user, getMaterialKey(itemType))) {
+            return false;
+        }
+
+        int parsedAction = ItemTransactionActions.parseAction(action);
+        return Queue.queueSpecifiedItemTransaction(user, location, item, parsedAction);
     }
 
     /**
@@ -1222,6 +1298,41 @@ public class CoreProtectAPI extends Queue {
         catch (IllegalArgumentException ignored) {
             return false;
         }
+    }
+
+    private static boolean isValidTransactionItem(ItemStack item) {
+        if (item == null || item.getAmount() <= 0) {
+            return false;
+        }
+        Material itemType = item.getType();
+        return itemType != null && !BlockUtils.isAir(itemType);
+    }
+
+    private static String getMaterialKey(Material material) {
+        return material.getKey() == null ? material.name() : material.getKey().toString();
+    }
+
+    private static int parseContainerAction(String action) {
+        if (action == null) {
+            return ItemTransactionActions.REMOVE;
+        }
+        String normalized = action.trim().toLowerCase(Locale.ROOT);
+        return ("add".equals(normalized) || "container_add".equals(normalized))
+                ? ItemTransactionActions.ADD
+                : ItemTransactionActions.REMOVE;
+    }
+
+    private static boolean queueContainerItemTransaction(String user, Location location, ItemStack item, int action) {
+        Block block = location.getBlock();
+        Material containerType = block != null && block.getType() != null ? block.getType() : Material.CHEST;
+        if (ConfigHandler.isBlacklisted(user, getMaterialKey(containerType))) {
+            return false;
+        }
+        ItemStack[] empty = new ItemStack[0];
+        ItemStack[] items = new ItemStack[] { item };
+        return action == ItemTransactionActions.ADD
+                ? tryQueueSpecifiedContainerTransaction(user, location, containerType, null, empty, items)
+                : tryQueueSpecifiedContainerTransaction(user, location, containerType, null, items, empty);
     }
 
     private static boolean isValidUserAndBlockState(String user, BlockState blockState) {

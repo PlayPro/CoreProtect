@@ -97,15 +97,25 @@ public class ItemLogger {
         return values == null ? new ItemStack[0] : values.toArray(new ItemStack[0]);
     }
 
+    public static PreparedTransaction prepareSpecifiedTransaction(Location location, ItemStack item, int action) {
+        return new PreparedTransaction(location, (int) (System.currentTimeMillis() / 1000L), new int[] { action }, new ItemStack[][] { new ItemStack[] { item.clone() } });
+    }
+
     public static final class PreparedTransaction {
         private static final int[] ACTIONS = { ITEM_PICKUP, ITEM_DROP, ITEM_THROW, ITEM_SHOOT, ITEM_BREAK, ITEM_DESTROY, ITEM_CREATE, ITEM_SELL, ITEM_BUY };
         private final Location location;
         private final int time;
+        private final int[] actions;
         private final ItemStack[][] items;
 
         private PreparedTransaction(Location location, int time, ItemStack[][] items) {
+            this(location, time, ACTIONS, items);
+        }
+
+        private PreparedTransaction(Location location, int time, int[] actions, ItemStack[][] items) {
             this.location = location.clone();
             this.time = time;
+            this.actions = actions;
             this.items = items;
         }
 
@@ -117,7 +127,7 @@ public class ItemLogger {
                 // Clone before merging so a retry logs from the untouched detached items
                 ItemStack[] group = ItemUtils.getContainerState(items[index]);
                 ItemUtils.mergeItems(null, group);
-                logTransaction(batch, batchCount, 0, user, location.clone(), group, ACTIONS[index], time);
+                logTransaction(batch, batchCount, 0, user, location.clone(), group, actions[index], time);
             }
         }
     }

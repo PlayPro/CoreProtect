@@ -545,12 +545,16 @@ public final class EntityDeathListener implements Listener {
             return;
         }
 
+        boolean clearTracked = false;
         if (EntitySpawnTracking.isTrackedOrPendingIdentity(entity)) {
             EntityInteractionListener.flushPendingInteractions(entity);
             Queue.queueEntitySpawnRemoved(entity);
-            EntitySpawnTracking.clearTracking(entity.getUniqueId());
+            clearTracked = true;
         }
 
         logEntityDeath(entity, null);
+        if (clearTracked) {
+            EntitySpawnTracking.clearTracking(entity.getUniqueId());
+        }
     }
 }

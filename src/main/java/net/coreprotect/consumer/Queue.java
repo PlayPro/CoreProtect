@@ -540,7 +540,7 @@ public class Queue {
     }
 
     public static boolean queuePlayerChat(Player player, String message, long timestamp, boolean cancelled) {
-        if (message == null || message.isEmpty() || message.startsWith("/")) {
+        if (message == null || message.isBlank() || message.startsWith("/")) {
             return false;
         }
         boolean folia = ConfigHandler.isFolia;
@@ -565,7 +565,7 @@ public class Queue {
             return false;
         }
         Config config = Config.getConfig(location.getWorld());
-        if (!config.PLAYER_MESSAGES || (cancelled && !config.LOG_CANCELLED_CHAT)) {
+        if (config == null || !config.PLAYER_MESSAGES || (cancelled && !config.LOG_CANCELLED_CHAT)) {
             return false;
         }
         return queueStandardData(new Object[] { null, Process.PLAYER_CHAT, null, 0, null, 0, 0, null }, new String[] { player.getName(), null }, new Object[] { timestamp, location.clone() }, false, message, Consumer.reserveConsumer());

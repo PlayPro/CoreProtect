@@ -479,7 +479,16 @@ public class CoreProtectAPI extends Queue {
      * @return True if the message was logged
      */
     public boolean logChat(Player player, String message) {
-        return isEnabledForPlayer(player) && Queue.queuePlayerChat(player, message, System.currentTimeMillis() / 1000L, false);
+        if (!isEnabledForPlayer(player) || message == null || message.isBlank() || message.startsWith("/")) {
+            return false;
+        }
+
+        String actor = player.getName();
+        if (actor == null || actor.isBlank() || ConfigHandler.isBlacklisted(actor) || Consumer.isPersistenceHalted()) {
+            return false;
+        }
+
+        return Queue.queuePlayerChat(player, message, System.currentTimeMillis() / 1000L, false);
     }
 
     /**
@@ -492,14 +501,29 @@ public class CoreProtectAPI extends Queue {
      * @return True if the command was logged
      */
     public boolean logCommand(Player player, String command) {
-        if (!isEnabledForPlayer(player) || command == null || !command.startsWith("/")) {
+        if (!isEnabledForPlayer(player) || command == null) {
+            return false;
+        }
+
+        String content = command.trim();
+        if (!content.startsWith("/")) {
+            return false;
+        }
+
+        String actor = player.getName();
+        if (actor == null || actor.isBlank() || ConfigHandler.isCommandBlacklisted(actor, content) || Consumer.isPersistenceHalted()) {
             return false;
         }
 
         Location location = player.getLocation();
         World world = location == null ? null : location.getWorld();
-        return world != null && Config.getConfig(world).PLAYER_COMMANDS
-                && queuePlayerCommand(player, command, System.currentTimeMillis() / 1000L, location);
+        if (world == null) {
+            return false;
+        }
+
+        Config config = Config.getConfig(world);
+        return config != null && config.PLAYER_COMMANDS
+                && queuePlayerCommand(player, content, System.currentTimeMillis() / 1000L, location);
     }
 
     /**

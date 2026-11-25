@@ -21,7 +21,7 @@ public class MessageAPI {
     }
 
     public static List<MessageResult> performChatLookup(String user, int offset) {
-        return performChatLookup(LookupOptions.builder().user(user).time(offset).build());
+        return performChatLookup(LookupOptions.builder().user(user).time(Math.max(0, offset)).build());
     }
 
     public static List<MessageResult> performChatLookup(LookupOptions options) {
@@ -29,7 +29,7 @@ public class MessageAPI {
     }
 
     public static List<MessageResult> performCommandLookup(String user, int offset) {
-        return performCommandLookup(LookupOptions.builder().user(user).time(offset).build());
+        return performCommandLookup(LookupOptions.builder().user(user).time(Math.max(0, offset)).build());
     }
 
     public static List<MessageResult> performCommandLookup(LookupOptions options) {

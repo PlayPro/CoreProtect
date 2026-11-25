@@ -29,7 +29,7 @@ public class SignAPI {
             return new ArrayList<>();
         }
 
-        return performLookup(LookupOptions.builder().time(offset).location(location).build());
+        return performLookup(LookupOptions.builder().time(Math.max(0, offset)).location(location).build());
     }
 
     public static List<SignResult> performLookup(LookupOptions options) {
@@ -40,6 +40,7 @@ public class SignAPI {
                 query.append(WorldUtils.getWidIndex("sign"));
             }
             filter.appendWhere(query);
+            filter.appendRollbackWhere(query, "", false);
             List<String> messageBindings = new ArrayList<>();
             query = new StringBuilder(LookupRaw.appendMessageFilters(query.toString(),
                     selected.getTextStartsWithAny(),

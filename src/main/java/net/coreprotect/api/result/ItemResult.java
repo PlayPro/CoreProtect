@@ -76,7 +76,7 @@ public class ItemResult implements CoreProtectResult {
     }
 
     public boolean isRolledBack() {
-        return rolledBack == 1 || rolledBack == 3;
+        return rolledBack == 2 || rolledBack == 3;
     }
 
     public String worldName() {

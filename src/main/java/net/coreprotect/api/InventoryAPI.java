@@ -30,12 +30,14 @@ public class InventoryAPI {
             try {
                 StringBuilder whereBuilder = new StringBuilder();
                 filter.appendWhere(whereBuilder);
+                filter.appendRollbackWhere(whereBuilder, "", true);
                 StringBuilder blockWhereBuilder = new StringBuilder(whereBuilder);
                 filter.appendMaterialWhere(blockWhereBuilder, "", true);
                 filter.appendMaterialWhere(whereBuilder);
                 String where = whereBuilder.toString();
                 StringBuilder entityWhereBuilder = new StringBuilder();
                 filter.appendEntityContainerWhere(entityWhereBuilder, "entity_rows", "spawn_rows");
+                filter.appendRollbackWhere(entityWhereBuilder, "entity_rows", true);
                 filter.appendMaterialWhere(entityWhereBuilder, "entity_rows");
                 String query = buildQuery(
                         blockWhereBuilder.toString(),

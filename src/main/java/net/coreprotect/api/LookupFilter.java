@@ -35,6 +35,8 @@ import net.coreprotect.utility.WorldUtils;
 final class LookupFilter {
     private final Integer userId;
     private final int checkTime;
+    private final Integer checkEndTime;
+    private final RollbackState rollbackState;
     private final Location location;
     private final Integer worldId;
     private final boolean invalidLocation;
@@ -47,9 +49,11 @@ final class LookupFilter {
     private final String includeUserIds;
     private final String excludeUserIds;
 
-    private LookupFilter(Integer userId, int checkTime, Location location, Integer worldId, boolean invalidLocation, int radius, int limitOffset, int limitCount, List<Material> includeMaterials, List<Material> excludeMaterials, Map<Integer, Material> materialTypes, String includeUserIds, String excludeUserIds) {
+    private LookupFilter(Integer userId, int checkTime, Integer checkEndTime, RollbackState rollbackState, Location location, Integer worldId, boolean invalidLocation, int radius, int limitOffset, int limitCount, List<Material> includeMaterials, List<Material> excludeMaterials, Map<Integer, Material> materialTypes, String includeUserIds, String excludeUserIds) {
         this.userId = userId;
         this.checkTime = checkTime;
+        this.checkEndTime = checkEndTime;
+        this.rollbackState = rollbackState;
         this.location = location;
         this.worldId = worldId;
         this.invalidLocation = invalidLocation;
@@ -99,9 +103,14 @@ final class LookupFilter {
         }
 
         Integer userId = getUserId(connection, options.getUser());
+        long nowSeconds = System.currentTimeMillis() / 1000L;
         int checkTime = 0;
-        if (options.getTime() > 0) {
-            checkTime = clampToInt(Math.max(0L, System.currentTimeMillis() / 1000L - options.getTime()));
+        if (options.getTimeSeconds() > 0L) {
+            checkTime = clampToInt(Math.max(0L, nowSeconds - options.getTimeSeconds()));
+        }
+        Integer checkEndTime = null;
+        if (options.getEndTime() > 0L) {
+            checkEndTime = Integer.valueOf(clampToInt(Math.max(0L, nowSeconds - options.getEndTime())));
         }
 
         Location location = options.getLocation();
@@ -113,7 +122,7 @@ final class LookupFilter {
             materialTypes = readMaterialTypes(connection);
         }
 
-        return new LookupFilter(userId, checkTime, location, worldId, invalidLocation, options.getRadius(), options.getLimitOffset(), options.getLimitCount(),
+        return new LookupFilter(userId, checkTime, checkEndTime, options.getRollbackState(), location, worldId, invalidLocation, options.getRadius(), options.getLimitOffset(), options.getLimitCount(),
                 options.getIncludeMaterials(), options.getExcludeMaterials(), materialTypes,
                 options.getUsers().isEmpty() ? null : userIds(connection, options.getUsers()), userIds(connection, options.getExcludeUsers()));
     }
@@ -180,6 +189,9 @@ final class LookupFilter {
     void appendWhere(StringBuilder query, String alias) {
         String qualifier = alias.isEmpty() ? "" : alias + ".";
         query.append("WHERE ").append(qualifier).append("time > ?");
+        if (checkEndTime != null) {
+            query.append(" AND ").append(qualifier).append("time <= ?");
+        }
 
         if (userId != null) {
             query.append(" AND ").append(qualifier).append(ConfigHandler.databaseType.getUserColumn()).append(" = ?");
@@ -215,6 +227,9 @@ final class LookupFilter {
         String transaction = transactionAlias + ".";
         String entity = entityAlias + ".";
         query.append("WHERE ").append(transaction).append("time > ?");
+        if (checkEndTime != null) {
+            query.append(" AND ").append(transaction).append("time <= ?");
+        }
         if (userId != null) {
             query.append(" AND ").append(transaction).append(ConfigHandler.databaseType.getUserColumn()).append(" = ?");
         }
@@ -270,6 +285,21 @@ final class LookupFilter {
             query.append(" AND ").append(entity).append("x >= ? AND ").append(entity).append("x < ? AND ").append(entity).append("y >= ? AND ").append(entity).append("y < ? AND ").append(entity).append("z >= ? AND ").append(entity).append("z < ?");
         }
         query.append(ending);
+    }
+
+    void appendRollbackWhere(StringBuilder query, String alias, boolean inventory) {
+        if (rollbackState == null || rollbackState == RollbackState.ANY) {
+            return;
+        }
+        String qualifier = alias == null || alias.isEmpty() ? "" : alias + ".";
+        String values;
+        if (inventory) {
+            values = rollbackState == RollbackState.ROLLED_BACK ? "(2,3)" : "(0,1)";
+        }
+        else {
+            values = rollbackState == RollbackState.ROLLED_BACK ? "(1,3)" : "(0,2)";
+        }
+        query.append(" AND ").append(qualifier).append("rolled_back IN ").append(values);
     }
 
     static void appendActionWhere(StringBuilder query, String alias, int[] actions) {
@@ -464,6 +494,9 @@ final class LookupFilter {
 
     int bind(PreparedStatement statement, int parameterIndex) throws Exception {
         statement.setInt(parameterIndex++, checkTime);
+        if (checkEndTime != null) {
+            statement.setInt(parameterIndex++, checkEndTime);
+        }
 
         if (userId != null) {
             statement.setInt(parameterIndex++, userId);
@@ -499,6 +532,9 @@ final class LookupFilter {
 
     int bindTrackedEntity(PreparedStatement statement, int parameterIndex) throws Exception {
         statement.setInt(parameterIndex++, checkTime);
+        if (checkEndTime != null) {
+            statement.setInt(parameterIndex++, checkEndTime);
+        }
         if (userId != null) {
             statement.setInt(parameterIndex++, userId);
         }

@@ -29,6 +29,7 @@ public class ItemAPI {
                 query.append(WorldUtils.getWidIndex("item"));
             }
             filter.appendWhere(query);
+            filter.appendRollbackWhere(query, "", true);
             filter.appendMaterialWhere(query);
             if (selected.getItemActions().isEmpty()) {
                 query.append(" AND action NOT IN (")

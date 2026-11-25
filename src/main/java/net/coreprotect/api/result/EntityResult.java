@@ -1,5 +1,7 @@
 package net.coreprotect.api.result;
 
+import java.util.UUID;
+
 import org.bukkit.entity.EntityType;
 
 import net.coreprotect.model.action.LookupActions;
@@ -18,8 +20,13 @@ public class EntityResult implements CoreProtectResult {
     private final int type;
     private final int actionId;
     private final int rolledBack;
+    private final UUID entityId;
 
     public EntityResult(long time, String username, String world, int x, int y, int z, int type, int actionId, int rolledBack) {
+        this(time, username, world, x, y, z, type, actionId, rolledBack, null);
+    }
+
+    public EntityResult(long time, String username, String world, int x, int y, int z, int type, int actionId, int rolledBack, UUID entityId) {
         this.time = time;
         this.username = username == null ? "" : username;
         this.world = world == null ? "" : world;
@@ -29,6 +36,7 @@ public class EntityResult implements CoreProtectResult {
         this.type = type;
         this.actionId = actionId;
         this.rolledBack = rolledBack;
+        this.entityId = entityId;
     }
 
     public int getActionId() {
@@ -64,6 +72,10 @@ public class EntityResult implements CoreProtectResult {
 
     public int getZ() {
         return z;
+    }
+
+    public UUID getEntityId() {
+        return entityId;
     }
 
     public boolean isRolledBack() {

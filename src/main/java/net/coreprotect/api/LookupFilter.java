@@ -30,6 +30,7 @@ import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.ItemUtils;
 import net.coreprotect.utility.MaterialUtils;
 import net.coreprotect.utility.StringUtils;
+import net.coreprotect.utility.Util;
 import net.coreprotect.utility.WorldUtils;
 
 final class LookupFilter {
@@ -643,13 +644,6 @@ final class LookupFilter {
     }
 
     static int clampToInt(long value) {
-        if (value > Integer.MAX_VALUE) {
-            return Integer.MAX_VALUE;
-        }
-        else if (value < Integer.MIN_VALUE) {
-            return Integer.MIN_VALUE;
-        }
-
-        return (int) value;
+        return Util.clampCoordinate(value);
     }
 }

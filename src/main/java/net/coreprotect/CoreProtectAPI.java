@@ -59,6 +59,7 @@ import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.MaterialUtils;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.Util;
 
 /**
  * The main API class for CoreProtect.
@@ -1175,10 +1176,10 @@ public class CoreProtectAPI extends Queue {
         if (radius > 0) {
             int x = location.getBlockX();
             int z = location.getBlockZ();
-            int xMin = (int) Math.max(Integer.MIN_VALUE, (long) x - radius);
-            int xMax = (int) Math.min(Integer.MAX_VALUE, (long) x + radius);
-            int zMin = (int) Math.max(Integer.MIN_VALUE, (long) z - radius);
-            int zMax = (int) Math.min(Integer.MAX_VALUE, (long) z + radius);
+            int xMin = Util.clampCoordinate((long) x - radius);
+            int xMax = Util.clampCoordinate((long) x + radius);
+            int zMin = Util.clampCoordinate((long) z - radius);
+            int zMax = Util.clampCoordinate((long) z + radius);
             argRadius = new Integer[] { radius, xMin, xMax, null, null, zMin, zMax, 0 };
         }
 

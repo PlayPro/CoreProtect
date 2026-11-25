@@ -39,6 +39,7 @@ import net.coreprotect.model.rollback.SavedRollbackEntry;
 import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
+import net.coreprotect.utility.Util;
 import net.coreprotect.utility.WorldUtils;
 import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.LookupThrottle;
@@ -160,10 +161,10 @@ public class RollbackRestoreCommand {
                     && (savedRollback != null || LookupCommand.resolveContainerEntityId(player.getName()) != null);
             if ((player instanceof Player || player instanceof BlockCommandSender) && argRadius == null && DEFAULT_RADIUS > 0 && !forceglobal && !argAction.contains(LookupActions.ITEM) && !argAction.contains(LookupActions.INSPECT_CONTAINER) && !exactEntityContainer) {
                 Location location = lo;
-                int xmin = location.getBlockX() - DEFAULT_RADIUS;
-                int xmax = location.getBlockX() + DEFAULT_RADIUS;
-                int zmin = location.getBlockZ() - DEFAULT_RADIUS;
-                int zmax = location.getBlockZ() + DEFAULT_RADIUS;
+                int xmin = Util.clampCoordinate((long) location.getBlockX() - DEFAULT_RADIUS);
+                int xmax = Util.clampCoordinate((long) location.getBlockX() + DEFAULT_RADIUS);
+                int zmin = Util.clampCoordinate((long) location.getBlockZ() - DEFAULT_RADIUS);
+                int zmax = Util.clampCoordinate((long) location.getBlockZ() + DEFAULT_RADIUS);
                 argRadius = new Integer[] { DEFAULT_RADIUS, xmin, xmax, null, null, zmin, zmax, 0 };
             }
             // if (arg_radius==-2)arg_radius = -1;

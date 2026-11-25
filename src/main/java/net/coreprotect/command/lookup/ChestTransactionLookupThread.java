@@ -40,6 +40,8 @@ public class ChestTransactionLookupThread extends LookupWorker {
     @Override
     protected void query(Statement statement) {
         List<String> results = ChestTransactionLookup.performLookup(command.getName(), statement, location, player, page, limit, false, entitySpawnRowId, inspectGeneration);
-        Chat.sendLookupComponents(player, results);
+        if (isSenderConnected()) {
+            Chat.sendLookupComponents(player, results);
+        }
     }
 }

@@ -8,6 +8,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import net.coreprotect.bukkit.BukkitAdapter;
+import net.coreprotect.utility.Util;
 import net.coreprotect.utility.WorldUtils;
 
 /**
@@ -247,15 +248,15 @@ public class LocationParser {
                         return new Integer[] { -1 };
                     }
                     else if (location != null) {
-                        Integer xmin = clampToInt((long) location.getBlockX() - r_x);
-                        Integer xmax = clampToInt((long) location.getBlockX() + r_x);
+                        Integer xmin = Util.clampCoordinate((long) location.getBlockX() - r_x);
+                        Integer xmax = Util.clampCoordinate((long) location.getBlockX() + r_x);
                         Integer ymin = null;
                         Integer ymax = null;
-                        Integer zmin = clampToInt((long) location.getBlockZ() - r_z);
-                        Integer zmax = clampToInt((long) location.getBlockZ() + r_z);
+                        Integer zmin = Util.clampCoordinate((long) location.getBlockZ() - r_z);
+                        Integer zmax = Util.clampCoordinate((long) location.getBlockZ() + r_z);
                         if (r_y > -1) {
-                            ymin = clampToInt((long) location.getBlockY() - r_y);
-                            ymax = clampToInt((long) location.getBlockY() + r_y);
+                            ymin = Util.clampCoordinate((long) location.getBlockY() - r_y);
+                            ymax = Util.clampCoordinate((long) location.getBlockY() + r_y);
                         }
                         int max = Math.max(r_x, Math.max(r_y, r_z));
                         radius = new Integer[] { max, xmin, xmax, ymin, ymax, zmin, zmax, 0 };
@@ -267,15 +268,5 @@ public class LocationParser {
             }
         }
         return next == 2 ? new Integer[] { -1 } : radius;
-    }
-
-    private static int clampToInt(long value) {
-        if (value > Integer.MAX_VALUE) {
-            return Integer.MAX_VALUE;
-        }
-        if (value < Integer.MIN_VALUE) {
-            return Integer.MIN_VALUE;
-        }
-        return (int) value;
     }
 }

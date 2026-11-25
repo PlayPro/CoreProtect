@@ -44,13 +44,17 @@ public class BlockLookupThread extends LookupWorker {
     protected void query(Statement statement) {
         if (type == 8) {
             List<String> results = SignMessageLookup.performLookup(command.getName(), statement, blockState.getLocation(), player, page, limit, inspectGeneration);
-            Chat.sendSignLookupComponents(player, results);
+            if (isSenderConnected()) {
+                Chat.sendSignLookupComponents(player, results);
+            }
         }
         else {
             String result = type == 7
                     ? InteractionLookup.performLookup(command.getName(), statement, block, player, 0, page, limit, inspectGeneration)
                     : BlockLookup.performLookup(command.getName(), statement, blockState, player, 0, page, limit, entitySpawnRowId, inspectGeneration);
-            Chat.sendLookupComponents(player, result);
+            if (isSenderConnected()) {
+                Chat.sendLookupComponents(player, result);
+            }
         }
     }
 }

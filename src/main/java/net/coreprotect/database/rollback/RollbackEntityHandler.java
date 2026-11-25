@@ -23,6 +23,7 @@ import net.coreprotect.thread.CacheHandler;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.EntityUtils;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.Util;
 
 public class RollbackEntityHandler {
 
@@ -92,12 +93,12 @@ public class RollbackEntityHandler {
                 else if (rowTypeRaw <= 0) {
                     // Attempt to remove entity
                     if (rowRolledBack == 1) {
-                        int xmin = rowX - 5;
-                        int xmax = rowX + 5;
-                        int ymin = rowY - 1;
-                        int ymax = rowY + 1;
-                        int zmin = rowZ - 5;
-                        int zmax = rowZ + 5;
+                        int xmin = Util.clampCoordinate((long) rowX - 5);
+                        int xmax = Util.clampCoordinate((long) rowX + 5);
+                        int ymin = Util.clampCoordinate((long) rowY - 1);
+                        int ymax = Util.clampCoordinate((long) rowY + 1);
+                        int zmin = Util.clampCoordinate((long) rowZ - 5);
+                        int zmax = Util.clampCoordinate((long) rowZ + 5);
 
                         boolean removed = removeMatchingEntity(Arrays.asList(block.getChunk().getEntities()), entityId, targetType, xmin, xmax, ymin, ymax, zmin, zmax, true);
                         if (!removed && entityId > -1 && !ConfigHandler.isFolia) {

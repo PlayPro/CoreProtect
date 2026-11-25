@@ -37,6 +37,8 @@ public final class EntityInteractionLookupThread extends LookupWorker {
     @Override
     protected void query(Statement statement) {
         List<String> results = EntityInteractionLookup.performLookup(command.getName(), statement, player, page, limit, entitySpawnRowId, null, inspectGeneration);
-        Chat.sendLookupComponents(player, results);
+        if (isSenderConnected()) {
+            Chat.sendLookupComponents(player, results);
+        }
     }
 }

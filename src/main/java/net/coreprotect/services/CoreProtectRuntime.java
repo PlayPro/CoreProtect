@@ -54,6 +54,7 @@ import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.Util;
 import net.coreprotect.utility.VersionUtils;
 
 /**
@@ -1704,9 +1705,10 @@ public final class CoreProtectRuntime {
     }
 
     public boolean performLegacyReload(CommandSender sender) throws InterruptedException {
+        Util.SenderConnection connection = Util.captureSenderConnection(sender);
         if (commandBusyState.isConverterRunning() || commandBusyState.isMigrationRunning()
                 || (syncLegacyGlobals && (ConfigHandler.converterRunning || ConfigHandler.migrationRunning))) {
-            Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.UPGRADE_IN_PROGRESS));
+            sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.UPGRADE_IN_PROGRESS));
             return false;
         }
         final boolean reopenRequiredBeforeStart;
@@ -1718,25 +1720,25 @@ public final class CoreProtectRuntime {
         OperationStartResult startResult = Consumer.beginDatabaseReload();
         if (startResult != OperationStartResult.STARTED) {
             Phrase phrase = mapStartResultPhrase(startResult);
-            Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(phrase));
+            sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(phrase));
             return false;
         }
         long deadline = System.nanoTime() + DEFAULT_CONNECTION_DRAIN_TIMEOUT_MILLIS * 1_000_000L;
         try {
-            Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_STARTED));
+            sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_STARTED));
             if (!awaitDatabaseReadDrain(remainingMillis(deadline))) {
                 resumePersistence = shouldResumePersistenceOnPreInitFailure(resumePersistenceAfterCancellation);
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             if (!Consumer.lockDatabaseReload(DEFAULT_CONNECTION_DRAIN_TIMEOUT_MILLIS)) {
                 resumePersistence = shouldResumePersistenceOnPreInitFailure(resumePersistenceAfterCancellation);
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             if (!Database.awaitConnectionDrain(remainingMillis(deadline))) {
                 resumePersistence = shouldResumePersistenceOnPreInitFailure(resumePersistenceAfterCancellation);
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             resumePersistence = false;
@@ -1763,7 +1765,7 @@ public final class CoreProtectRuntime {
                 else {
                     resumePersistence = resumePersistenceAfterCancellation;
                 }
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             if (!initialized) {
@@ -1773,11 +1775,11 @@ public final class CoreProtectRuntime {
                     applyDatabaseReopenFenceLocked(null);
                 }
                 Database.closeConnection();
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             if (abortLegacyReloadIfShuttingDown(null)) {
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             ConfigHandler.ReloadSnapshot nextSnapshot = ConfigHandler.captureReloadSnapshot();
@@ -1802,7 +1804,7 @@ public final class CoreProtectRuntime {
             }
             if (abortedForShutdown) {
                 Database.closeConnection();
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             if (syncLegacyGlobals) {
@@ -1812,21 +1814,21 @@ public final class CoreProtectRuntime {
             EntitySpawnTracking.invalidateDatabaseVerification();
             NetworkHandler.stopThreads(2_000L);
             if (abortLegacyReloadIfShuttingDown(null)) {
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             DuckDBRecovery.reset();
             Consumer.notifyConfigReloaded();
             if (abortLegacyReloadIfShuttingDown(null)) {
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
-            Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_SUCCESS));
+            sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_SUCCESS));
             for (String note : notes) {
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + note);
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + note);
             }
             if (abortLegacyReloadIfShuttingDown(null)) {
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             resumePersistence = true;
@@ -1837,6 +1839,10 @@ public final class CoreProtectRuntime {
         finally {
             Consumer.endDatabaseReload(resumePersistence);
         }
+    }
+
+    private static void sendConnectedMessage(Util.SenderConnection connection, CommandSender sender, String message) {
+        connection.runIfConnected(() -> Chat.sendMessage(sender, message));
     }
 
     private ReloadOutcome executeReload(boolean automaticRecovery, boolean allowAlreadyPaused, CommandSender sender) {

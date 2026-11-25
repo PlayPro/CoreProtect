@@ -707,7 +707,8 @@ public class ItemUtils {
     public static ItemMeta deserializeItemMeta(Class<? extends ItemMeta> itemMetaClass, Map<String, Object> args) {
         try {
             org.bukkit.configuration.serialization.DelegateDeserialization delegate = itemMetaClass.getAnnotation(org.bukkit.configuration.serialization.DelegateDeserialization.class);
-            return (ItemMeta) org.bukkit.configuration.serialization.ConfigurationSerialization.deserializeObject(args, delegate.value());
+            Class<? extends org.bukkit.configuration.serialization.ConfigurationSerializable> targetClass = delegate != null ? delegate.value() : itemMetaClass;
+            return (ItemMeta) org.bukkit.configuration.serialization.ConfigurationSerialization.deserializeObject(args, targetClass);
         }
         catch (Exception e) { // only print exception on development branch
             ErrorReporter.report(e, ConfigHandler.EDITION_BRANCH.contains("-dev"));

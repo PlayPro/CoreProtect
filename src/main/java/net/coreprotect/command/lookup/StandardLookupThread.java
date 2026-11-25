@@ -33,6 +33,7 @@ import net.coreprotect.database.LookupRaw;
 import net.coreprotect.database.lookup.EntityInteractionLookup;
 import net.coreprotect.database.rollback.RollbackUtil;
 import net.coreprotect.database.statement.EntitySpawnStatement;
+import net.coreprotect.database.lookup.SignMessageLookup;
 import net.coreprotect.database.statement.UserStatement;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
@@ -478,10 +479,11 @@ public class StandardLookupThread implements Runnable {
                                 int dataY = Integer.parseInt(data[4]);
                                 int dataZ = Integer.parseInt(data[5]);
                                 String message = data[6];
+                                String parsedMessage = SignMessageLookup.stripHexFormatting(message);
                                 String timeago = ChatUtils.getTimeSince(time, unixtimestamp, true);
                                 String leftPadding = computeLeftPadding(time, unixtimestamp);
 
-                                Chat.sendComponent(player, timeago + " " + Color.WHITE + "- " + Color.DARK_AQUA + dplayer + ": " + Color.WHITE, message);
+                                Chat.sendComponent(player, timeago + " " + Color.WHITE + "- " + Color.DARK_AQUA + dplayer + ": " + Color.WHITE, parsedMessage);
                                 Chat.sendComponent(player, Color.WHITE + leftPadding + Color.GREY + "^ " + ChatUtils.getCoordinates(command.getName(), wid, dataX, dataY, dataZ, true, true) + "");
                                 PluginChannelListener.getInstance().sendMessageData(player, time, dplayer, message, true, dataX, dataY, dataZ, wid);
                             }

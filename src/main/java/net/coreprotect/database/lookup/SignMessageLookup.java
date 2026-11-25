@@ -28,6 +28,10 @@ public class SignMessageLookup {
 
     private static final Pattern HEX_FORMATTING = Pattern.compile("§x(§[a-fA-F0-9]){6}");
 
+    public static String stripHexFormatting(String message) {
+        return message == null ? "" : HEX_FORMATTING.matcher(message).replaceAll("");
+    }
+
     public static List<String> performLookup(String command, Statement statement, Location l, CommandSender commandSender, int page, int limit) {
         return performLookup(command, statement, l, commandSender, page, limit, ConfigHandler.inspectSessionStore().generation());
     }

@@ -68,6 +68,9 @@ public class SpigotAdapter implements SpigotInterface {
 
     @Override
     public void sendComponent(CommandSender sender, String string, String bypass) {
+        if (sender == null || string == null) {
+            return;
+        }
         StringBuilder message = new StringBuilder();
         StringBuilder plainBuilder = new StringBuilder();
 
@@ -126,7 +129,7 @@ public class SpigotAdapter implements SpigotInterface {
         String safeSuffix = suffix == null ? "" : suffix;
         String plain = safeLabel + safeDisplay + safeSuffix;
         if (sender instanceof ConsoleCommandSender) {
-            plain = plain.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
+            plain = Chat.downsampleDarkAqua(plain);
         }
         sender.sendMessage(plain);
     }

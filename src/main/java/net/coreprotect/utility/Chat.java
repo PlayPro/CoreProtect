@@ -4,6 +4,8 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Locale;
 import java.util.logging.Level;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
@@ -13,6 +15,7 @@ import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Player;
 
 import net.coreprotect.language.Phrase;
+import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.spigot.SpigotAdapter;
 
 public final class Chat {
@@ -27,6 +30,7 @@ public final class Chat {
     public static final String COMPONENT_TAG_CLOSE_ESCAPED = "<COMPONENT_CLOSE/>";
     public static final String COMPONENT_ESCAPE = "<ESC/>";
     private static final String LINK_TARGET_TOKEN = "\u0007__CP_LINK_TARGET__\u0007";
+    private static final Pattern DARK_AQUA_HEX_PATTERN = Pattern.compile("(?i)§x§3§1§b§0§e§8");
 
     private Chat() {
         throw new IllegalStateException("Utility class");
@@ -187,8 +191,34 @@ public final class Chat {
         return ChatColor.translateAlternateColorCodes('&', text);
     }
 
+    public static String downsampleDarkAqua(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        String legacyDarkAqua = ChatColor.DARK_AQUA.toString();
+        String result = text;
+        if (Color.DARK_AQUA != null && !Color.DARK_AQUA.isEmpty() && !legacyDarkAqua.equals(Color.DARK_AQUA)) {
+            result = result.replace(Color.DARK_AQUA, legacyDarkAqua);
+        }
+        if (result.indexOf('§') >= 0) {
+            result = DARK_AQUA_HEX_PATTERN.matcher(result).replaceAll(Matcher.quoteReplacement(legacyDarkAqua));
+        }
+        return result;
+    }
+
     public static void sendComponent(CommandSender sender, String string, String bypass) {
-        SpigotAdapter.ADAPTER.sendComponent(sender, string, bypass);
+        if (sender == null || string == null) {
+            return;
+        }
+        if (PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.sendComponent(sender, string, bypass)) {
+            return;
+        }
+        if (SpigotAdapter.ADAPTER != null) {
+            SpigotAdapter.ADAPTER.sendComponent(sender, string, bypass);
+            return;
+        }
+        String plain = bypass == null ? string : string + bypass;
+        sendMessage(sender, plain);
     }
 
     public static void sendComponent(CommandSender sender, String string) {
@@ -226,11 +256,16 @@ public final class Chat {
             return;
         }
         if (sender instanceof ConsoleCommandSender) {
-            message = message.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
+            message = downsampleDarkAqua(message);
         }
-        else if (sender instanceof Player && SpigotAdapter.ADAPTER != null && containsUrlCandidate(message)) {
-            SpigotAdapter.ADAPTER.sendMessage(sender, message);
-            return;
+        else if (sender instanceof Player && containsUrlCandidate(message)) {
+            if (PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.sendMessage(sender, message)) {
+                return;
+            }
+            if (SpigotAdapter.ADAPTER != null) {
+                SpigotAdapter.ADAPTER.sendMessage(sender, message);
+                return;
+            }
         }
 
         sender.sendMessage(message);
@@ -240,19 +275,27 @@ public final class Chat {
         sendLink(sender, label, display, null, url);
     }
 
-    private static void sendLink(CommandSender sender, String label, String display, String suffix, String url) {
+    public static void sendLink(CommandSender sender, String label, String display, String suffix, String url) {
         if (sender == null) {
             return;
         }
         String safeLabel = label == null ? "" : label;
         String safeDisplay = display == null ? "" : display;
         String safeSuffix = suffix == null ? "" : suffix;
-        if (sender instanceof ConsoleCommandSender || !(sender instanceof Player) || SpigotAdapter.ADAPTER == null || !isValidHttpUrl(url)) {
+        if (sender instanceof ConsoleCommandSender || !(sender instanceof Player) || !isValidHttpUrl(url)) {
             String plain = safeLabel + safeDisplay + safeSuffix;
             if (sender instanceof ConsoleCommandSender) {
-                plain = plain.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
+                plain = downsampleDarkAqua(plain);
             }
             sender.sendMessage(plain);
+            return;
+        }
+
+        if (PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.sendLink(sender, safeLabel, safeDisplay, safeSuffix, url)) {
+            return;
+        }
+        if (SpigotAdapter.ADAPTER == null) {
+            sender.sendMessage(safeLabel + safeDisplay + safeSuffix);
             return;
         }
 
@@ -305,7 +348,7 @@ public final class Chat {
 
     public static void sendConsoleMessage(String string) {
         if (string != null) {
-            string = string.replace(Color.DARK_AQUA, ChatColor.DARK_AQUA.toString());
+            string = downsampleDarkAqua(string);
         }
         Bukkit.getServer().getConsoleSender().sendMessage(string);
     }

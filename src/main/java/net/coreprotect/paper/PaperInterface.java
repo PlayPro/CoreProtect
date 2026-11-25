@@ -11,6 +11,7 @@ import org.bukkit.block.BlockState;
 import org.bukkit.block.Sign;
 import org.bukkit.block.Skull;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Firework;
 import org.bukkit.entity.LivingEntity;
@@ -86,5 +87,17 @@ public interface PaperInterface {
     public void addMerchantRecipeMeta(MerchantRecipe recipe, List<Object> recipeData);
 
     public void setMerchantRecipeMeta(MerchantRecipe recipe, List<?> recipeData);
+
+    default boolean sendComponent(CommandSender sender, String string, String bypass) {
+        return false;
+    }
+
+    default boolean sendMessage(CommandSender sender, String message) {
+        return false;
+    }
+
+    default boolean sendLink(CommandSender sender, String label, String display, String suffix, String url) {
+        return false;
+    }
 
 }

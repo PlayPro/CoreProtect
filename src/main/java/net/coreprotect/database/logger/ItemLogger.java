@@ -98,7 +98,9 @@ public class ItemLogger {
     }
 
     public static PreparedTransaction prepareSpecifiedTransaction(Location location, ItemStack item, int action) {
-        return new PreparedTransaction(location, (int) (System.currentTimeMillis() / 1000L), new int[] { action }, new ItemStack[][] { new ItemStack[] { item.clone() } });
+        ItemStack clonedItem = item == null ? null : item.clone();
+        ItemStack capturedItem = clonedItem != null ? clonedItem : item;
+        return new PreparedTransaction(location, (int) (System.currentTimeMillis() / 1000L), new int[] { action }, new ItemStack[][] { new ItemStack[] { capturedItem } });
     }
 
     public static final class PreparedTransaction {
@@ -113,7 +115,7 @@ public class ItemLogger {
         }
 
         private PreparedTransaction(Location location, int time, int[] actions, ItemStack[][] items) {
-            this.location = location.clone();
+            this.location = cloneLocation(location);
             this.time = time;
             this.actions = actions;
             this.items = items;
@@ -127,8 +129,16 @@ public class ItemLogger {
                 // Clone before merging so a retry logs from the untouched detached items
                 ItemStack[] group = ItemUtils.getContainerState(items[index]);
                 ItemUtils.mergeItems(null, group);
-                logTransaction(batch, batchCount, 0, user, location.clone(), group, actions[index], time);
+                logTransaction(batch, batchCount, 0, user, cloneLocation(location), group, actions[index], time);
             }
+        }
+
+        private static Location cloneLocation(Location location) {
+            if (location == null) {
+                return null;
+            }
+            Location cloned = location.clone();
+            return cloned != null ? cloned : location;
         }
     }
 

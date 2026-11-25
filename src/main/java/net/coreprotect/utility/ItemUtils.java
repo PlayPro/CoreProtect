@@ -132,6 +132,9 @@ public class ItemUtils {
             ItemStack clonedItem = null;
             if (itemStack != null) {
                 clonedItem = itemStack.clone();
+                if (clonedItem == null) {
+                    clonedItem = itemStack;
+                }
             }
             result[count] = clonedItem;
             count++;

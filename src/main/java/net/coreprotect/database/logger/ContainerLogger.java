@@ -197,7 +197,7 @@ public class ContainerLogger {
         private PreparedTransaction(Material type, String faceData, Location location, ItemStack[] removed, ItemStack[] added) {
             this.type = type;
             this.faceData = faceData;
-            this.location = location.clone();
+            this.location = cloneLocation(location);
             this.time = (int) (System.currentTimeMillis() / 1000L);
             this.removed = ItemUtils.getContainerState(removed);
             this.added = ItemUtils.getContainerState(added);
@@ -208,7 +208,15 @@ public class ContainerLogger {
         }
 
         private void log(ConsumerWriteBatch containerBatch, ConsumerWriteBatch itemBatch, int batchCount, String user, boolean clearHopper) {
-            logContents(containerBatch, itemBatch, batchCount, user, type, faceData, location.clone(), ItemUtils.getContainerState(removed), ItemUtils.getContainerState(added), time, clearHopper);
+            logContents(containerBatch, itemBatch, batchCount, user, type, faceData, cloneLocation(location), ItemUtils.getContainerState(removed), ItemUtils.getContainerState(added), time, clearHopper);
+        }
+
+        private static Location cloneLocation(Location location) {
+            if (location == null) {
+                return null;
+            }
+            Location cloned = location.clone();
+            return cloned != null ? cloned : location;
         }
     }
 

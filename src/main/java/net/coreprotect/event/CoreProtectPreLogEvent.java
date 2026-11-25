@@ -46,7 +46,7 @@ public class CoreProtectPreLogEvent extends Event implements Cancellable {
     public CoreProtectPreLogEvent(String user, Location location, Action action, int actionId, Material material, EntityType entityType, String message) {
         super(Bukkit.getServer() == null || !Bukkit.isPrimaryThread());
         this.user = StringUtils.normalizeUsername(user);
-        this.location = location == null ? null : location.clone();
+        this.location = cloneLocation(location);
         this.action = action == null ? Action.UNKNOWN : action;
         this.actionId = actionId;
         this.material = material;
@@ -69,7 +69,7 @@ public class CoreProtectPreLogEvent extends Event implements Cancellable {
 
     /** Returns a copy. Use {@link #setLocation(Location)} to relocate the event. */
     public Location getLocation() {
-        return location == null ? null : location.clone();
+        return cloneLocation(location);
     }
 
     public Action getAction() {
@@ -115,12 +115,20 @@ public class CoreProtectPreLogEvent extends Event implements Cancellable {
             throw new IllegalArgumentException("Invalid location");
         }
 
-        Location copy = newLocation.clone();
+        Location copy = cloneLocation(newLocation);
         if (copy.getWorld() == null) {
             throw new IllegalArgumentException("Invalid location");
         }
 
         this.location = copy;
+    }
+
+    private static Location cloneLocation(Location location) {
+        if (location == null) {
+            return null;
+        }
+        Location cloned = location.clone();
+        return cloned != null ? cloned : location;
     }
 
     @Override

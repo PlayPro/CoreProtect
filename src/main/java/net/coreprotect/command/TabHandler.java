@@ -2,6 +2,7 @@ package net.coreprotect.command;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -63,7 +64,10 @@ public class TabHandler implements TabCompleter {
         String lastArg = args.length > 1 ? args[args.length - 2].toLowerCase(Locale.ROOT).trim() : "";
 
         if (argument0.equals("help")) {
-            return args.length == 2 && sender.hasPermission("coreprotect.help") ? StringUtil.copyPartialMatches(currentArg, Arrays.asList(HELP), new ArrayList<>()) : null;
+            if (args.length == 2 && sender.hasPermission("coreprotect.help")) {
+                return StringUtil.copyPartialMatches(currentArg, getHelpTopics(sender), new ArrayList<>());
+            }
+            return Collections.emptyList();
         }
 
         ParamState paramState = getParamState(sender, args);
@@ -104,6 +108,55 @@ public class TabHandler implements TabCompleter {
         }
 
         return Arrays.asList("");
+    }
+
+    private List<String> getHelpTopics(CommandSender sender) {
+        List<String> topics = new ArrayList<>(HELP.length);
+        for (String topic : HELP) {
+            if (canViewHelpTopic(sender, topic)) {
+                topics.add(topic);
+            }
+        }
+        return topics;
+    }
+
+    private boolean canViewHelpTopic(CommandSender sender, String topic) {
+        switch (topic) {
+            case "inspect":
+            case "i":
+                return canUseSubcommand(sender, "inspect");
+            case "rollback":
+                return canUseSubcommand(sender, "rollback");
+            case "restore":
+                return canUseSubcommand(sender, "restore");
+            case "lookup":
+                return canUseSubcommand(sender, "lookup");
+            case "near":
+                return canUseSubcommand(sender, "near");
+            case "page":
+                return canUseSubcommand(sender, "page");
+            case "purge":
+                return canUseSubcommand(sender, "purge");
+            case "teleport":
+            case "tp":
+                return canUseSubcommand(sender, "teleport");
+            case "status":
+            case "stats":
+            case "version":
+                return canUseSubcommand(sender, "status");
+            case "filter":
+                return sender.hasPermission("coreprotect.lookup");
+            default:
+                return sender.hasPermission("coreprotect.lookup")
+                        || sender.hasPermission("coreprotect.rollback")
+                        || sender.hasPermission("coreprotect.restore")
+                        || sender.hasPermission("coreprotect.lookup.near");
+        }
+    }
+
+    private boolean canUseSubcommand(CommandSender sender, String name) {
+        Subcommand subcommand = router.find(name);
+        return subcommand != null && subcommand.canUse(sender);
     }
 
     private List<String> getFirstLevelCompletions(CommandSender sender, String argument) {
@@ -427,6 +480,10 @@ public class TabHandler implements TabCompleter {
 
         if (argument0.equals("purge") && sender.hasPermission("coreprotect.purge")) {
             List<String> completions = new ArrayList<>(Arrays.asList("t:", "r:", "i:", "e:", "a:kill"));
+            return StringUtil.copyPartialMatches(argument1, completions, new ArrayList<>(completions.size()));
+        }
+        else if ((argument0.equals("inspect") || argument0.equals("i") || argument0.equals("inspector")) && sender.hasPermission("coreprotect.inspect")) {
+            List<String> completions = new ArrayList<>(Arrays.asList("on", "off"));
             return StringUtil.copyPartialMatches(argument1, completions, new ArrayList<>(completions.size()));
         }
         else if (hasLookupCommand(argument0, sender)) {

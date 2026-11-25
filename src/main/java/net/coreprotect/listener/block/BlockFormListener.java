@@ -16,7 +16,7 @@ import net.coreprotect.thread.CacheHandler;
 
 public final class BlockFormListener extends Queue implements Listener {
 
-    private static final BlockFace[] ADJACENT_LIQUID_FACES = { BlockFace.EAST, BlockFace.WEST, BlockFace.SOUTH, BlockFace.NORTH, BlockFace.UP };
+    private static final BlockFace[] ADJACENT_LIQUID_FACES = { BlockFace.EAST, BlockFace.WEST, BlockFace.SOUTH, BlockFace.NORTH, BlockFace.UP, BlockFace.DOWN };
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     protected void onBlockForm(BlockFormEvent event) {

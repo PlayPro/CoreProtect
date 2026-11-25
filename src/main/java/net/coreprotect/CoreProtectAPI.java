@@ -590,8 +590,10 @@ public class CoreProtectAPI extends Queue {
             return false;
         }
 
-        Location capturedLocation = location.clone();
-        ItemStack capturedItem = item.clone();
+        Location clonedLocation = location.clone();
+        Location capturedLocation = clonedLocation != null ? clonedLocation : location;
+        ItemStack clonedItem = item.clone();
+        ItemStack capturedItem = clonedItem != null ? clonedItem : item;
         int parsedAction = parseContainerAction(action);
         World world = capturedLocation.getWorld();
         if (ConfigHandler.isFolia && PaperAdapter.ADAPTER != null

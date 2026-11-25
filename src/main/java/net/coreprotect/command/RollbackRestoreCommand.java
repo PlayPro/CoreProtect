@@ -145,9 +145,6 @@ public class RollbackRestoreCommand {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
             return;
         }
-        if (preview > 1 && forceStart <= 0) {
-            preview = 1;
-        }
 
         if (permission) {
             int a = 0;

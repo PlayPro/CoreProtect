@@ -210,7 +210,10 @@ public final class InventoryChangeListener implements Listener {
                     if (capturedType != Material.ENDER_CHEST) {
                         HopperPullListener.flushPendingPull(capturedLocation, capturedState);
                     }
-                    return ContainerCapture.begin(user, capturedType, capturedLocation, inventory, capturedState, null, extraAdded);
+                    if (extraAdded != null) {
+                        return ContainerCapture.begin(user, capturedType, capturedLocation, inventory, capturedState, null, extraAdded);
+                    }
+                    return ContainerCapture.begin(user, capturedType, capturedLocation, inventory, capturedState, null);
                 }
             }
         }

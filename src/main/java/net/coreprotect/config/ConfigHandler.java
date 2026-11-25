@@ -2211,7 +2211,9 @@ public class ConfigHandler {
         if (cached != null) {
             return cached;
         }
-        if (create && CoreProtectRuntime.hasBoundActiveRuntime() && !CoreProtectRuntime.active().canAcquireUnscopedRead()
+        if (create && activeTx == null && !Process.isConsumerWriteFailurePropagationActive()
+                && !Consumer.isConsumerThread()
+                && CoreProtectRuntime.hasBoundActiveRuntime() && !CoreProtectRuntime.active().canAcquireUnscopedRead()
                 && !Consumer.isWriteLockedByCurrentThread()) {
             return -1;
         }

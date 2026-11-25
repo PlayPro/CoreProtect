@@ -10,6 +10,7 @@ import org.bukkit.block.data.Bisected.Half;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.Lightable;
 import org.bukkit.block.data.Waterlogged;
+import org.bukkit.block.data.type.Bed;
 import org.bukkit.block.data.type.Stairs;
 import org.bukkit.block.data.type.TrapDoor;
 import org.bukkit.entity.Player;
@@ -104,6 +105,17 @@ public final class BlockPlaceListener extends Queue implements Listener {
 
                 if (blockType.hasGravity() || BlockUtil.isFloatingScaffolding(blockData)) {
                     CacheHandler.recordBlockSource(world, blockState.getX(), blockState.getY(), blockState.getZ(), player.getName(), blockType);
+                }
+
+                if (blockData instanceof Bed && event instanceof BlockMultiPlaceEvent) {
+                    for (BlockState replaced : ((BlockMultiPlaceEvent) event).getReplacedBlockStates()) {
+                        if (replaced.getX() == blockState.getX() && replaced.getY() == blockState.getY() && replaced.getZ() == blockState.getZ()) {
+                            continue;
+                        }
+                        if (!BlockUtils.isAir(replaced.getType())) {
+                            Queue.queueBlockBreak(player.getName(), replaced, replaced.getType(), replaced.getBlockData().getAsString(), 0);
+                        }
+                    }
                 }
 
                 Queue.queueBlockPlace(player.getName(), blockState, blockPlaced.getType(), blockReplaced, null, -1, 0, bBlockData);

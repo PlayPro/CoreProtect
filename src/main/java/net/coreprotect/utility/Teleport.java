@@ -84,6 +84,14 @@ public class Teleport {
             }
 
             Location targetLocation = location.clone();
+            if (enforceTeleport) {
+                if (Double.compare(targetLocation.getX(), Math.floor(targetLocation.getX())) == 0) {
+                    targetLocation.setX(targetLocation.getX() + 0.5D);
+                }
+                if (Double.compare(targetLocation.getZ(), Math.floor(targetLocation.getZ())) == 0) {
+                    targetLocation.setZ(targetLocation.getZ() + 0.5D);
+                }
+            }
             World world = targetLocation.getWorld();
             int minHeight = BukkitAdapter.ADAPTER != null ? BukkitAdapter.ADAPTER.getMinHeight(world) : 0;
             int maxFeetY = world.getMaxHeight() - 2;

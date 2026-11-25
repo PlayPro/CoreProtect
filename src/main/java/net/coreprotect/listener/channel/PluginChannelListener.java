@@ -3,6 +3,7 @@ package net.coreprotect.listener.channel;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.Map;
 import java.util.Random;
 
 import org.bukkit.World;
@@ -261,15 +262,23 @@ public class PluginChannelListener {
         if (commandSender instanceof Player) {
             World world = ((Player) commandSender).getWorld();
             if (world != null) {
-                Integer playerWorldId = ConfigHandler.worlds.get(world.getName());
+                Map<String, Integer> worlds = ConfigHandler.worlds;
+                Integer playerWorldId = worlds == null ? null : worlds.get(world.getName());
                 if (playerWorldId != null && playerWorldId.intValue() > 0) {
                     return playerWorldId.intValue();
                 }
             }
         }
-        for (Integer id : ConfigHandler.worldsReversed.keySet()) {
-            if (id != null && id.intValue() > 0) {
-                return id.intValue();
+        Map<Integer, String> worldsReversed = ConfigHandler.worldsReversed;
+        if (worldsReversed != null) {
+            synchronized (worldsReversed) {
+                for (Map.Entry<Integer, String> entry : worldsReversed.entrySet()) {
+                    Integer id = entry.getKey();
+                    String name = entry.getValue();
+                    if (id != null && id.intValue() > 0 && name != null && !name.isEmpty()) {
+                        return id.intValue();
+                    }
+                }
             }
         }
         return 1;

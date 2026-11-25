@@ -1,6 +1,7 @@
 package net.coreprotect.command;
 
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import net.coreprotect.CoreProtect;
@@ -15,6 +16,7 @@ import net.coreprotect.utility.Color;
 import net.coreprotect.utility.ItemUtils;
 import net.coreprotect.utility.Util;
 import org.bukkit.Bukkit;
+import org.bukkit.Server;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -58,7 +60,7 @@ public class GiveCommand {
 
     Player player = (Player) sender;
     Util.SenderConnection connection = Util.captureSenderConnection(player);
-    giveItem(player, itemId.longValue(), false, true).whenComplete((result, error) -> {
+    giveItem(player, itemId.longValue(), false, true, false).whenComplete((result, error) -> {
       if (error != null || result == null || !connection.isConnected()) {
         return;
       }
@@ -82,16 +84,20 @@ public class GiveCommand {
   }
 
   public static CompletableFuture<GiveResult> giveItem(Player player, long itemId) {
-    return giveItem(player, itemId, true, true);
+    return giveItem(player, itemId, true, true, true);
   }
 
-  private static CompletableFuture<GiveResult> giveItem(Player player, long itemId, boolean checkPermissionInline, boolean checkPermissionDeferred) {
+  private static CompletableFuture<GiveResult> giveItem(Player player, long itemId, boolean checkPermissionInline, boolean checkPermissionDeferred, boolean enforceLivePlayer) {
     if (player == null) {
       return CompletableFuture.completedFuture(GiveResult.UNAVAILABLE);
     }
 
     if (isOwningThread(player)) {
-      return CompletableFuture.completedFuture(giveItemOnOwningThread(player, itemId, checkPermissionInline));
+      return CompletableFuture.completedFuture(giveItemOnOwningThread(player, itemId, checkPermissionInline, enforceLivePlayer));
+    }
+
+    if (enforceLivePlayer && !isLivePlayer(player)) {
+      return CompletableFuture.completedFuture(GiveResult.UNAVAILABLE);
     }
 
     Util.SenderConnection connection = Util.captureSenderConnection(player);
@@ -105,14 +111,37 @@ public class GiveCommand {
         plugin,
         player,
         () -> {
-          if (!connection.isConnected()) {
-            future.complete(GiveResult.UNAVAILABLE);
-            return;
+          try {
+            if (!connection.isConnected()) {
+              future.complete(GiveResult.UNAVAILABLE);
+              return;
+            }
+            future.complete(giveItemOnOwningThread(player, itemId, checkPermissionDeferred, enforceLivePlayer));
           }
-          future.complete(giveItemOnOwningThread(player, itemId, checkPermissionDeferred));
+          catch (Throwable failure) {
+            future.completeExceptionally(failure);
+            if (failure instanceof Error) {
+              throw (Error) failure;
+            }
+          }
         },
         () -> future.complete(GiveResult.UNAVAILABLE));
     return future;
+  }
+
+  private static boolean isLivePlayer(Player player) {
+    if (player == null) {
+      return false;
+    }
+    Server server = Bukkit.getServer();
+    if (server == null) {
+      return true;
+    }
+    if (!player.isOnline()) {
+      return false;
+    }
+    UUID uuid = player.getUniqueId();
+    return uuid == null || server.getPlayer(uuid) == player;
   }
 
   private static boolean isOwningThread(Player player) {
@@ -122,7 +151,10 @@ public class GiveCommand {
     return Bukkit.getServer() == null || Bukkit.isPrimaryThread();
   }
 
-  private static GiveResult giveItemOnOwningThread(Player player, long itemId, boolean checkPermission) {
+  private static GiveResult giveItemOnOwningThread(Player player, long itemId, boolean checkPermission, boolean enforceLivePlayer) {
+    if (enforceLivePlayer && !isLivePlayer(player)) {
+      return GiveResult.UNAVAILABLE;
+    }
     if (checkPermission && !player.hasPermission("coreprotect.give")) {
       return GiveResult.NO_PERMISSION;
     }

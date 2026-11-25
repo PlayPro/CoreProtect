@@ -5,11 +5,13 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.Random;
 
+import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import net.coreprotect.CoreProtect;
 import net.coreprotect.config.Config;
+import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.utility.Chat;
@@ -214,10 +216,13 @@ public class PluginChannelListener {
 
     public void sendTest(CommandSender commandSender, String type) throws IOException {
         if (!isRegisteredChannelPlayer(commandSender)) {
+            if (commandSender != null) {
+                Chat.sendMessage(commandSender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NETWORK_DEBUG_UNAVAILABLE));
+            }
             return;
         }
 
-        int worldId = 1;
+        int worldId = resolveTestWorldId(commandSender);
         Random rand = new Random();
         long epochSeconds = (System.currentTimeMillis() / 1000L) - rand.nextInt(20);
         String selector = Selector.FIRST;
@@ -245,7 +250,29 @@ public class PluginChannelListener {
                 break;
         }
 
-        commandSender.sendMessage(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NETWORK_TEST));
+        Chat.sendMessage(commandSender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NETWORK_TEST));
+    }
+
+    private static int resolveTestWorldId(CommandSender commandSender) {
+        String defaultWorld = WorldUtils.getWorldName(1);
+        if (defaultWorld != null && !defaultWorld.isEmpty()) {
+            return 1;
+        }
+        if (commandSender instanceof Player) {
+            World world = ((Player) commandSender).getWorld();
+            if (world != null) {
+                Integer playerWorldId = ConfigHandler.worlds.get(world.getName());
+                if (playerWorldId != null && playerWorldId.intValue() > 0) {
+                    return playerWorldId.intValue();
+                }
+            }
+        }
+        for (Integer id : ConfigHandler.worldsReversed.keySet()) {
+            if (id != null && id.intValue() > 0) {
+                return id.intValue();
+            }
+        }
+        return 1;
     }
 
     private void send(CommandSender commandSender, byte[] msgBytes) {

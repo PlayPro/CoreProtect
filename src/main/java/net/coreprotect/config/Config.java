@@ -21,6 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 
 import net.coreprotect.CoreProtect;
@@ -413,7 +414,28 @@ public class Config {
 
     // returns a world specific config if it exists, otherwise the global config
     public static Config getConfig(final World world) {
-        return world == null ? getGlobal() : getConfig(world.getName());
+        if (world == null || CONFIG_BY_WORLD_NAME.isEmpty()) {
+            return getGlobal();
+        }
+
+        final Config byName = findConfig(world.getName());
+        if (byName != null) {
+            return byName;
+        }
+
+        try {
+            final NamespacedKey worldKey = world.getKey();
+            if (worldKey != null) {
+                final Config byKey = findConfig(worldKey.toString());
+                if (byKey != null) {
+                    return byKey;
+                }
+            }
+        }
+        catch (RuntimeException ignored) {
+        }
+
+        return getGlobal();
     }
 
     public static int clampLookupRows(final int rows) {
@@ -443,13 +465,18 @@ public class Config {
     }
 
     public static Config getConfig(final String worldName) {
+        final Config match = findConfig(worldName);
+        return match != null ? match : getGlobal();
+    }
+
+    private static Config findConfig(final String worldName) {
         if (CONFIG_BY_WORLD_NAME.isEmpty()) {
-            return getGlobal();
+            return null;
         }
 
         final String key = normalizeWorldKey(worldName);
         if (key.isEmpty()) {
-            return getGlobal();
+            return null;
         }
 
         final Config exactMatch = CONFIG_BY_WORLD_NAME.get(key);
@@ -490,7 +517,7 @@ public class Config {
             }
         }
 
-        return getGlobal();
+        return null;
     }
 
     public Config() {

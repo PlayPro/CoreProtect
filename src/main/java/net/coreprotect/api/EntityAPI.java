@@ -72,6 +72,7 @@ public class EntityAPI {
                     filter.bindTrackedEntity(statement, 1);
                     try (ResultSet results = statement.executeQuery()) {
                         while (results.next()) {
+                            int type = results.getInt("type");
                             int action = results.getInt("action");
                             int dataId = results.getInt("data");
                             if (results.wasNull()) {
@@ -84,7 +85,7 @@ public class EntityAPI {
                                     results.getInt("x"),
                                     results.getInt("y"),
                                     results.getInt("z"),
-                                    results.getInt("type"),
+                                    type,
                                     action,
                                     results.getInt("rolled_back"),
                                     dataId
@@ -93,7 +94,7 @@ public class EntityAPI {
                                 if (action == LookupActions.ENTITY_SPAWN) {
                                     spawnRowIds.add(dataId);
                                 }
-                                else if (action == LookupActions.ENTITY_KILL) {
+                                else if (action == LookupActions.ENTITY_KILL && type > 0) {
                                     killRowIds.add(dataId);
                                 }
                             }
@@ -140,7 +141,7 @@ public class EntityAPI {
             EntitySpawnIdentity identity = spawnIdentities.get(row.dataId);
             return identity == null ? null : identity.getUuid();
         }
-        if (row.action == LookupActions.ENTITY_KILL) {
+        if (row.action == LookupActions.ENTITY_KILL && row.type > 0) {
             EntitySpawnRecord record = killRecords.get(row.dataId);
             if (record != null) {
                 return record.getUuid();

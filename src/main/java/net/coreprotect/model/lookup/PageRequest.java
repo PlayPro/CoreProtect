@@ -100,6 +100,46 @@ public final class PageRequest {
         return page > 0 || rows > 0 ? new PageRequest(true, page, rows) : INVALID;
     }
 
+    public static PageRequest extractFilteredPage(List<String> args) {
+        if (args == null || args.isEmpty()) {
+            return new PageRequest(false, 1, 0);
+        }
+
+        List<String> merged = CommandArguments.mergeSeparatedValues(args);
+        int page = 0;
+        int rows = 0;
+        for (String raw : merged) {
+            String trimmed = raw == null ? "" : raw.trim();
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            if (!isPageKey(lower)) {
+                continue;
+            }
+            String value = trimmed.substring("page:".length()).trim();
+            if (value.contains(":")) {
+                String[] parts = value.split(":", -1);
+                if (parts.length != 2) {
+                    return null;
+                }
+                int parsedPage = TimeParser.parseRows(parts[0]);
+                int parsedRows = TimeParser.parseRows(parts[1]);
+                if (page > 0 || rows > 0 || parsedPage <= 0 || parsedRows <= 0) {
+                    return null;
+                }
+                page = parsedPage;
+                rows = parsedRows;
+            }
+            else {
+                int requested = TimeParser.parseRows(value);
+                if (page > 0 || requested <= 0) {
+                    return null;
+                }
+                page = requested;
+            }
+        }
+
+        return new PageRequest(false, page > 0 ? page : 1, rows);
+    }
+
     private static boolean isPageKey(String lower) {
         return lower.equals("page:") || lower.startsWith("page:");
     }

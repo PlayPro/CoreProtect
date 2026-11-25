@@ -129,7 +129,15 @@ public class LookupCommand {
         long[] argTime = requestedTime.sortedSeconds();
         long startTime = argTime[0];
         long endTime = argTime[1];
+        PageRequest filteredPage = PageRequest.extractFilteredPage(args.length > 1 ? Arrays.asList(args).subList(1, args.length) : Collections.emptyList());
+        if (filteredPage == null) {
+            sendPageUsage(player, safeLabel);
+            return;
+        }
         int parseRows = CommandParser.parseRows(args);
+        if (parseRows <= 0) {
+            parseRows = filteredPage.rows;
+        }
         boolean summary = CommandParser.parseSummary(args);
         LookupOutputMode outputMode = summary ? LookupOutputMode.SUMMARY
                 : CommandParser.parseCount(args) ? LookupOutputMode.COUNT : LookupOutputMode.DETAIL;
@@ -241,6 +249,11 @@ public class LookupCommand {
 
         int defaultRows = outputMode == LookupOutputMode.SUMMARY ? 8 : defaultLookupRows(player, lo, worldFilterName, argWid, pendingWorldName);
         int rows = limitRows(player, parseRows > 0 ? parseRows : defaultRows);
+        int requestedPage = filteredPage.page;
+        if ((long) requestedPage * rows > Integer.MAX_VALUE) {
+            sendPageUsage(player, safeLabel);
+            return;
+        }
 
         int g = 1;
         if (argUsers.contains("#global")) {
@@ -341,7 +354,7 @@ public class LookupCommand {
                 StandardLookupRequest.Scope scope = new StandardLookupRequest.Scope(lo, x, y, z, wid, argWid, pendingWorldName, timeStart, timeEnd, argRadius);
                 StandardLookupRequest.Origin origin = near ? StandardLookupRequest.Origin.NEAR
                         : permission ? StandardLookupRequest.Origin.LOOKUP : StandardLookupRequest.Origin.INSPECT;
-                startStandardLookup(player, command, new StandardLookupRequest(filters, scope, 1, rows, outputMode, rollbackState, origin), null);
+                startStandardLookup(player, command, new StandardLookupRequest(filters, scope, requestedPage, rows, outputMode, rollbackState, origin), null);
             }
             catch (Exception e) {
                 ErrorReporter.report(e);

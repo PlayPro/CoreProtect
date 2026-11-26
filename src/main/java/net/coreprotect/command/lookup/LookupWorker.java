@@ -40,7 +40,7 @@ public abstract class LookupWorker implements Runnable {
     @Override
     public final void run() {
         if (claim == null) {
-            sendBusy();
+            sendThrottled();
             return;
         }
 
@@ -80,6 +80,12 @@ public abstract class LookupWorker implements Runnable {
     private void sendBusy() {
         if (senderConnection.isConnected()) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
+        }
+    }
+
+    private void sendThrottled() {
+        if (senderConnection.isConnected()) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
         }
     }
 

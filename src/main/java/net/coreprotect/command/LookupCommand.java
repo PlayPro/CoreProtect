@@ -96,7 +96,12 @@ public class LookupCommand {
         }
         TimeParser.ParsedTime requestedTime = TimeParser.parseDurationArguments(args);
         if (requestedTime.invalidArgument() != null) {
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, requestedTime.invalidArgument()));
+            if (requestedTime.isInvalidTimeRange()) {
+                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_TIME_RANGE, "t:1d-1h"));
+            }
+            else {
+                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, requestedTime.invalidArgument()));
+            }
             return;
         }
         String worldFilterName = WorldParser.parseWorldFilterName(args, true);
@@ -473,7 +478,12 @@ public class LookupCommand {
         LookupSessionStore.Session lookupSession = ConfigHandler.resolveLookupSession(name);
         InspectSessionStore.InspectSession inspectSession = suppressInspect ? null : ConfigHandler.resolveInspectSession(name);
         if (lookupSession == null && inspectSession == null) {
-            sendNoSavedLookup(player);
+            if (page.page <= 0) {
+                sendPageUsage(player, label);
+            }
+            else {
+                sendNoSavedLookup(player);
+            }
             return;
         }
 
@@ -739,7 +749,7 @@ public class LookupCommand {
 
     private static boolean checkLookupThrottle(CommandSender player) {
         if (CommandThrottle.isThrottled(player, CommandThrottle.LOOKUP_COMMAND_MILLIS)) {
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
             return false;
         }
         return true;
@@ -760,7 +770,7 @@ public class LookupCommand {
     }
 
     private static void sendNoSavedLookup(CommandSender player) {
-        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS));
+        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.LOOKUP_PREVIOUS_MISSING));
     }
 
     static boolean hasContainerHistory(String name) {

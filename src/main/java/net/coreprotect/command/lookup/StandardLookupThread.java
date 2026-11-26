@@ -23,7 +23,7 @@ import org.bukkit.World;
 import org.bukkit.Material;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
-
+import org.bukkit.inventory.ItemStack;
 
 import net.coreprotect.command.LookupCommand;
 import net.coreprotect.config.ConfigHandler;
@@ -56,6 +56,7 @@ import net.coreprotect.model.lookup.LookupRollbackState;
 import net.coreprotect.model.lookup.LookupSummaryPage;
 import net.coreprotect.model.lookup.LookupSummaryRow;
 import net.coreprotect.services.CoreProtectRuntime;
+import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ChatMessage;
 import net.coreprotect.utility.ChatUtils;
@@ -112,7 +113,7 @@ public class StandardLookupThread implements Runnable {
     @Override
     public void run() {
         if (claim == null) {
-            sendLookupBusy();
+            sendLookupThrottled();
             return;
         }
         claim.runLookup(this::execute);
@@ -358,6 +359,8 @@ public class StandardLookupThread implements Runnable {
                         return;
                     }
                     if (outputMode == LookupOutputMode.COUNT) {
+                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        claim.close();
                         outputRowCount(rows);
                     }
                     else if (outputMode == LookupOutputMode.SUMMARY && (pageStart < rows || (pageStart == 0 && recordRows > 0))) {
@@ -369,6 +372,9 @@ public class StandardLookupThread implements Runnable {
                         if (!senderConnection.isConnected()) {
                             return;
                         }
+                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        SUMMARY_LOOKUP_ACTIVE.set(false);
+                        claim.close();
                         outputSummary(connection, summaryRows, rows, recordRows);
                     }
                     else if (pageStart < rows) {
@@ -408,6 +414,8 @@ public class StandardLookupThread implements Runnable {
                         if (!senderConnection.isConnected()) {
                             return;
                         }
+                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        claim.close();
                         Chat.sendMessage(player, Color.WHITE + "----- " + Color.DARK_AQUA + Phrase.build(Phrase.LOOKUP_HEADER, "CoreProtect" + Color.WHITE + " | " + Color.DARK_AQUA) + Color.WHITE + " -----");
                         if (actions.contains(LookupActions.CHAT) || actions.contains(LookupActions.COMMAND)) {
                             for (String[] data : lookupList) {
@@ -523,7 +531,7 @@ public class StandardLookupThread implements Runnable {
                                 String storedBlockName = MaterialUtils.getBlockName(dtype);
                                 String tooltipType = ChatUtils.normalizeTooltipType(storedBlockName != null && !storedBlockName.isEmpty() ? storedBlockName : dname);
                                 String tooltip = ChatUtils.buildDetailsTooltip(itemTooltip, tooltipType, slot, dataText, !rbd.isEmpty());
-                                Integer itemId = ItemUtils.makeGivableItem(ItemUtils.getItemStack(metadata, dtype, amount));
+                                Integer itemId = makeGivableLookupItem(metadata, dtype, amount, blockType);
 
                                 String selector = Selector.FIRST;
                                 String tag = Color.WHITE + "-";
@@ -607,7 +615,7 @@ public class StandardLookupThread implements Runnable {
                                     String storedBlockName = MaterialUtils.getBlockName(dtype);
                                     String tooltipType = ChatUtils.normalizeTooltipType(storedBlockName != null && !storedBlockName.isEmpty() ? storedBlockName : dname);
                                     String tooltip = ChatUtils.buildDetailsTooltip(itemTooltip, tooltipType, slot, dataText, !rbd.isEmpty());
-                                    Integer itemId = ItemUtils.makeGivableItem(ItemUtils.getItemStack(metadata, dtype, amount));
+                                    Integer itemId = makeGivableLookupItem(metadata, dtype, amount, ItemUtils.itemFilter(MaterialUtils.getType(dtype), true));
 
                                     if (daction == ItemTransactionActions.DROP || daction == ItemTransactionActions.PICKUP) {
                                         phrase = Phrase.LOOKUP_ITEM; // {picked up|dropped}
@@ -706,22 +714,25 @@ public class StandardLookupThread implements Runnable {
                         }
                     }
                     else if (rows > 0 || (outputMode == LookupOutputMode.SUMMARY && recordRows > 0)) {
-                        if (senderConnection.isConnected()) {
-                            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS_PAGE, Selector.FIRST));
+                        if (!senderConnection.isConnected()) {
+                            return;
                         }
+                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        claim.close();
+                        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS_PAGE, Selector.FIRST));
                     }
                     else {
-                        if (senderConnection.isConnected()) {
-                            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS));
+                        if (!senderConnection.isConnected()) {
+                            return;
                         }
+                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        claim.close();
+                        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS));
                     }
-                    if (!senderConnection.isConnected()) {
-                        return;
-                    }
-                    saveSession(scopedWorldId, rowData, cursor, entityContainerId);
                 }
                 else {
                     if (senderConnection.isConnected()) {
+                        claim.close();
                         Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.USER_NOT_FOUND, baduser));
                     }
                 }
@@ -753,6 +764,20 @@ public class StandardLookupThread implements Runnable {
         if (senderConnection.isConnected()) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
         }
+    }
+
+    private void sendLookupThrottled() {
+        if (senderConnection.isConnected()) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
+        }
+    }
+
+    static Integer makeGivableLookupItem(byte[] metadata, int dtype, int amount, Material fallbackMaterial) {
+        ItemStack item = ItemUtils.getItemStack(metadata, dtype, amount);
+        if (item == null && fallbackMaterial != null && !BlockUtils.isAir(fallbackMaterial) && fallbackMaterial.isItem() && amount > 0) {
+            item = new ItemStack(fallbackMaterial, amount);
+        }
+        return ItemUtils.makeGivableItem(item);
     }
 
     private void saveSession(int scopedWorldId, Long[] rowData, LookupCursor cursor, Integer entityContainerId) {

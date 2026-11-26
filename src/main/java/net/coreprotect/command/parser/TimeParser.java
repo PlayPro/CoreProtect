@@ -105,6 +105,7 @@ public class TimeParser {
         private final DurationSide second = new DurationSide();
         private boolean range;
         private String invalidArgument;
+        private boolean invalidTimeRange;
 
         public long[] sortedSeconds() {
             long firstSeconds = first.toSeconds();
@@ -114,6 +115,10 @@ public class TimeParser {
 
         public String invalidArgument() {
             return invalidArgument;
+        }
+
+        public boolean isInvalidTimeRange() {
+            return invalidTimeRange;
         }
 
         public String description() {
@@ -228,6 +233,10 @@ public class TimeParser {
             parsed.first.merge(startEntries);
             parsed.second.merge(endEntries);
             parsed.range = true;
+            if (parsed.first.toSeconds() == parsed.second.toSeconds()) {
+                parsed.invalidTimeRange = true;
+                return false;
+            }
         }
         return true;
     }

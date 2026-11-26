@@ -512,13 +512,8 @@ public class Patch {
         boolean handedOff = false;
         try {
             Consumer.setMaintenancePaused(true);
-            if (!startup) {
-                handedOff = true;
-                return completePatch(lastVersion, currentVersion, false);
-            }
-            new Thread(() -> completePatch(lastVersion, currentVersion, true), "CoreProtect-Patch").start();
             handedOff = true;
-            return true;
+            return completePatch(lastVersion, currentVersion, startup);
         }
         finally {
             if (!handedOff) {

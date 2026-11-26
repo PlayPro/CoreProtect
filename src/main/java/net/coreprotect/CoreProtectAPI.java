@@ -74,6 +74,15 @@ public class CoreProtectAPI extends Queue {
      */
     private static final int API_VERSION = 13;
     private static final AtomicLong API_ROLLBACK_SEQUENCE = new AtomicLong();
+    private final CoreProtect plugin;
+
+    public CoreProtectAPI() {
+        this(null);
+    }
+
+    public CoreProtectAPI(CoreProtect plugin) {
+        this.plugin = plugin;
+    }
 
     public static class ParseResult extends net.coreprotect.api.result.ParseResult {
 
@@ -112,8 +121,8 @@ public class CoreProtectAPI extends Queue {
         return result;
     }
 
-    private static boolean isSupportedLegacyAction(Integer action) {
-        return action != null && (action == LookupActions.BLOCK_BREAK || action == LookupActions.BLOCK_PLACE || action == LookupActions.INTERACTION || action == LookupActions.ENTITY_KILL || action == LookupActions.ENTITY_SPAWN);
+    private static boolean isSupportedLegacyAction(Integer action, int lookup) {
+        return action != null && (action == LookupActions.BLOCK_BREAK || action == LookupActions.BLOCK_PLACE || action == LookupActions.INTERACTION || (lookup == 1 && action == LookupActions.CONTAINER) || action == LookupActions.ENTITY_KILL || action == LookupActions.ENTITY_SPAWN);
     }
 
     /**
@@ -472,7 +481,7 @@ public class CoreProtectAPI extends Queue {
      * @return True if the API is enabled
      */
     public boolean isEnabled() {
-        return Config.getGlobal().API_ENABLED;
+        return Config.getGlobal().API_ENABLED && (this.plugin == null || this.plugin.isEnabled());
     }
 
     /**
@@ -1126,7 +1135,7 @@ public class CoreProtectAPI extends Queue {
         boolean explicitActions = actionList != null && !actionList.isEmpty();
         actionList = actionList == null ? new ArrayList<>() : new ArrayList<>(actionList);
         if (explicitActions) {
-            actionList.removeIf(actionListItem -> !isSupportedLegacyAction(actionListItem));
+            actionList.removeIf(actionListItem -> !isSupportedLegacyAction(actionListItem, lookup));
             if (actionList.isEmpty()) {
                 return result;
             }

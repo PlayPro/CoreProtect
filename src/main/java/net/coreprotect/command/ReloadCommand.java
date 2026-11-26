@@ -39,14 +39,14 @@ public class ReloadCommand {
             }
             LookupThrottle.Claim claim = LookupThrottle.acquire(player, 100);
             if (claim == null) {
-                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
+                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
                 return;
             }
 
             try {
                 new Thread(() -> {
                     try {
-                        performReload(player);
+                        performReload(player, claim::close);
                     }
                     catch (Exception e) {
                         ErrorReporter.report(e);
@@ -67,6 +67,10 @@ public class ReloadCommand {
     }
 
     static boolean performReload(CommandSender player) throws InterruptedException {
-        return CoreProtectRuntime.active().performLegacyReload(player);
+        return performReload(player, null);
+    }
+
+    static boolean performReload(CommandSender player, Runnable beforeCompletionOutput) throws InterruptedException {
+        return CoreProtectRuntime.active().performLegacyReload(player, beforeCompletionOutput);
     }
 }

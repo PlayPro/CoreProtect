@@ -56,12 +56,28 @@ final class HopperPullAccumulator {
 
         for (MoveRun run : runs) {
             for (long repetition = 0; repetition < run.repetitions; repetition++) {
-                ItemStack movedItem = run.item.clone();
-                movedItem.setAmount(run.amount);
-                ItemStack[] after = removeFromState(state, movedItem);
+                ItemStack[] after = removeFromState(state, run.item, run.amount);
                 consumer.accept(run.user, state, after);
                 state = after;
             }
+        }
+    }
+
+    void replayBatched(ItemStack[] checkpoint, int inventoryMaxStackSize, MoveConsumer consumer) {
+        if (checkpoint == null || consumer == null || runs.isEmpty()) {
+            return;
+        }
+
+        ItemStack[] state = checkpoint.clone();
+        for (int i = runs.size() - 1; i >= 0; i--) {
+            MoveRun run = runs.get(i);
+            state = addToState(state, run.item, run.totalAmount(), inventoryMaxStackSize);
+        }
+
+        for (MoveRun run : runs) {
+            ItemStack[] after = removeFromState(state, run.item, run.totalAmount());
+            consumer.accept(run.user, state, after);
+            state = after;
         }
     }
 
@@ -89,16 +105,16 @@ final class HopperPullAccumulator {
         return expanded;
     }
 
-    private static ItemStack[] removeFromState(ItemStack[] state, ItemStack item) {
+    private static ItemStack[] removeFromState(ItemStack[] state, ItemStack item, long totalAmount) {
         ItemStack[] result = state.clone();
-        int remaining = item.getAmount();
+        long remaining = totalAmount;
         for (int i = 0; i < result.length && remaining > 0; i++) {
             ItemStack existing = result[i];
             if (existing == null || existing.getAmount() <= 0 || !existing.isSimilar(item)) {
                 continue;
             }
 
-            int removed = Math.min(remaining, existing.getAmount());
+            int removed = (int) Math.min(remaining, existing.getAmount());
             if (removed == existing.getAmount()) {
                 result[i] = null;
             }

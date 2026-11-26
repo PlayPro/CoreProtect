@@ -37,7 +37,7 @@ public final class BlockSpreadListener extends Queue implements Listener {
         Material type = blockstate.getType();
         Config config = Config.getConfig(event.getBlock().getWorld());
 
-        if (config.VINE_GROWTH && (BlockGroup.VINES.contains(type) || BlockGroup.AMETHYST.contains(type) || type == Material.CHORUS_FLOWER || type == Material.BAMBOO)) {
+        if (config.VINE_GROWTH && (BlockGroup.VINES.contains(type) || BlockGroup.AMETHYST.contains(type) || type == Material.CHORUS_FLOWER || type == Material.BAMBOO || type == Material.KELP)) {
             Block block = event.getBlock();
             if (config.DUPLICATE_SUPPRESSION && checkCacheData(block, type)) {
                 return;
@@ -45,6 +45,9 @@ public final class BlockSpreadListener extends Queue implements Listener {
 
             if (BlockGroup.VINES.contains(type)) {
                 queueBlockPlace("#vine", block.getState(), block.getType(), null, type, -1, 0, blockstate.getBlockData().getAsString());
+            }
+            else if (type == Material.KELP) {
+                queueBlockPlace("#kelp", block.getState(), block.getType(), null, type, -1, 0, blockstate.getBlockData().getAsString());
             }
             else if (BlockGroup.AMETHYST.contains(type)) {
                 queueBlockPlace("#amethyst", block.getState(), block.getType(), block.getState(), type, -1, 0, blockstate.getBlockData().getAsString());

@@ -28,7 +28,7 @@ public final class CoreProtect extends JavaPlugin {
         return instance;
     }
 
-    private final CoreProtectAPI api = new CoreProtectAPI();
+    private final CoreProtectAPI api = new CoreProtectAPI(this);
     private volatile CoreProtectRuntime runtime = CoreProtectRuntime.forPlugin(this);
 
     /**

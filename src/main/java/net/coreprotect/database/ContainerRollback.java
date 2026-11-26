@@ -38,6 +38,10 @@ public class ContainerRollback extends Rollback {
     }
 
     public static boolean performContainerRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, final Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, BooleanSupplier admission, RollbackRowSnapshot replaySnapshot, RollbackRowSnapshot.Builder captureBuilder) {
+        return performContainerRollbackRestore(statement, user, checkUuids, checkUsers, timeString, restrictList, excludeList, excludeUserList, actionList, location, radius, startTime, endTime, restrictWorld, lookup, verbose, rollbackType, admission, replaySnapshot, captureBuilder, null);
+    }
+
+    public static boolean performContainerRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, final Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, BooleanSupplier admission, RollbackRowSnapshot replaySnapshot, RollbackRowSnapshot.Builder captureBuilder, Runnable beforeCompletionOutput) {
         String userString = user == null ? "#server" : user.getName();
         RollbackDiagnostics diagnostics = new RollbackDiagnostics(userString, rollbackType, 0);
         try {
@@ -52,6 +56,9 @@ public class ContainerRollback extends Rollback {
                 }
                 long timeFinish = System.currentTimeMillis();
                 double totalSeconds = (timeFinish - timeStart) / 1000.0;
+                if (beforeCompletionOutput != null) {
+                    beforeCompletionOutput.run();
+                }
                 if (user != null) {
                     RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, -1, totalSeconds, 0, 0, 0, rollbackType, radius, verbose, restrictWorld, 0);
                 }
@@ -133,6 +140,9 @@ public class ContainerRollback extends Rollback {
             long timeFinish = System.currentTimeMillis();
             double totalSeconds = (timeFinish - timeStart) / 1000.0;
 
+            if (beforeCompletionOutput != null) {
+                beforeCompletionOutput.run();
+            }
             if (user != null) {
                 int file = -1;
                 if (itemCount > 0) {

@@ -130,11 +130,12 @@ public class ConfigFile {
                     continue;
                 }
                 String rawValue = line.substring(split + 1);
-                if (!forceCase) {
-                    int valueStart = 0;
-                    while (valueStart < rawValue.length() && Character.isWhitespace(rawValue.charAt(valueStart))) {
-                        valueStart++;
-                    }
+                int valueStart = 0;
+                while (valueStart < rawValue.length() && Character.isWhitespace(rawValue.charAt(valueStart))) {
+                    valueStart++;
+                }
+                char firstChar = valueStart < rawValue.length() ? rawValue.charAt(valueStart) : '\0';
+                if (!forceCase || firstChar == '\'' || firstChar == '"') {
                     int commentIndex = DatabaseConfigWriter.findComment(rawValue, valueStart);
                     if (commentIndex >= 0) {
                         rawValue = rawValue.substring(0, commentIndex);

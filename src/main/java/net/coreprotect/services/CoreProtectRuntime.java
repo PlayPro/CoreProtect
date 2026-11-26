@@ -1705,6 +1705,10 @@ public final class CoreProtectRuntime {
     }
 
     public boolean performLegacyReload(CommandSender sender) throws InterruptedException {
+        return performLegacyReload(sender, null);
+    }
+
+    public boolean performLegacyReload(CommandSender sender, Runnable beforeCompletionOutput) throws InterruptedException {
         Util.SenderConnection connection = Util.captureSenderConnection(sender);
         if (commandBusyState.isConverterRunning() || commandBusyState.isMigrationRunning()
                 || (syncLegacyGlobals && (ConfigHandler.converterRunning || ConfigHandler.migrationRunning))) {
@@ -1717,6 +1721,7 @@ public final class CoreProtectRuntime {
         }
         final boolean resumePersistenceAfterCancellation = !Consumer.isDatabaseReloadPaused() && !reopenRequiredBeforeStart;
         boolean resumePersistence = resumePersistenceAfterCancellation;
+        boolean endedReload = false;
         OperationStartResult startResult = Consumer.beginDatabaseReload();
         if (startResult != OperationStartResult.STARTED) {
             Phrase phrase = mapStartResultPhrase(startResult);
@@ -1823,21 +1828,28 @@ public final class CoreProtectRuntime {
                 sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
-            sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_SUCCESS));
-            for (String note : notes) {
-                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + note);
-            }
             if (abortLegacyReloadIfShuttingDown(null)) {
                 sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_FAILED));
                 return false;
             }
             resumePersistence = true;
+            Consumer.endDatabaseReload(true);
+            endedReload = true;
+            if (beforeCompletionOutput != null) {
+                beforeCompletionOutput.run();
+            }
+            sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.RELOAD_SUCCESS));
+            for (String note : notes) {
+                sendConnectedMessage(connection, sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + note);
+            }
             UpdateCheckService.configure(Config.getGlobal().CHECK_UPDATES, VersionUtils.getPluginVersion());
             NetworkHandler.startThread(new NetworkHandler(false, Config.getGlobal().CHECK_UPDATES));
             return true;
         }
         finally {
-            Consumer.endDatabaseReload(resumePersistence);
+            if (!endedReload) {
+                Consumer.endDatabaseReload(resumePersistence);
+            }
         }
     }
 

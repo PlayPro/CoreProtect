@@ -18,6 +18,7 @@ import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.AbstractHorse;
+import org.bukkit.entity.AbstractSkeleton;
 import org.bukkit.entity.AbstractVillager;
 import org.bukkit.entity.Ageable;
 import org.bukkit.entity.AnimalTamer;
@@ -468,7 +469,7 @@ public final class EntityDeathListener implements Listener {
             return null;
         }
 
-        boolean skipGeneric = config.SKIP_GENERIC_DATA && (entity instanceof Zombie || entity instanceof Skeleton);
+        boolean skipGeneric = config.SKIP_GENERIC_DATA && (entity instanceof Zombie || entity instanceof AbstractSkeleton);
         switch (cause) {
             case FIRE:
                 return "#fire";

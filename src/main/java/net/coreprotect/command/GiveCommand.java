@@ -59,8 +59,11 @@ public class GiveCommand {
     }
 
     Player player = (Player) sender;
+    if (!isLivePlayer(player)) {
+      return;
+    }
     Util.SenderConnection connection = Util.captureSenderConnection(player);
-    giveItem(player, itemId.longValue(), false, true, false).whenComplete((result, error) -> {
+    giveItem(player, itemId.longValue(), false, true, true).whenComplete((result, error) -> {
       if (error != null || result == null || !connection.isConnected()) {
         return;
       }

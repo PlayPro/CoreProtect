@@ -826,6 +826,8 @@ public class LookupRaw extends Queue {
             boolean restrictTypes = false;
             String excludeBlock = "";
             String excludeEntity = "";
+            boolean hasExcludeMaterial = false;
+            boolean hasExcludeEntity = false;
             String users = "";
             String excludeUsers = "";
             String userColumn = ConfigHandler.databaseType.getUserColumn();
@@ -886,12 +888,15 @@ public class LookupRaw extends Queue {
 
                 for (Object restrictTarget : excludeList.keySet()) {
                     if (restrictTarget instanceof Material) {
+                        hasExcludeMaterial = true;
                         addMaterialTypeIds(excludeListMaterial, (Material) restrictTarget);
                     }
                     else if (restrictTarget instanceof EntityType) {
+                        hasExcludeEntity = true;
                         addEntityTypeIds(excludeListEntity, (EntityType) restrictTarget);
                     }
                     else if (restrictTarget instanceof String) {
+                        hasExcludeMaterial = true;
                         addTypeId(excludeListMaterial, MaterialUtils.getBlockId((String) restrictTarget, false));
                     }
                 }
@@ -1119,6 +1124,9 @@ public class LookupRaw extends Queue {
             if (excludeUsers.length() > 0) {
                 queryBlock = queryBlock + " " + userColumn + " NOT IN(" + excludeUsers + ") AND";
             }
+            else if (!usernameLookup && !excludeUserList.isEmpty()) {
+                queryBlock = queryBlock + " " + userColumn + " IS NOT NULL AND";
+            }
 
             StringJoiner timeConditions = new StringJoiner(" AND ");
             if (startTime > 0) {
@@ -1166,8 +1174,8 @@ public class LookupRaw extends Queue {
             if (entityContainerId != null) {
                 queryEntityContainer += " AND entity_spawn_rowid=" + entityContainerId;
             }
-            queryEntityContainer += sourceTypePredicate(restrictTypes, includeBlock, excludeBlock);
-            queryNonBlock += sourceTypePredicate(restrictTypes, includeBlock, excludeBlock);
+            queryEntityContainer += sourceTypePredicate(restrictTypes, includeBlock, excludeBlock, hasExcludeMaterial);
+            queryNonBlock += sourceTypePredicate(restrictTypes, includeBlock, excludeBlock, hasExcludeMaterial);
 
             String queryEntityInteraction = queryBlock;
             if (!entitySpawnLocationQuery.isEmpty()) {
@@ -1179,8 +1187,8 @@ public class LookupRaw extends Queue {
             if (!actionPredicate.isEmpty()) {
                 queryEntityInteraction = queryEntityInteraction.replace(actionPredicate, "1");
             }
-            queryEntityInteraction += sourceTypePredicate(restrictTypes, includeEntity, excludeEntity);
-            String blockSourceQuery = queryBlock + blockTypePredicate(restrictTypes, includeBlock, includeEntity, excludeBlock, excludeEntity);
+            queryEntityInteraction += sourceTypePredicate(restrictTypes, includeEntity, excludeEntity, hasExcludeEntity);
+            String blockSourceQuery = queryBlock + blockTypePredicate(restrictTypes, includeBlock, includeEntity, excludeBlock, excludeEntity, hasExcludeMaterial, hasExcludeEntity);
             if (!summary && !selectPageRows && limitOffset > -1 && limitCount > -1) {
                 queryLimit = " LIMIT " + limitCount + " OFFSET " + limitOffset;
                 unionLimit = " ORDER BY time DESC, id DESC LIMIT " + ((long) limitOffset + limitCount);
@@ -1891,12 +1899,15 @@ public class LookupRaw extends Queue {
         }
     }
 
-    private static String sourceTypePredicate(boolean restrictTypes, String include, String exclude) {
+    private static String sourceTypePredicate(boolean restrictTypes, String include, String exclude, boolean hasExclude) {
         String predicate = restrictTypes ? (include.isEmpty() ? " AND 1=0" : " AND type IN(" + include + ")") : "";
-        return exclude.isEmpty() ? predicate : predicate + " AND type NOT IN(" + exclude + ")";
+        if (!exclude.isEmpty()) {
+            return predicate + " AND type NOT IN(" + exclude + ")";
+        }
+        return hasExclude ? predicate + " AND type IS NOT NULL" : predicate;
     }
 
-    private static String blockTypePredicate(boolean restrictTypes, String includeMaterial, String includeEntity, String excludeMaterial, String excludeEntity) {
+    private static String blockTypePredicate(boolean restrictTypes, String includeMaterial, String includeEntity, String excludeMaterial, String excludeEntity, boolean hasExcludeMaterial, boolean hasExcludeEntity) {
         String entityActions = "(" + LookupActions.ENTITY_KILL + "," + LookupActions.ENTITY_SPAWN + ")";
         String materialAction = "action NOT IN" + entityActions;
         String entityAction = "action IN" + entityActions;
@@ -1914,8 +1925,14 @@ public class LookupRaw extends Queue {
         if (!excludeMaterial.isEmpty()) {
             predicate.append(" AND (").append(entityAction).append(" OR type NOT IN(").append(excludeMaterial).append("))");
         }
+        else if (hasExcludeMaterial) {
+            predicate.append(" AND (").append(entityAction).append(" OR type IS NOT NULL)");
+        }
         if (!excludeEntity.isEmpty()) {
             predicate.append(" AND (").append(materialAction).append(" OR type NOT IN(").append(excludeEntity).append("))");
+        }
+        else if (hasExcludeEntity) {
+            predicate.append(" AND (").append(materialAction).append(" OR type IS NOT NULL)");
         }
         return predicate.toString();
     }

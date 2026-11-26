@@ -49,8 +49,9 @@ final class LookupFilter {
     private final Map<Integer, Material> materialTypes;
     private final String includeUserIds;
     private final String excludeUserIds;
+    private final boolean hasExcludeUsers;
 
-    private LookupFilter(Integer userId, int checkTime, Integer checkEndTime, RollbackState rollbackState, Location location, Integer worldId, boolean invalidLocation, int radius, int limitOffset, int limitCount, List<Material> includeMaterials, List<Material> excludeMaterials, Map<Integer, Material> materialTypes, String includeUserIds, String excludeUserIds) {
+    private LookupFilter(Integer userId, int checkTime, Integer checkEndTime, RollbackState rollbackState, Location location, Integer worldId, boolean invalidLocation, int radius, int limitOffset, int limitCount, List<Material> includeMaterials, List<Material> excludeMaterials, Map<Integer, Material> materialTypes, String includeUserIds, String excludeUserIds, boolean hasExcludeUsers) {
         this.userId = userId;
         this.checkTime = checkTime;
         this.checkEndTime = checkEndTime;
@@ -66,6 +67,7 @@ final class LookupFilter {
         this.materialTypes = materialTypes;
         this.includeUserIds = includeUserIds;
         this.excludeUserIds = excludeUserIds;
+        this.hasExcludeUsers = hasExcludeUsers;
     }
 
     static <R> List<R> execute(LookupOptions options, TypedReader<R> reader) {
@@ -125,7 +127,7 @@ final class LookupFilter {
 
         return new LookupFilter(userId, checkTime, checkEndTime, options.getRollbackState(), location, worldId, invalidLocation, options.getRadius(), options.getLimitOffset(), options.getLimitCount(),
                 options.getIncludeMaterials(), options.getExcludeMaterials(), materialTypes,
-                options.getUsers().isEmpty() ? null : userIds(connection, options.getUsers()), userIds(connection, options.getExcludeUsers()));
+                options.getUsers().isEmpty() ? null : userIds(connection, options.getUsers()), userIds(connection, options.getExcludeUsers()), !options.getExcludeUsers().isEmpty());
     }
 
     private static Map<Integer, Material> readMaterialTypes(Connection connection) throws Exception {
@@ -197,7 +199,7 @@ final class LookupFilter {
         if (userId != null) {
             query.append(" AND ").append(qualifier).append(ConfigHandler.databaseType.getUserColumn()).append(" = ?");
         }
-        appendUserWhere(query, alias, includeUserIds, excludeUserIds);
+        appendUserWhere(query, alias, includeUserIds, excludeUserIds, hasExcludeUsers);
 
         if (worldId != null) {
             query.append(" AND ").append(LocationQuery.predicate(qualifier + "wid", " = ?"));
@@ -234,7 +236,7 @@ final class LookupFilter {
         if (userId != null) {
             query.append(" AND ").append(transaction).append(ConfigHandler.databaseType.getUserColumn()).append(" = ?");
         }
-        appendUserWhere(query, transactionAlias, includeUserIds, excludeUserIds);
+        appendUserWhere(query, transactionAlias, includeUserIds, excludeUserIds, hasExcludeUsers);
         if (worldId == null) {
             return;
         }
@@ -327,7 +329,13 @@ final class LookupFilter {
             appendIdWhere(query, qualifier + "type", materialIds(includeMaterials, inventoryBlock), true);
         }
         if (!excludeMaterials.isEmpty()) {
-            appendIdWhere(query, qualifier + "type", materialIds(excludeMaterials, inventoryBlock), false);
+            String ids = materialIds(excludeMaterials, inventoryBlock);
+            if (!ids.isEmpty()) {
+                appendIdWhere(query, qualifier + "type", ids, false);
+            }
+            else {
+                query.append(" AND ").append(qualifier).append("type IS NOT NULL");
+            }
         }
     }
 
@@ -346,6 +354,9 @@ final class LookupFilter {
             String predicate = blockMaterialPredicate(excludeMaterials);
             if (predicate != null) {
                 query.append(" AND (action IN (").append(entityActions).append(") OR NOT ").append(predicate).append(")");
+            }
+            else {
+                query.append(" AND (action IN (").append(entityActions).append(") OR type IS NOT NULL)");
             }
         }
     }
@@ -599,6 +610,10 @@ final class LookupFilter {
     }
 
     static void appendUserWhere(StringBuilder query, String alias, String includeUserIds, String excludeUserIds) {
+        appendUserWhere(query, alias, includeUserIds, excludeUserIds, false);
+    }
+
+    static void appendUserWhere(StringBuilder query, String alias, String includeUserIds, String excludeUserIds, boolean hasExcludeUsers) {
         String column = (alias.isEmpty() ? "" : alias + ".") + ConfigHandler.databaseType.getUserColumn();
         if (includeUserIds != null) {
             appendIdWhere(query, column, includeUserIds, true);
@@ -606,8 +621,11 @@ final class LookupFilter {
         if (excludeUserIds == null) {
             query.append(" AND 1 = 0");
         }
-        else {
+        else if (!excludeUserIds.isEmpty()) {
             appendIdWhere(query, column, excludeUserIds, false);
+        }
+        else if (hasExcludeUsers) {
+            query.append(" AND ").append(column).append(" IS NOT NULL");
         }
     }
 

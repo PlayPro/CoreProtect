@@ -174,7 +174,7 @@ public final class HopperPullListener {
             return;
         }
 
-        ContainerTransactionDispatcher.submit(pending.location, () -> pending.accumulator.replay(checkpoint, pending.maxStackSize,
+        ContainerTransactionDispatcher.submit(pending.location, () -> pending.accumulator.replayBatched(checkpoint, pending.maxStackSize,
                 (user, sourceBefore, sourceAfter) -> {
                     if (pending.sourceType == Material.CHEST) {
                         InventoryChangeListener.queueHopperInventoryChange(user, pending.location, sourceBefore, sourceAfter);

@@ -10,11 +10,15 @@ import net.coreprotect.model.action.EntityActionFilter;
 import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
+import net.coreprotect.utility.EntitySpawnTracking;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Server;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Hanging;
 import org.bukkit.plugin.PluginManager;
 
 /**
@@ -381,12 +385,34 @@ public class CommandParser {
                         argAction.add(LookupActions.ENTITY_SPAWN);
                     }
                 }
-                else if (!entityActionFilter.includesAnyEntity(argAction, true) && (!allowInteraction || !argAction.contains(LookupActions.INTERACTION))) {
+                else if (!isAllowedEntityForAction(argAction, entityActionFilter, allowInteraction, (EntityType) arg)) {
                     Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_INCLUDE_COMBO));
                     return false;
                 }
             }
         }
         return true;
+    }
+
+    private static boolean isAllowedEntityForAction(List<Integer> argAction, EntityActionFilter entityActionFilter, boolean allowInteraction, EntityType entityType) {
+        if (allowInteraction && argAction.contains(LookupActions.INTERACTION)) {
+            return true;
+        }
+        if (entityActionFilter.includesSpawnedEntity(argAction, true) || entityActionFilter.includesKilledEntity(argAction, true)) {
+            return true;
+        }
+        return (entityActionFilter.includesPlacedSpawn(argAction, true) || entityActionFilter.includesVehicleKill(argAction, true))
+                && isBlockCompatibleEntity(entityType);
+    }
+
+    private static boolean isBlockCompatibleEntity(EntityType entityType) {
+        if (entityType == null) {
+            return false;
+        }
+        if (EntitySpawnTracking.isPlacedEntityType(entityType) || entityType == EntityType.ARMOR_STAND || entityType == EntityType.END_CRYSTAL) {
+            return true;
+        }
+        Class<? extends Entity> entityClass = entityType.getEntityClass();
+        return entityClass != null && (ArmorStand.class.isAssignableFrom(entityClass) || Hanging.class.isAssignableFrom(entityClass));
     }
 }

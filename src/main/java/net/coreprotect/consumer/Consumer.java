@@ -630,6 +630,37 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             if (ConfigHandler.purgeRunning || backgroundPurgeRunning) {
                 return OperationStartResult.PURGE_RUNNING;
             }
+            if (!allowActiveRollbacks && ConfigHandler.activeRollbacks.isEmpty() && pendingRollbackPublications > 0 && isRunning()) {
+                long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+                while (pendingRollbackPublications > 0 && ConfigHandler.activeRollbacks.isEmpty()
+                        && !databaseReloadBlockedForShutdown && !persistenceHalted && !databaseReloadRunning
+                        && !ConfigHandler.purgeRunning && !backgroundPurgeRunning && isRunning()) {
+                    long remainingNanos = deadlineNanos - System.nanoTime();
+                    if (remainingNanos <= 0L) {
+                        break;
+                    }
+                    long waitMillis = Math.min(50L, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+                    try {
+                        rollbackPurgeGate.wait(waitMillis);
+                    }
+                    catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        return OperationStartResult.INTERRUPTED;
+                    }
+                }
+                if (databaseReloadBlockedForShutdown) {
+                    return OperationStartResult.INTERRUPTED;
+                }
+                if (persistenceHalted) {
+                    return OperationStartResult.PERSISTENCE_HALTED;
+                }
+                if (databaseReloadRunning) {
+                    return OperationStartResult.RELOAD_RUNNING;
+                }
+                if (ConfigHandler.purgeRunning || backgroundPurgeRunning) {
+                    return OperationStartResult.PURGE_RUNNING;
+                }
+            }
             if (!allowActiveRollbacks && (!ConfigHandler.activeRollbacks.isEmpty() || pendingRollbackPublications > 0)) {
                 return OperationStartResult.ROLLBACK_RUNNING;
             }

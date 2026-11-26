@@ -7,6 +7,7 @@ import java.util.Map;
 
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
@@ -23,6 +24,10 @@ public class InspectCommand {
     protected static void runCommand(CommandSender player, Command command, String label, boolean permission, String[] args) {
         if (!permission) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+            return;
+        }
+        if (!(player instanceof Player)) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_PLAYERS));
             return;
         }
 

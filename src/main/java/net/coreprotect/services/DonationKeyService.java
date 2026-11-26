@@ -69,7 +69,7 @@ public final class DonationKeyService {
         synchronized (STATE_LOCK) {
             String configuredKey = resolveConfiguredKey(dataDirectory, inMemoryKey);
             CacheIdentity identity = cacheIdentity(dataDirectory, configuredKey);
-            boolean allowLegacy = !configuredKey.isEmpty() || !Files.exists(dataDirectory.resolve(ConfigFile.CONFIG));
+            boolean allowLegacy = !Files.exists(dataDirectory.resolve(ConfigFile.CONFIG));
             if (verifiedLicense != null && verifiedLicense.identity.equals(identity) && allowLegacy) {
                 return;
             }
@@ -135,7 +135,8 @@ public final class DonationKeyService {
                     }
                 }
                 else {
-                    String cached = readLicenseCache(identity, true);
+                    boolean allowLegacy = !Files.exists(dataDirectory.resolve(ConfigFile.CONFIG));
+                    String cached = readLicenseCache(identity, allowLegacy);
                     verifiedLicense = cached == null ? null : new VerifiedLicense(identity, cached);
                 }
             }

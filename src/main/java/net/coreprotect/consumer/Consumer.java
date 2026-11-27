@@ -742,7 +742,10 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
 
     public static OperationStartResult claimPurge() {
         synchronized (rollbackPurgeGate) {
-            if (persistenceHalted) {
+            if (databaseReloadBlockedForShutdown) {
+                return OperationStartResult.INTERRUPTED;
+            }
+            if (isPersistenceHalted()) {
                 return OperationStartResult.PERSISTENCE_HALTED;
             }
             if (databaseReloadPaused) {
@@ -750,6 +753,39 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             }
             if (ConfigHandler.purgeRunning || backgroundPurgeRunning) {
                 return OperationStartResult.PURGE_RUNNING;
+            }
+            if (ConfigHandler.activeRollbacks.isEmpty() && pendingRollbackPublications > 0 && isRunning()
+                    && !ConfigHandler.pauseConsumer && !isShutdownDrainStopped()) {
+                long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+                while (pendingRollbackPublications > 0 && ConfigHandler.activeRollbacks.isEmpty()
+                        && !databaseReloadBlockedForShutdown && !isPersistenceHalted() && !databaseReloadPaused
+                        && !ConfigHandler.purgeRunning && !backgroundPurgeRunning
+                        && !ConfigHandler.pauseConsumer && !isShutdownDrainStopped() && isRunning()) {
+                    long remainingNanos = deadlineNanos - System.nanoTime();
+                    if (remainingNanos <= 0L) {
+                        break;
+                    }
+                    long waitMillis = Math.min(50L, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+                    try {
+                        rollbackPurgeGate.wait(waitMillis);
+                    }
+                    catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        return OperationStartResult.INTERRUPTED;
+                    }
+                }
+                if (databaseReloadBlockedForShutdown) {
+                    return OperationStartResult.INTERRUPTED;
+                }
+                if (isPersistenceHalted()) {
+                    return OperationStartResult.PERSISTENCE_HALTED;
+                }
+                if (databaseReloadPaused) {
+                    return OperationStartResult.RELOAD_RUNNING;
+                }
+                if (ConfigHandler.purgeRunning || backgroundPurgeRunning) {
+                    return OperationStartResult.PURGE_RUNNING;
+                }
             }
             if (!ConfigHandler.activeRollbacks.isEmpty() || pendingRollbackPublications > 0) {
                 return OperationStartResult.ROLLBACK_RUNNING;

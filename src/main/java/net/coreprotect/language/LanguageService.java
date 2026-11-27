@@ -144,7 +144,10 @@ public final class LanguageService {
                         return;
                     }
                     for (Map.Entry<Phrase, String> entry : translated.entrySet()) {
-                        Language.setTranslatedPhrase(entry.getKey(), entry.getValue());
+                        Phrase phrase = entry.getKey();
+                        if (Objects.equals(phrase.getPhrase(), phrase.getUserPhrase())) {
+                            Language.setTranslatedPhrase(phrase, entry.getValue());
+                        }
                     }
                     writeCache(normalizedDir.resolve(ConfigFile.LANGUAGE_CACHE), pluginVersion, languageCode, translated);
                 }

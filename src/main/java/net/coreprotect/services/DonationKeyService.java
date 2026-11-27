@@ -70,9 +70,6 @@ public final class DonationKeyService {
             String configuredKey = resolveConfiguredKey(dataDirectory, inMemoryKey);
             CacheIdentity identity = cacheIdentity(dataDirectory, configuredKey);
             boolean allowLegacy = !Files.exists(dataDirectory.resolve(ConfigFile.CONFIG));
-            if (verifiedLicense != null && verifiedLicense.identity.equals(identity) && allowLegacy) {
-                return;
-            }
             revision++;
             try {
                 String cached = readLicenseCache(identity, allowLegacy);

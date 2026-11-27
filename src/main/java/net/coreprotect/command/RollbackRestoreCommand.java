@@ -328,7 +328,7 @@ public class RollbackRestoreCommand {
                 if (startTime > 0) {
                     long unixtimestamp = (System.currentTimeMillis() / 1000L);
                     long timeStart = unixtimestamp - startTime;
-                    long timeEnd = endTime > 0 ? (unixtimestamp - endTime) : 0;
+                    long timeEnd = endTime > 0 ? (unixtimestamp - endTime) : (preview == 1 ? unixtimestamp : 0);
                     if (forceStart > 0) {
                         timeStart = forceStart;
                         timeEnd = forceEnd;

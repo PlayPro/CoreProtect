@@ -50,15 +50,23 @@ public class ContainerLogger {
             ItemStack[] contents = null;
             String faceData = null;
 
-            if (BukkitAdapter.ADAPTER.isItemFrame(type)) {
-                contents = (ItemStack[]) ((Object[]) container)[1];
-                faceData = ((BlockFace) ((Object[]) container)[2]).name();
-            }
-            else if (type == Material.JUKEBOX || type == Material.ARMOR_STAND) {
-                contents = (ItemStack[]) ((Object[]) container)[1];
-            }
-            else if (container instanceof ItemStack[]) {
+            if (container instanceof ItemStack[]) {
                 contents = (ItemStack[]) container;
+            }
+            else if (container instanceof Object[]) {
+                Object[] payload = (Object[]) container;
+                if (BukkitAdapter.ADAPTER.isItemFrame(type)) {
+                    if (payload.length > 1 && payload[1] instanceof ItemStack[]) {
+                        contents = (ItemStack[]) payload[1];
+                    }
+                    if (payload.length > 2 && payload[2] instanceof BlockFace) {
+                        faceData = ((BlockFace) payload[2]).name();
+                    }
+                }
+                else if ((type == Material.JUKEBOX || type == Material.ARMOR_STAND)
+                        && payload.length > 1 && payload[1] instanceof ItemStack[]) {
+                    contents = (ItemStack[]) payload[1];
+                }
             }
 
             if (contents == null) {

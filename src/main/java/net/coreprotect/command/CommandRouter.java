@@ -146,12 +146,19 @@ public final class CommandRouter {
     }
 
     private boolean executeGenericHelp(CommandSender sender, String label) {
-        Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.HELP_AVAILABLE_COMMANDS));
+        List<String> permitted = new ArrayList<>();
         for (String name : subcommandNames()) {
             Subcommand cmd = byName.get(name);
-            if (cmd == null || !cmd.canUse(sender)) {
-                continue;
+            if (cmd != null && cmd.canUse(sender)) {
+                permitted.add(name);
             }
+        }
+        if (permitted.isEmpty()) {
+            Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+            return true;
+        }
+        Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.HELP_AVAILABLE_COMMANDS));
+        for (String name : permitted) {
             Chat.sendMessage(sender, Color.DARK_AQUA + "/" + label + " " + name);
         }
         Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.HELP_TIP, Color.DARK_AQUA + "/" + label + " help" + Color.WHITE));

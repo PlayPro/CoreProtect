@@ -466,7 +466,7 @@ public final class InventoryChangeListener implements Listener {
         }
         Location currentLocation = entity.getLocation();
         EntitySpawnTracking.checkpoint(entity, currentLocation);
-        Queue.queueEntityContainerTransaction(user, entity.getUniqueId(), currentLocation, oldContents, newContents);
+        Queue.queueEntityContainerTransaction(user, entity.getUniqueId(), entityType, currentLocation, oldContents, newContents);
     }
 
     private static Entity getTrackedEntityContainer(InventoryHolder holder) {

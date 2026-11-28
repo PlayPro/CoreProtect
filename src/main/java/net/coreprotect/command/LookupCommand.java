@@ -3,6 +3,7 @@ package net.coreprotect.command;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -413,7 +414,8 @@ public class LookupCommand {
 
     private static boolean canResumeStandardLookup(CommandSender player, StandardLookupRequest request) {
         if (request.origin == StandardLookupRequest.Origin.NEAR) {
-            return player.hasPermission("coreprotect.lookup.near");
+            return player.hasPermission("coreprotect.lookup.near")
+                    && (request.filters.actions.isEmpty() || hasLookupActionPermissions(player, request.filters.actions));
         }
         String permission = request.origin == StandardLookupRequest.Origin.INSPECT ? "coreprotect.inspect" : "coreprotect.lookup";
         return player.hasPermission(permission) && hasLookupActionPermissions(player, request.filters.actions);
@@ -436,7 +438,8 @@ public class LookupCommand {
         PageRequest page = PageRequest.fromArgs(subArgs);
         String commandKey = args[0] == null ? "" : args[0];
         String argument = args.length > 1 && args[1] != null ? args[1].trim() : "";
-        boolean explicitPage = argument.regionMatches(true, 0, PAGE_PREFIX, 0, PAGE_PREFIX.length());
+        boolean explicitPage = (args.length == 2 || isPaginationOnlyTokens(subArgs))
+                && argument.regionMatches(true, 0, PAGE_PREFIX, 0, PAGE_PREFIX.length());
         if (!commandKey.equalsIgnoreCase("page") && !commandKey.equalsIgnoreCase("pg") && !explicitPage && !page.pageOnly
                 && (args.length != 2 || !looksLikePage(argument))) {
             return false;
@@ -451,6 +454,26 @@ public class LookupCommand {
         }
         else if (checkMaintenance(player) && checkLookupThrottle(player)) {
             resumeLookup(player, command, label, page, "near".equalsIgnoreCase(commandKey));
+        }
+        return true;
+    }
+
+    private static boolean isPaginationOnlyTokens(List<String> subArgs) {
+        if (subArgs.isEmpty()) {
+            return false;
+        }
+        List<String> merged = CommandArguments.mergeSeparatedValues(subArgs);
+        if (merged.isEmpty()) {
+            return false;
+        }
+        for (String raw : merged) {
+            String lower = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+            if (lower.isEmpty()) {
+                continue;
+            }
+            if (!lower.startsWith(PAGE_PREFIX) && !lower.startsWith("rows:") && !lower.startsWith("row:") && !lower.startsWith("limit:")) {
+                return false;
+            }
         }
         return true;
     }

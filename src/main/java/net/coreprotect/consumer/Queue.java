@@ -354,7 +354,11 @@ public class Queue {
     }
 
     public static void queueEntityContainerTransaction(String user, java.util.UUID entityUuid, Location currentLocation, ItemStack[] oldContents, ItemStack[] newContents) {
-        queueEntityContainerTransaction(user, new EntityContainerTransaction(entityUuid, currentLocation, oldContents, newContents));
+        queueEntityContainerTransaction(user, entityUuid, null, currentLocation, oldContents, newContents);
+    }
+
+    public static void queueEntityContainerTransaction(String user, java.util.UUID entityUuid, EntityType entityType, Location currentLocation, ItemStack[] oldContents, ItemStack[] newContents) {
+        queueEntityContainerTransaction(user, new EntityContainerTransaction(entityUuid, entityType, currentLocation, oldContents, newContents));
     }
 
     public static void queueEntityContainerTransaction(String user, EntityContainerTransaction transaction) {

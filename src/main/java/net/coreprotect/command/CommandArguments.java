@@ -170,6 +170,12 @@ public final class CommandArguments {
                     continue;
                 }
             }
+            else if (continuation == KeyContinuation.SINGLE_PAGE) {
+                continuation = KeyContinuation.NONE;
+                if (!startsWithKey(normalized, VALUE_KEYS) && (normalized.indexOf(':') < 0 || isPageRowsPair(normalized))) {
+                    continue;
+                }
+            }
             else if (continuation == KeyContinuation.SINGLE) {
                 continuation = KeyContinuation.NONE;
                 if (!startsWithKey(normalized, VALUE_KEYS) && normalized.indexOf(':') < 0) {
@@ -217,7 +223,7 @@ public final class CommandArguments {
                 matchedPrefix = findMatchingPrefix(normalized, PAGINATION_KEYS);
                 if (matchedPrefix != null) {
                     if (normalized.length() == matchedPrefix.length()) {
-                        continuation = KeyContinuation.SINGLE;
+                        continuation = "page:".equals(matchedPrefix) ? KeyContinuation.SINGLE_PAGE : KeyContinuation.SINGLE;
                     }
                     continue;
                 }
@@ -226,6 +232,24 @@ public final class CommandArguments {
             return raw.trim();
         }
         return null;
+    }
+
+    private static boolean isPageRowsPair(String normalized) {
+        int colon = normalized.indexOf(':');
+        if (colon <= 0 || colon >= normalized.length() - 1 || normalized.indexOf(':', colon + 1) >= 0) {
+            return false;
+        }
+        return isAsciiDigits(normalized, 0, colon) && isAsciiDigits(normalized, colon + 1, normalized.length());
+    }
+
+    private static boolean isAsciiDigits(String value, int start, int end) {
+        for (int i = start; i < end; i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return start < end;
     }
 
     private static boolean startsWithKey(String normalized, Iterable<String> keys) {
@@ -246,6 +270,7 @@ public final class CommandArguments {
         LIST,
         USER,
         SINGLE,
+        SINGLE_PAGE,
         SINGLE_RADIUS
     }
 

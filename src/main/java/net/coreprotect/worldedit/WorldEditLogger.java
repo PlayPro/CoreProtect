@@ -151,7 +151,7 @@ public class WorldEditLogger extends Queue {
         if (logBreak && !skipBreak) {
             ItemStack[] items = capturedInventory(oldType, oldTile, config.CONTAINER_TRANSACTIONS);
             WorldEditTileData.captureBlockMetadata(oldBlock, oldTile, items);
-            if (config.CONTAINER_TRANSACTIONS && items != null && BlockGroup.CONTAINERS.contains(oldType)) {
+            if (config.CONTAINER_TRANSACTIONS && items != null && BlockGroup.CONTAINERS.contains(oldType) && !BlockGroup.SHULKER_BOXES.contains(oldType)) {
                 Queue.queueContainerBreak(user, location, oldType, items);
             }
             logSign(user, location, oldType, oldTile, config, SignActions.BREAK, 5);
@@ -178,7 +178,7 @@ public class WorldEditLogger extends Queue {
             WorldEditTileData.captureBlockMetadata(newBlock, newTile, newItems);
             int extraData = newType == Material.SPAWNER ? WorldEditTileData.readSpawner(newTile, -1) : -1;
             Queue.queueBlockPlace(user, newBlock, newType, null, newType, extraData, 0, newDataString);
-            if (config.CONTAINER_TRANSACTIONS && newItems != null && BlockGroup.CONTAINERS.contains(newType)) {
+            if (config.CONTAINER_TRANSACTIONS && newItems != null && BlockGroup.CONTAINERS.contains(newType) && !BlockGroup.SHULKER_BOXES.contains(newType)) {
                 ItemUtils.mergeItems(newType, newItems);
                 Queue.queueSpecifiedContainerTransaction(user, location, newType, null, new ItemStack[0], newItems);
             }

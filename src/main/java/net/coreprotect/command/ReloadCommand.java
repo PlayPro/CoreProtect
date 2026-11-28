@@ -1,8 +1,5 @@
 package net.coreprotect.command;
 
-import java.util.List;
-import java.util.concurrent.CancellationException;
-
 import org.bukkit.command.CommandSender;
 
 import net.coreprotect.config.ConfigHandler;

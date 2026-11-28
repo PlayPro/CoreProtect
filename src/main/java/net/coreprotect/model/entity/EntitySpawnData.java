@@ -199,4 +199,12 @@ public final class EntitySpawnData {
         return new EntitySpawnData(operation, resolvedUuid, previousUuid, entityType, location, blockRowId, trackingRowId, state,
                 rolledBack, epoch, killRowId, pairedBlockRowId, persistenceAttempts + 1, removalOrigin, removalTime);
     }
+
+    public EntitySpawnData relocateVerification(UUID targetUuid) {
+        if (operation != Operation.VERIFY || targetUuid == null || targetUuid.equals(uuid)) {
+            return this;
+        }
+        return new EntitySpawnData(operation, targetUuid, previousUuid, entityType, location, blockRowId, trackingRowId, state,
+                rolledBack, verificationEpoch, killRowId, pairedBlockRowId, persistenceAttempts, removalOrigin, removalTime);
+    }
 }

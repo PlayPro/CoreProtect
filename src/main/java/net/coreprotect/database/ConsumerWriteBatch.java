@@ -30,6 +30,10 @@ public interface ConsumerWriteBatch extends AutoCloseable {
         return null;
     }
 
+    default Throwable getDeferredFlushFailure() {
+        return null;
+    }
+
     default boolean shouldCommit() {
         return false;
     }

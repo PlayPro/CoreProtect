@@ -1437,7 +1437,7 @@ public final class EntitySpawnTracking {
         }
     }
 
-    private static UUID currentTrackingUuid(UUID uuid) {
+    public static UUID currentTrackingUuid(UUID uuid) {
         if (uuid == null) {
             return null;
         }

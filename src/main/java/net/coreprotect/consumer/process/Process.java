@@ -919,6 +919,17 @@ public class Process {
                             throw e;
                         }
                         catch (Exception e) {
+                            Throwable deferredFailure = writeBatch.getDeferredFlushFailure();
+                            if (deferredFailure != null) {
+                                CommitResult commitResult = failDeferredFlushSubbatch(processId, writeBatch, batchData, processedThrough, i + 1, deferredFailure);
+                                completeTransactionState(entitySpawnUpdates, pendingEntityContainerTransactions, pendingEntityContainerRollbacks, pendingEntityInteractions, pendingEntityIdentityConfirmations, invalidatedEntityIdentityConfirmations, promotedEntityIdentities, entitySpawnIdentities, pendingEntitySpawnLogs, commitResult.outcome, trackingSession);
+                                if (commitResult.outcome == TransactionOutcome.RETAINED && shouldRetrySqliteBusy(writeBatch, commitResult.failure)) {
+                                    consumerDataCleared = discardProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, processedThrough);
+                                    throw new SqliteBusySignal(commitResult.failure, true);
+                                }
+                                completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i + 1, commitResult, trackingSession);
+                                return AttemptResult.done();
+                            }
                             throw new EventPreparationException(preparationEntry(data), e);
                         }
                     }
@@ -1935,6 +1946,29 @@ public class Process {
 
     private static CommitResult commitSubbatch(int processId, ConsumerWriteBatch batch, List<Object[]> data, int fromIndex, int toIndex) {
         CommitResult result = commitChecked(batch);
+        return applySubbatchBisection(processId, data, fromIndex, toIndex, result);
+    }
+
+    private static CommitResult failDeferredFlushSubbatch(int processId, ConsumerWriteBatch batch, List<Object[]> data, int fromIndex, int toIndex, Throwable failure) {
+        if (Database.isLockOwnershipFailure(failure)) {
+            Consumer.haltPersistence();
+        }
+        boolean recoveryRequested = DuckDBRecovery.request(failure);
+        if (Consumer.transacting) {
+            batch.rollback();
+        }
+        boolean sqliteBusy = !recoveryRequested
+                && ConfigHandler.databaseType != null
+                && ConfigHandler.databaseType.isSQLite()
+                && isSqliteBusy(failure);
+        if (!sqliteBusy) {
+            Database.reportDatabaseFailure(failure);
+        }
+        CommitResult result = new CommitResult(TransactionOutcome.RETAINED, failure, null);
+        return applySubbatchBisection(processId, data, fromIndex, toIndex, result);
+    }
+
+    private static CommitResult applySubbatchBisection(int processId, List<Object[]> data, int fromIndex, int toIndex, CommitResult result) {
         if (result.outcome == TransactionOutcome.RETAINED
                 && (ConfigHandler.databaseType == null || !ConfigHandler.databaseType.isClickHouse())
                 && !DuckDBRecovery.isPending()

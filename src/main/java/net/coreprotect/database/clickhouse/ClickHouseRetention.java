@@ -74,6 +74,10 @@ final class ClickHouseRetention {
             return;
         }
         attempt.cancelled = true;
+        Thread worker = attempt.worker;
+        if (worker != null && worker != Thread.currentThread()) {
+            worker.interrupt();
+        }
         Connection connection = attempt.connection;
         if (connection == null) {
             return;
@@ -103,74 +107,77 @@ final class ClickHouseRetention {
         String targetTableName = prefix + targetSuffix;
         String targetTable = table(targetSuffix);
 
-        PurgeAttempt attempt = new PurgeAttempt();
+        PurgeAttempt attempt = new PurgeAttempt(Thread.currentThread());
         activePurge = attempt;
         boolean recoverLookupGate = false;
         Throwable failure = null;
-        try (Connection connection = jdbc.openMaintenanceConnection()) {
-            attempt.connection = connection;
+        try {
             requirePurgeNotCancelled();
-            verifyWriteOwnership(connection);
-            cleanupAbandonedTargets(connection);
-            if (hasPendingMutation(connection, "")) {
-                throw new SQLException("ClickHouse purge requires earlier mutations to finish first");
-            }
-            if (exclusive) {
-                if (writerRegistration != null) {
-                    ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix, datasetId, producerId, writerRegistration);
-                }
-                else {
-                    ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix, datasetId, producerId);
-                }
-            }
-            snapshotHighWaterMarks(connection);
-            requirePurgeNotCancelled();
-            verifyWriteOwnership(connection);
-            recoverLookupGate = true;
-            ClickHouseLookupIndex.setReady(connection, eventTable, datasetId, producerId, owner, false);
-            boolean completed = false;
-            Throwable targetFailure = null;
-            try {
-                createTargets(connection, targetTable);
-                long removed;
-                if (directTimePurge && !hasProtectedBlockRows(connection, startTime, endTime)) {
-                    removed = countPrimaryRows(connection, startTime, endTime);
-                    dropCoveredPartitions(connection, startTime, endTime);
-                    deletePrimaryRows(connection, startTime, endTime);
-                }
-                else {
-                    selectPrimaryTargets(connection, targetTable, startTime, endTime, worldId, restrictedBlockTypes);
-                    removed = countTargets(connection, targetTable);
-                    deleteTargets(connection, targetTable);
-                }
-                removed += cleanupEntityData(connection, targetTable, startTime, endTime, worldId);
-
-                if (optimize) {
-                    execute(connection, "OPTIMIZE TABLE " + eventTable + " FINAL");
-                }
+            try (Connection connection = jdbc.openMaintenanceConnection()) {
+                attempt.connection = connection;
                 requirePurgeNotCancelled();
                 verifyWriteOwnership(connection);
-                ClickHouseLookupIndex.setReady(connection, eventTable, datasetId, producerId, owner, true);
-                recoverLookupGate = false;
-                completed = true;
-                return removed;
-            }
-            catch (SQLException | RuntimeException | Error exception) {
-                targetFailure = exception;
-                throw exception;
-            }
-            finally {
-                try {
-                    if (!hasLostOwnership() && (completed || !hasPendingMutation(connection, targetTableName))) {
-                        dropTargets(connection, targetTable);
+                cleanupAbandonedTargets(connection);
+                if (hasPendingMutation(connection, "")) {
+                    throw new SQLException("ClickHouse purge requires earlier mutations to finish first");
+                }
+                if (exclusive) {
+                    if (writerRegistration != null) {
+                        ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix, datasetId, producerId, writerRegistration);
+                    }
+                    else {
+                        ClickHouseLookupIndex.recoverStale(connection, databaseName, prefix, datasetId, producerId);
                     }
                 }
-                catch (SQLException cleanupFailure) {
-                    if (targetFailure == null) {
-                        throw cleanupFailure;
+                snapshotHighWaterMarks(connection);
+                requirePurgeNotCancelled();
+                verifyWriteOwnership(connection);
+                recoverLookupGate = true;
+                ClickHouseLookupIndex.setReady(connection, eventTable, datasetId, producerId, owner, false);
+                boolean completed = false;
+                Throwable targetFailure = null;
+                try {
+                    createTargets(connection, targetTable);
+                    long removed;
+                    if (directTimePurge && !hasProtectedBlockRows(connection, startTime, endTime)) {
+                        removed = countPrimaryRows(connection, startTime, endTime);
+                        dropCoveredPartitions(connection, startTime, endTime);
+                        deletePrimaryRows(connection, startTime, endTime);
                     }
-                    if (targetFailure != cleanupFailure) {
-                        targetFailure.addSuppressed(cleanupFailure);
+                    else {
+                        selectPrimaryTargets(connection, targetTable, startTime, endTime, worldId, restrictedBlockTypes);
+                        removed = countTargets(connection, targetTable);
+                        deleteTargets(connection, targetTable);
+                    }
+                    removed += cleanupEntityData(connection, targetTable, startTime, endTime, worldId);
+
+                    if (optimize) {
+                        execute(connection, "OPTIMIZE TABLE " + eventTable + " FINAL");
+                    }
+                    requirePurgeNotCancelled();
+                    verifyWriteOwnership(connection);
+                    ClickHouseLookupIndex.setReady(connection, eventTable, datasetId, producerId, owner, true);
+                    recoverLookupGate = false;
+                    completed = true;
+                    return removed;
+                }
+                catch (SQLException | RuntimeException | Error exception) {
+                    targetFailure = exception;
+                    throw exception;
+                }
+                finally {
+                    try {
+                        if (!hasLostOwnership() && (completed || !hasPendingMutation(connection, targetTableName))) {
+                            dropTargets(connection, targetTable);
+                        }
+                    }
+                    catch (SQLException cleanupFailure) {
+                        if (targetFailure == null) {
+                            throw cleanupFailure;
+                        }
+                        if (targetFailure != cleanupFailure) {
+                            targetFailure.addSuppressed(cleanupFailure);
+                        }
                     }
                 }
             }
@@ -210,14 +217,19 @@ final class ClickHouseRetention {
 
     private void requirePurgeNotCancelled() throws SQLException {
         PurgeAttempt attempt = activePurge;
-        if (attempt != null && attempt.cancelled) {
+        if ((attempt != null && attempt.cancelled) || Thread.currentThread().isInterrupted()) {
             throw new SQLException("ClickHouse purge cancelled during shutdown");
         }
     }
 
     private static final class PurgeAttempt {
+        private final Thread worker;
         private volatile boolean cancelled;
         private volatile Connection connection;
+
+        private PurgeAttempt(Thread worker) {
+            this.worker = worker;
+        }
     }
 
     private void cleanupAbandonedTargets(Connection connection) throws SQLException {

@@ -238,8 +238,12 @@ public final class EntitySpawnUpdateCoordinator {
             for (Map.Entry<UUID, EntitySpawnData> verification : identityVerifications.entrySet()) {
                 runTrackingConfirmation(() -> {
                     EntitySpawnData data = verification.getValue();
-                    boolean bounded = ConfigHandler.databaseType.isDuckDB();
-                    EntitySpawnData retry = bounded ? data.retryVerification(data.getVerificationEpoch()) : data;
+                    UUID trackedUuid = EntitySpawnTracking.currentTrackingUuid(data.getUuid());
+                    UUID targetUuid = trackedUuid != null ? trackedUuid : data.getUuid();
+                    boolean bounded = ConfigHandler.databaseType != null && ConfigHandler.databaseType.isDuckDB();
+                    EntitySpawnData retry = bounded
+                            ? data.retryVerification(targetUuid, data.getVerificationEpoch())
+                            : data.relocateVerification(targetUuid);
                     if (retry == null) {
                         EntitySpawnTracking.abandonDatabaseIdentityVerification(verification.getKey(), data.getVerificationEpoch());
                         ErrorReporter.report(new IllegalStateException("Dropped entity identity verification after three retries: " + verification.getKey()));

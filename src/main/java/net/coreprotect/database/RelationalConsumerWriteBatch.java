@@ -84,6 +84,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     private EntitySpawnStatement.Updates entitySpawnUpdates;
     private ActiveMappingTransaction activeMappingTransaction;
     private SQLException batchFailure;
+    private Throwable deferredFlushFailure;
     private boolean commitAttempted;
     private boolean commitDefinitelyRejected;
     private Throwable commitFailure;
@@ -113,6 +114,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         commitAttempted = false;
         commitDefinitelyRejected = false;
         commitFailure = null;
+        deferredFlushFailure = null;
         if (databaseType.isDuckDB()) {
             duckDBSpatialIndex = DuckDBSpatialIndex.begin(connection, ConfigHandler.prefix);
         }
@@ -129,6 +131,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         commitAttempted = false;
         commitDefinitelyRejected = false;
         commitFailure = null;
+        deferredFlushFailure = null;
         boolean writesCommitted = false;
         try {
             finishDuckDBBlockAppender();
@@ -208,6 +211,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             return false;
         }
         finally {
+            deferredFlushFailure = null;
             clearMappingTransactionState(writesCommitted);
             clearUserCacheUpdates();
             if (!writesCommitted) {
@@ -232,14 +236,24 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     }
 
     @Override
+    public Throwable getDeferredFlushFailure() {
+        return deferredFlushFailure;
+    }
+
+    @Override
     public void rollback() {
         clearProcessedEntityRemovals();
         try {
-            try {
-                finishDuckDBBlockAppender();
+            if (deferredFlushFailure != null) {
+                closeDuckDBBlockAppenderQuietly();
             }
-            catch (Exception exception) {
-                Database.reportDatabaseFailure(exception);
+            else {
+                try {
+                    finishDuckDBBlockAppender();
+                }
+                catch (Exception exception) {
+                    Database.reportDatabaseFailure(exception);
+                }
             }
             if (Database.rollbackTransaction(transactionStatement, databaseType)) {
                 duckDBSpatialIndex = null;
@@ -249,6 +263,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             }
         }
         finally {
+            deferredFlushFailure = null;
             clearMappingTransactionState(false);
             clearUserCacheUpdates();
             clearPendingBatches();
@@ -906,21 +921,27 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             duckDBBlockAppender = duckDBConnection.createAppender(DuckDBConnection.DEFAULT_SCHEMA, ConfigHandler.prefix + "block");
         }
 
-        duckDBBlockAppender.beginRow()
-                .append(rowId)
-                .append(time)
-                .append(userId)
-                .append(worldId)
-                .append(x)
-                .append(y)
-                .append(z)
-                .append(type)
-                .append(data);
-        appendNullable(duckDBBlockAppender, meta);
-        appendNullable(duckDBBlockAppender, blockData);
-        duckDBBlockAppender.append((byte) action)
-                .append((byte) rolledBack)
-                .endRow();
+        try {
+            duckDBBlockAppender.beginRow()
+                    .append(rowId)
+                    .append(time)
+                    .append(userId)
+                    .append(worldId)
+                    .append(x)
+                    .append(y)
+                    .append(z)
+                    .append(type)
+                    .append(data);
+            appendNullable(duckDBBlockAppender, meta);
+            appendNullable(duckDBBlockAppender, blockData);
+            duckDBBlockAppender.append((byte) action)
+                    .append((byte) rolledBack)
+                    .endRow();
+        }
+        catch (SQLException exception) {
+            deferredFlushFailure = exception;
+            throw exception;
+        }
         trackDuckDBBlock(rowId, worldId, x, z);
     }
 
@@ -975,7 +996,27 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
 
     private void flushDuckDBBlockAppender() throws SQLException {
         if (duckDBBlockAppender != null) {
-            duckDBBlockAppender.flush();
+            try {
+                duckDBBlockAppender.flush();
+            }
+            catch (SQLException exception) {
+                deferredFlushFailure = exception;
+                throw exception;
+            }
+        }
+    }
+
+    private void closeDuckDBBlockAppenderQuietly() {
+        DuckDBAppender appender = duckDBBlockAppender;
+        duckDBBlockAppender = null;
+        resetDuckDBBlockRowIds();
+        if (appender == null) {
+            return;
+        }
+        try {
+            appender.close();
+        }
+        catch (SQLException ignored) {
         }
     }
 
@@ -1065,8 +1106,14 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
 
     private void flushPendingBatch(int index) throws SQLException {
         if (pendingBatchCounts[index] > 0) {
-            batchStatements[index].executeBatch();
-            pendingBatchCounts[index] = 0;
+            try {
+                batchStatements[index].executeBatch();
+                pendingBatchCounts[index] = 0;
+            }
+            catch (SQLException exception) {
+                deferredFlushFailure = exception;
+                throw exception;
+            }
         }
     }
 

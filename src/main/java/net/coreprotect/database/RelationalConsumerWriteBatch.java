@@ -308,8 +308,13 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             if (previousStagedReferenceCount < stagedReferences.size()) {
                 stagedReferences.subList(previousStagedReferenceCount, stagedReferences.size()).clear();
             }
-            stagedMaxima.clear();
-            stagedMaxima.putAll(previousStagedMaxima);
+            if (activeMappingTransaction != null) {
+                ConfigHandler.rollbackMappingSavepoint(activeMappingTransaction, previousStagedMaxima, stagedMaxima);
+            }
+            else {
+                stagedMaxima.clear();
+                stagedMaxima.putAll(previousStagedMaxima);
+            }
             if (previousUpdateCount != userCacheUpdates.size()) {
                 userCacheUpdates.subList(previousUpdateCount, userCacheUpdates.size()).clear();
                 pendingUsersByName.clear();
@@ -493,7 +498,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         ActiveMappingTransaction currentTx = activeMappingTransaction;
         activeMappingTransaction = null;
         if (currentTx != null) {
-            ConfigHandler.popMappingTransaction(currentTx);
+            ConfigHandler.popMappingTransaction(currentTx, committed);
         }
         if (!committed) {
             mappingStaging.rollback();

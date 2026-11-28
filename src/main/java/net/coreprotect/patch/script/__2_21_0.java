@@ -23,7 +23,7 @@ public class __2_21_0 implements PatchScript {
         try {
             String table = ConfigHandler.prefix + "item";
             boolean mysql = databaseType != null && databaseType.isMySQL();
-            if (LegacyPatchSchema.columns(statement, table).containsKey("rolled_back")) {
+            if (LegacyPatchSchema.columns(statement, databaseType, table).containsKey("rolled_back")) {
                 Chat.console(Phrase.build(Phrase.PATCH_SKIP_UPDATE, table, Selector.FIRST, Selector.FIRST));
             }
             else {

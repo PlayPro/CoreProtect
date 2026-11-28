@@ -29,7 +29,7 @@ public class __2_5_0 implements PatchScript {
                 }
             }
 
-            LegacyPatchSchema.ensureColumn(statement, ConfigHandler.prefix + "block", "meta", "BLOB");
+            LegacyPatchSchema.ensureColumn(statement, databaseType, ConfigHandler.prefix + "block", "meta", "BLOB");
             return true;
         }
         catch (Exception e) {

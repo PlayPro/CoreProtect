@@ -17,7 +17,7 @@ public class __2_23_1 implements PatchScript {
     @Override
     public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
-            LegacyPatchSchema.ensureColumn(statement, ConfigHandler.prefix + "skull", "skin", "TEXT");
+            LegacyPatchSchema.ensureColumn(statement, databaseType, ConfigHandler.prefix + "skull", "skin", "TEXT");
             return (databaseType != null && databaseType.isMySQL()) || Patch.continuePatch();
         }
         catch (Exception e) {

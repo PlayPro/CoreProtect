@@ -26,16 +26,16 @@ public class __2_16_0 implements PatchScript {
         try {
             String prefix = ConfigHandler.prefix;
             boolean mysql = databaseType != null && databaseType.isMySQL();
-            updateSkulls(statement, prefix + "skull", mysql);
+            updateSkulls(statement, prefix + "skull", databaseType, mysql);
             if (!Patch.continuePatch()) {
                 return false;
             }
-            LegacyPatchTransaction.run(statement, () -> statement.executeUpdate("DELETE FROM " + prefix + "block WHERE y=0 AND type IN (SELECT id FROM "
+            LegacyPatchTransaction.run(statement, databaseType, () -> statement.executeUpdate("DELETE FROM " + prefix + "block WHERE y=0 AND type IN (SELECT id FROM "
                     + prefix + "material_map WHERE material LIKE '%_CONCRETE' OR material LIKE '%_CONCRETE_POWDER')"));
             if (!Patch.continuePatch()) {
                 return false;
             }
-            LegacyPatchTransaction.run(statement, () -> removeUnusedUsers(statement, prefix));
+            LegacyPatchTransaction.run(statement, databaseType, () -> removeUnusedUsers(statement, prefix));
             return true;
         }
         catch (Exception e) {
@@ -48,8 +48,8 @@ public class __2_16_0 implements PatchScript {
         return new __2_16_0().apply(statement);
     }
 
-    private static void updateSkulls(Statement statement, String table, boolean mysql) throws SQLException {
-        Map<String, String> columns = LegacyPatchSchema.columns(statement, table);
+    private static void updateSkulls(Statement statement, String table, DatabaseType databaseType, boolean mysql) throws SQLException {
+        Map<String, String> columns = LegacyPatchSchema.columns(statement, databaseType, table);
         List<String> obsolete = new ArrayList<>();
         for (String column : List.of("type", "data", "rotation")) {
             if (columns.containsKey(column)) {
@@ -72,7 +72,7 @@ public class __2_16_0 implements PatchScript {
             String temporary = table + "_temp";
             String copied = columns.containsKey("skin") ? "id,time,owner,skin" : "id,time,owner";
             String skin = columns.containsKey("skin") ? ", skin TEXT" : "";
-            LegacyPatchTransaction.run(statement, () -> {
+            LegacyPatchTransaction.run(statement, databaseType, () -> {
                 statement.executeUpdate("ALTER TABLE " + table + " RENAME TO " + temporary);
                 statement.executeUpdate("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY ASC, time INTEGER, owner TEXT" + skin + ")");
                 statement.executeUpdate("INSERT INTO " + table + " (" + copied + ") SELECT " + copied + " FROM " + temporary);

@@ -72,7 +72,7 @@ public class __2_18_0 implements PatchScript {
                 LegacyPatchReferences materials = new LegacyPatchReferences(statement, prefix + "material_map", "material");
                 LegacyPatchReferences blockdata = new LegacyPatchReferences(statement, prefix + "blockdata_map", "data");
                 for (LegacyMaterial entry : legacyMaterials) {
-                    LegacyPatchTransaction.run(statement, () -> migrateMaterial(statement, prefix, entry, materials, blockdata));
+                    LegacyPatchTransaction.run(statement, databaseType, () -> migrateMaterial(statement, prefix, entry, materials, blockdata));
                     referencesChanged = true;
                     if (!Patch.continuePatch()) {
                         return false;

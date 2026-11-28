@@ -130,11 +130,12 @@ public final class PurgeFilter {
     }
 
     public String unreferencedSpawnCondition(String prefix) {
-        String spawn = prefix + "entity_spawn";
+        String safePrefix = safePrefix(prefix);
+        String spawn = safePrefix + "entity_spawn";
         return timeCondition("") + (worldId > 0 ? " AND wid = " + worldId : "")
                 + " AND removed=1 AND block_rowid IS NULL AND kill_rowid IS NULL"
-                + " AND NOT EXISTS (SELECT 1 FROM " + prefix + "entity_container WHERE entity_spawn_rowid=" + spawn + ".rowid)"
-                + " AND NOT EXISTS (SELECT 1 FROM " + prefix + "entity_interaction WHERE entity_spawn_rowid=" + spawn + ".rowid)";
+                + " AND NOT EXISTS (SELECT 1 FROM " + safePrefix + "entity_container WHERE entity_spawn_rowid=" + spawn + ".rowid)"
+                + " AND NOT EXISTS (SELECT 1 FROM " + safePrefix + "entity_interaction WHERE entity_spawn_rowid=" + spawn + ".rowid)";
     }
 
     /**
@@ -296,7 +297,8 @@ public final class PurgeFilter {
      * @return the SQL statement
      */
     public String mysqlOrphanSweepDelete(String prefix) {
-        return "DELETE e FROM " + prefix + "entity AS e LEFT JOIN " + prefix + "entity_keep AS k ON k.rowid = e.rowid WHERE k.rowid IS NULL AND " + timeCondition("e.");
+        String safePrefix = safePrefix(prefix);
+        return "DELETE e FROM " + safePrefix + "entity AS e LEFT JOIN " + safePrefix + "entity_keep AS k ON k.rowid = e.rowid WHERE k.rowid IS NULL AND " + timeCondition("e.");
     }
 
     /**

@@ -28,14 +28,14 @@ public class __2_19_0 implements PatchScript {
             String prefix = ConfigHandler.prefix;
             boolean mysql = databaseType != null && databaseType.isMySQL();
             String integer = mysql ? "INT" : "INTEGER";
-            LegacyPatchSchema.ensureColumn(statement, prefix + "sign", "action", integer);
+            LegacyPatchSchema.ensureColumn(statement, databaseType, prefix + "sign", "action", integer);
             if (mysql) {
                 LegacyPatchSchema.ensureMySQLIndex(statement, prefix + "sign", "wid", List.of("wid", "x", "z", "time"));
                 LegacyPatchSchema.ensureMySQLIndex(statement, prefix + "sign", "user", List.of("user", "time"));
                 LegacyPatchSchema.ensureMySQLIndex(statement, prefix + "sign", "time", List.of("time"));
             }
             else {
-                LegacyPatchSchema.ensureSQLiteIndex(statement, prefix + "sign", "sign_index", List.of("wid", "x", "z", "time"));
+                LegacyPatchSchema.ensureSQLiteIndex(statement, databaseType, prefix + "sign", "sign_index", List.of("wid", "x", "z", "time"));
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS sign_user_index ON " + prefix + "sign(user,time)");
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS sign_time_index ON " + prefix + "sign(time)");
             }
@@ -44,7 +44,7 @@ public class __2_19_0 implements PatchScript {
             }
             for (String table : List.of("chat", "command")) {
                 String qualified = prefix + table;
-                Map<String, String> columns = LegacyPatchSchema.columns(statement, qualified);
+                Map<String, String> columns = LegacyPatchSchema.columns(statement, databaseType, qualified);
                 for (String coordinate : List.of("wid", "x", "y", "z")) {
                     if (!columns.containsKey(coordinate)) {
                         statement.executeUpdate("ALTER TABLE " + qualified + " ADD COLUMN " + coordinate + " " + integer);
@@ -71,7 +71,7 @@ public class __2_19_0 implements PatchScript {
                 }
             }
             if (signTypes.length() > 0) {
-                LegacyPatchTransaction.run(statement, () -> markPlacedSigns(statement, prefix, signTypes.toString()));
+                LegacyPatchTransaction.run(statement, databaseType, () -> markPlacedSigns(statement, prefix, signTypes.toString()));
             }
             return true;
         }

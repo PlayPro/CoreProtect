@@ -29,7 +29,7 @@ public class __2_15_0 implements PatchScript {
 
             String query = "SELECT rowid as id, material FROM " + ConfigHandler.prefix + "material_map";
             String preparedQuery = "UPDATE " + ConfigHandler.prefix + "material_map SET material = ? WHERE rowid = ?";
-            LegacyPatchTransaction.run(statement, () -> {
+            LegacyPatchTransaction.run(statement, databaseType, () -> {
                 try (PreparedStatement update = statement.getConnection().prepareStatement(preparedQuery);
                         ResultSet rows = statement.executeQuery(query)) {
                     while (rows.next()) {
@@ -44,10 +44,10 @@ public class __2_15_0 implements PatchScript {
             });
 
             String block = ConfigHandler.prefix + "block";
-            if (mysql && !LegacyPatchSchema.columns(statement, block).getOrDefault("rowid", "").startsWith("bigint")) {
+            if (mysql && !LegacyPatchSchema.columns(statement, databaseType, block).getOrDefault("rowid", "").startsWith("bigint")) {
                 statement.executeUpdate("ALTER TABLE " + block + " MODIFY COLUMN rowid BIGINT NOT NULL AUTO_INCREMENT");
             }
-            LegacyPatchSchema.ensureColumn(statement, block, "blockdata", "BLOB");
+            LegacyPatchSchema.ensureColumn(statement, databaseType, block, "blockdata", "BLOB");
             return ConfigHandler.loadTypes(statement);
         }
         catch (Exception e) {

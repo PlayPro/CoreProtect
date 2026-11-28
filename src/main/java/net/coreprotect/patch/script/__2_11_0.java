@@ -31,7 +31,7 @@ public class __2_11_0 implements PatchScript {
     @Override
     public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
-            LegacyPatchTransaction.run(statement, () -> {
+            LegacyPatchTransaction.run(statement, databaseType, () -> {
                 populate(statement, "art_map", "art", __2_11_0::legacyArt);
                 populate(statement, "entity_map", "entity", __2_11_0::legacyEntities);
                 populate(statement, "material_map", "material", __2_11_0::legacyMaterials);

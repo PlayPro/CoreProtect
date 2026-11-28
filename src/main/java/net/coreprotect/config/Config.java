@@ -21,6 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.bukkit.Bukkit;
+import org.bukkit.Keyed;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 
@@ -423,16 +424,18 @@ public class Config {
             return byName;
         }
 
-        try {
-            final NamespacedKey worldKey = world.getKey();
-            if (worldKey != null) {
-                final Config byKey = findConfig(worldKey.toString());
-                if (byKey != null) {
-                    return byKey;
+        if (world instanceof Keyed) {
+            try {
+                final NamespacedKey worldKey = ((Keyed) world).getKey();
+                if (worldKey != null) {
+                    final Config byKey = findConfig(worldKey.toString());
+                    if (byKey != null) {
+                        return byKey;
+                    }
                 }
             }
-        }
-        catch (RuntimeException ignored) {
+            catch (RuntimeException | LinkageError ignored) {
+            }
         }
 
         return getGlobal();
@@ -528,18 +531,33 @@ public class Config {
         this.defaults = defaults;
     }
 
-    private String getConfigured(final String normalizedKey) {
+    private String getOwnConfigured(final String normalizedKey) {
         final String configured = this.config.get(normalizedKey);
-        if (!isBlank(configured)) {
+        return isBlank(configured) ? null : configured;
+    }
+
+    private String getConfigured(final String normalizedKey) {
+        final String configured = this.getOwnConfigured(normalizedKey);
+        if (configured != null) {
             return configured;
         }
-        if (this.defaults != null) {
-            final String parentConfigured = this.defaults.config.get(normalizedKey);
-            if (!isBlank(parentConfigured)) {
-                return parentConfigured;
+        return this.defaults != null ? this.defaults.getConfigured(normalizedKey) : null;
+    }
+
+    private String getAnyConfigured(final String primary, final String... aliases) {
+        final String primaryConfigured = this.getOwnConfigured(primary);
+        if (primaryConfigured != null) {
+            return primaryConfigured;
+        }
+        if (aliases != null) {
+            for (final String alias : aliases) {
+                final String aliasConfigured = this.getOwnConfigured(normalizeKey(alias));
+                if (aliasConfigured != null) {
+                    return aliasConfigured;
+                }
             }
         }
-        return null;
+        return this.defaults != null ? this.defaults.getAnyConfigured(primary, aliases) : null;
     }
 
     private String get(final String key) {
@@ -558,25 +576,20 @@ public class Config {
 
     private boolean getBooleanAny(final boolean dfl, final String primaryKey, final String... aliases) {
         final String primary = normalizeKey(primaryKey);
-        final String primaryConfigured = this.getConfigured(primary);
-        if (primaryConfigured != null) {
-            return parseBoolean(primaryConfigured, dfl);
-        }
-        for (final String alias : aliases) {
-            final String normalizedAlias = normalizeKey(alias);
-            final String aliasConfigured = this.getConfigured(normalizedAlias);
-            if (aliasConfigured != null) {
-                return parseBoolean(aliasConfigured, dfl);
-            }
+        final String configured = this.getAnyConfigured(primary, aliases);
+        if (configured != null) {
+            return parseBoolean(configured, dfl);
         }
         final String primaryDefault = DEFAULT_VALUES.get(primary);
         if (!isBlank(primaryDefault)) {
             return parseBoolean(primaryDefault, dfl);
         }
-        for (final String alias : aliases) {
-            final String aliasDefault = DEFAULT_VALUES.get(normalizeKey(alias));
-            if (!isBlank(aliasDefault)) {
-                return parseBoolean(aliasDefault, dfl);
+        if (aliases != null) {
+            for (final String alias : aliases) {
+                final String aliasDefault = DEFAULT_VALUES.get(normalizeKey(alias));
+                if (!isBlank(aliasDefault)) {
+                    return parseBoolean(aliasDefault, dfl);
+                }
             }
         }
         return dfl;
@@ -620,18 +633,9 @@ public class Config {
 
     private String getStringAny(final String dfl, final String primaryKey, final String... aliases) {
         final String primary = normalizeKey(primaryKey);
-        final String primaryConfigured = this.getConfigured(primary);
-        if (primaryConfigured != null) {
-            return primaryConfigured.strip();
-        }
-        if (aliases != null) {
-            for (final String alias : aliases) {
-                final String normalizedAlias = normalizeKey(alias);
-                final String aliasConfigured = this.getConfigured(normalizedAlias);
-                if (aliasConfigured != null) {
-                    return aliasConfigured.strip();
-                }
-            }
+        final String configured = this.getAnyConfigured(primary, aliases);
+        if (configured != null) {
+            return configured.strip();
         }
         final String primaryDefault = DEFAULT_VALUES.get(primary);
         if (!isBlank(primaryDefault)) {

@@ -17,7 +17,7 @@ public class __2_17_0 implements PatchScript {
     public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
             boolean mysql = databaseType != null && databaseType.isMySQL();
-            LegacyPatchSchema.ensureColumn(statement, ConfigHandler.prefix + "sign", "color", mysql ? "INT" : "INTEGER");
+            LegacyPatchSchema.ensureColumn(statement, databaseType, ConfigHandler.prefix + "sign", "color", mysql ? "INT" : "INTEGER");
             return true;
         }
         catch (Exception e) {

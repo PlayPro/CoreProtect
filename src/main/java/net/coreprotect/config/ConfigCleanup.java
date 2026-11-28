@@ -25,7 +25,7 @@ public final class ConfigCleanup {
             return;
         }
 
-        String rawContent = Files.readString(configPath, StandardCharsets.UTF_8);
+        String rawContent = new String(Files.readAllBytes(configPath), StandardCharsets.UTF_8);
         if (rawContent.isEmpty()) {
             return;
         }

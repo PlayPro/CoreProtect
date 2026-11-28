@@ -31,7 +31,7 @@ public class __2_22_0 implements PatchScript {
             requiredColumns.put("waxed", "TINYINT DEFAULT 0");
             requiredColumns.put("face", "TINYINT DEFAULT 0");
 
-            Set<String> existingColumns = LegacyPatchSchema.columns(statement, table).keySet();
+            Set<String> existingColumns = LegacyPatchSchema.columns(statement, databaseType, table).keySet();
             for (Map.Entry<String, String> column : requiredColumns.entrySet()) {
                 if (!Patch.continuePatch()) {
                     return false;

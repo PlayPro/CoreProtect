@@ -19,7 +19,7 @@ public class __2_10_0 implements PatchScript {
         try {
             String table = ConfigHandler.prefix + "user";
             boolean mysql = databaseType != null && databaseType.isMySQL();
-            LegacyPatchSchema.ensureColumn(statement, table, "uuid", mysql ? "varchar(64)" : "TEXT");
+            LegacyPatchSchema.ensureColumn(statement, databaseType, table, "uuid", mysql ? "varchar(64)" : "TEXT");
             if (mysql) {
                 LegacyPatchSchema.ensureMySQLIndex(statement, table, "uuid", List.of("uuid"));
             }

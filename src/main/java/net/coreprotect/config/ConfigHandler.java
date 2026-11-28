@@ -25,6 +25,7 @@ import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -912,6 +913,10 @@ public class ConfigHandler {
         private final IntConsumer maximumSetter;
         private volatile Map<String, Integer> ownedValues;
         private volatile Map<Integer, String> ownedReversed;
+        private int committedMaximumSnapshot;
+        private int reservedMaximum;
+        private Map<String, Integer> observedValues;
+        private Map<Integer, String> observedReversed;
 
         private IdentifierStore(ReferenceKind kind, String table, String valueColumn, Supplier<Map<String, Integer>> values, java.util.function.Consumer<Map<String, Integer>> valuesSetter, Supplier<Map<Integer, String>> reversed, java.util.function.Consumer<Map<Integer, String>> reversedSetter, IntSupplier maximum, IntConsumer maximumSetter) {
             this.kind = kind;
@@ -925,6 +930,10 @@ public class ConfigHandler {
             this.maximumSetter = maximumSetter;
             this.ownedValues = values.get();
             this.ownedReversed = reversed.get();
+            this.committedMaximumSnapshot = maximum.getAsInt();
+            this.reservedMaximum = this.committedMaximumSnapshot;
+            this.observedValues = this.ownedValues;
+            this.observedReversed = this.ownedReversed;
         }
 
         private boolean ownsValuesMap() {
@@ -939,12 +948,68 @@ public class ConfigHandler {
             return ownsValuesMap() && ownsReversedMap();
         }
 
-        private void installMaps(Map<String, Integer> newValues, Map<Integer, String> newReversed, int maximumId) {
+        private void syncExternalResetIfNeeded() {
+            int currentMax = maximum.getAsInt();
+            Map<String, Integer> currentValues = values.get();
+            Map<Integer, String> currentReversed = reversed.get();
+            if (currentMax != committedMaximumSnapshot || currentValues != observedValues || currentReversed != observedReversed) {
+                committedMaximumSnapshot = currentMax;
+                reservedMaximum = Math.max(currentMax, maxOpenStagedMaximum(kind));
+                observedValues = currentValues;
+                observedReversed = currentReversed;
+            }
+        }
+
+        private int reserveNextId(int minimumFloor) {
+            syncExternalResetIfNeeded();
+            int next = Math.max(Math.max(reservedMaximum, maximum.getAsInt()), minimumFloor) + 1;
+            reservedMaximum = next;
+            return next;
+        }
+
+        private int currentAllocationBase() {
+            syncExternalResetIfNeeded();
+            return Math.max(reservedMaximum, maximum.getAsInt());
+        }
+
+        private void observeReservedId(int id) {
+            syncExternalResetIfNeeded();
+            if (id > reservedMaximum) {
+                reservedMaximum = id;
+            }
+        }
+
+        private void advanceCommittedMaximum(int candidateMax) {
+            syncExternalResetIfNeeded();
+            int updated = Math.max(maximum.getAsInt(), candidateMax);
+            maximumSetter.accept(updated);
+            committedMaximumSnapshot = updated;
+            if (updated > reservedMaximum) {
+                reservedMaximum = updated;
+            }
+        }
+
+        private void releaseTailReservation(int allocatedId, int fallbackFloor) {
+            syncExternalResetIfNeeded();
+            int committedMax = maximum.getAsInt();
+            if (reservedMaximum == allocatedId && committedMax < allocatedId) {
+                reservedMaximum = Math.max(committedMax, fallbackFloor);
+            }
+        }
+
+        private void installMaps(Map<String, Integer> newValues, Map<Integer, String> newReversed, int maximumId, boolean preserveReserved) {
             valuesSetter.accept(newValues);
             reversedSetter.accept(newReversed);
             ownedValues = newValues;
             ownedReversed = newReversed;
+            observedValues = newValues;
+            observedReversed = newReversed;
             maximumSetter.accept(maximumId);
+            committedMaximumSnapshot = maximumId;
+            int openFloor = maxOpenStagedMaximum(kind);
+            reservedMaximum = preserveReserved
+                    ? Math.max(Math.max(reservedMaximum, maximumId), openFloor)
+                    : Math.max(maximumId, openFloor);
         }
 
         private boolean store(int id, String value) {
@@ -955,7 +1020,7 @@ public class ConfigHandler {
             Map<Integer, String> identifiers = reversed.get();
             names.put(value, id);
             identifiers.put(id, value);
-            maximumSetter.accept(Math.max(maximum.getAsInt(), id));
+            advanceCommittedMaximum(id);
             if (names == ownedValues && identifiers == ownedReversed) {
                 cacheInMappingCache(kind, table, id, value);
             }
@@ -980,6 +1045,7 @@ public class ConfigHandler {
 
     private static final DatabaseMappingCache MAPPING_CACHE = Database.mappingCache();
     private static final ThreadLocal<Deque<ActiveMappingTransaction>> ACTIVE_MAPPING_TRANSACTIONS = new ThreadLocal<>();
+    private static final Set<ActiveMappingTransaction> OPEN_MAPPING_TRANSACTIONS = Collections.newSetFromMap(new IdentityHashMap<>());
 
     public static volatile Map<String, Integer> worlds = syncMap();
     public static volatile Map<Integer, String> worldsReversed = syncMap();
@@ -1921,7 +1987,7 @@ public class ConfigHandler {
         return stack != null && !stack.isEmpty();
     }
 
-    public static ActiveMappingTransaction pushMappingTransaction(
+    public static synchronized ActiveMappingTransaction pushMappingTransaction(
             RelationalConsumerWriteBatch batch,
             DatabaseMappingCache.TransactionStaging staging,
             Connection connection,
@@ -1935,23 +2001,76 @@ public class ConfigHandler {
             ACTIVE_MAPPING_TRANSACTIONS.set(stack);
         }
         stack.push(tx);
+        OPEN_MAPPING_TRANSACTIONS.add(tx);
         return tx;
     }
 
-    public static void popMappingTransaction(ActiveMappingTransaction expected) {
+    public static synchronized void popMappingTransaction(ActiveMappingTransaction expected) {
+        popMappingTransaction(expected, false);
+    }
+
+    public static synchronized void popMappingTransaction(ActiveMappingTransaction expected, boolean committed) {
         Deque<ActiveMappingTransaction> stack = ACTIVE_MAPPING_TRANSACTIONS.get();
-        if (stack == null || stack.isEmpty()) {
+        if (stack != null && !stack.isEmpty()) {
+            if (expected == null || stack.peek() == expected) {
+                stack.pop();
+            }
+            else {
+                stack.remove(expected);
+            }
+            if (stack.isEmpty()) {
+                ACTIVE_MAPPING_TRANSACTIONS.remove();
+            }
+        }
+        if (expected != null) {
+            OPEN_MAPPING_TRANSACTIONS.remove(expected);
+            if (!committed) {
+                for (Map.Entry<ReferenceKind, Integer> entry : expected.stagedMaxima.entrySet()) {
+                    Integer allocated = entry.getValue();
+                    if (allocated != null && allocated.intValue() > 0) {
+                        int floor = maxOpenStagedMaximum(entry.getKey());
+                        identifierStore(entry.getKey()).releaseTailReservation(allocated.intValue(), floor);
+                    }
+                }
+            }
+        }
+    }
+
+    public static synchronized void rollbackMappingSavepoint(
+            ActiveMappingTransaction tx,
+            EnumMap<ReferenceKind, Integer> previousStagedMaxima,
+            EnumMap<ReferenceKind, Integer> currentStagedMaxima) {
+        if (tx == null || currentStagedMaxima == null) {
             return;
         }
-        if (expected == null || stack.peek() == expected) {
-            stack.pop();
+        EnumMap<ReferenceKind, Integer> rolledBack = new EnumMap<>(currentStagedMaxima);
+        currentStagedMaxima.clear();
+        if (previousStagedMaxima != null) {
+            currentStagedMaxima.putAll(previousStagedMaxima);
         }
-        else {
-            stack.remove(expected);
+        for (Map.Entry<ReferenceKind, Integer> entry : rolledBack.entrySet()) {
+            ReferenceKind kind = entry.getKey();
+            Integer allocated = entry.getValue();
+            if (allocated == null || allocated.intValue() < 1) {
+                continue;
+            }
+            int previous = previousStagedMaxima == null ? 0 : previousStagedMaxima.getOrDefault(kind, 0).intValue();
+            if (allocated.intValue() > previous) {
+                int floor = maxOpenStagedMaximum(kind);
+                identifierStore(kind).releaseTailReservation(allocated.intValue(), floor);
+            }
         }
-        if (stack.isEmpty()) {
-            ACTIVE_MAPPING_TRANSACTIONS.remove();
+    }
+
+    private static int maxOpenStagedMaximum(ReferenceKind kind) {
+        int max = 0;
+        for (ActiveMappingTransaction tx : OPEN_MAPPING_TRANSACTIONS) {
+            Integer staged = tx.stagedMaxima.get(kind);
+            if (staged != null && staged.intValue() > max) {
+                max = staged.intValue();
+            }
         }
+        return max;
     }
 
     private static ActiveMappingTransaction currentMappingTransaction() {
@@ -1983,7 +2102,7 @@ public class ConfigHandler {
                 IdentifierStore store = identifierStore(entry.getKey());
                 Integer maxId = entry.getValue();
                 if (maxId != null) {
-                    store.maximumSetter.accept(Math.max(store.maximum.getAsInt(), maxId.intValue()));
+                    store.advanceCommittedMaximum(maxId.intValue());
                 }
             }
         }
@@ -2039,7 +2158,7 @@ public class ConfigHandler {
 
             names.put(value, id);
             identifiers.put(id, value);
-            store.maximumSetter.accept(Math.max(store.maximum.getAsInt(), id));
+            store.advanceCommittedMaximum(id);
             if (ownsCache) {
                 cacheInMappingCache(ReferenceKind.BLOCK_DATA, store.table, id, value);
             }
@@ -2129,11 +2248,10 @@ public class ConfigHandler {
             this.stagedMaxima = stagedMaxima;
         }
 
-        private int nextId(ReferenceKind kind, int committedMaximum) {
-            Integer stagedMax = stagedMaxima.get(kind);
-            int current = Math.max(committedMaximum, stagedMax == null ? 0 : stagedMax.intValue());
-            int next = current + 1;
-            stagedMaxima.put(kind, next);
+        private int nextId(IdentifierStore store) {
+            int stagedMax = stagedMaxima.getOrDefault(store.kind, 0).intValue();
+            int next = store.reserveNextId(stagedMax);
+            stagedMaxima.put(store.kind, next);
             return next;
         }
 
@@ -2261,10 +2379,11 @@ public class ConfigHandler {
                                 ConfigHandler.prefix,
                                 value,
                                 create,
-                                () -> activeTx.nextId(ReferenceKind.BLOCK_DATA, store.maximum.getAsInt()));
+                                () -> activeTx.nextId(store));
                         if (resolvedId < 1) {
                             return -1;
                         }
+                        store.observeReservedId(resolvedId);
                         activeTx.observeId(ReferenceKind.BLOCK_DATA, resolvedId);
                         activeTx.stageData(store.table, DatabaseMappingCache.sha256Hex(value), resolvedId, value);
                         return resolvedId;
@@ -2276,7 +2395,7 @@ public class ConfigHandler {
                 if (!create) {
                     return -1;
                 }
-                int stagedId = activeTx.nextId(store.kind, store.maximum.getAsInt());
+                int stagedId = activeTx.nextId(store);
                 if (stagedId < 1 || !store.canStore(stagedId, value)) {
                     return -1;
                 }
@@ -2331,7 +2450,7 @@ public class ConfigHandler {
                 return -1;
             }
 
-            id = allocateIdentifierId(store, value, store.maximum.getAsInt());
+            id = allocateIdentifierId(store, value, store.currentAllocationBase());
             if (id == -1 || !store.canStore(id, value)) {
                 if (clickHouse) {
                     throw new IllegalStateException("Unable to resolve ClickHouse " + store.kind.name().toLowerCase(Locale.ROOT) + " identifier for " + value);
@@ -2582,6 +2701,7 @@ public class ConfigHandler {
 
     private static synchronized boolean loadIdentifierCache(Statement statement, ReferenceKind kind, boolean preserveQueued) {
         IdentifierStore store = identifierStore(kind);
+        store.syncExternalResetIfNeeded();
         boolean boundedLru = kind == ReferenceKind.BLOCK_DATA;
         try {
             IdentifierCache cache = loadIdentifierCache(statement, store.table, store.valueColumn, boundedLru);
@@ -2606,7 +2726,7 @@ public class ConfigHandler {
                         }
                     });
                 }
-                store.installMaps(cache.values, cache.reversed, cache.maximumId);
+                store.installMaps(cache.values, cache.reversed, cache.maximumId, preserveQueued);
             }
             else {
                 cache.values.forEach((value, id) -> {
@@ -2614,7 +2734,7 @@ public class ConfigHandler {
                         MAPPING_CACHE.put(ConfigHandler.prefix, store.table, value, id.intValue());
                     }
                 });
-                store.installMaps(syncMap(cache.values), syncMap(cache.reversed), cache.maximumId);
+                store.installMaps(syncMap(cache.values), syncMap(cache.reversed), cache.maximumId, preserveQueued);
             }
             return true;
         }
@@ -2676,7 +2796,7 @@ public class ConfigHandler {
                     MAPPING_CACHE.put(ConfigHandler.prefix, "world", value, id.intValue());
                 }
             });
-            identifierStore(ReferenceKind.WORLD).installMaps(syncMap(cache.values), syncMap(cache.reversed), cache.maximumId);
+            identifierStore(ReferenceKind.WORLD).installMaps(syncMap(cache.values), syncMap(cache.reversed), cache.maximumId, false);
             if (!clickHouse) {
                 queueIdentifiers(ReferenceKind.WORLD, queuedWorlds);
             }
@@ -3295,7 +3415,8 @@ public class ConfigHandler {
         if (!Objects.equals(previous.tablePrefix, next.tablePrefix)) {
             notes.add("Table prefix changed (" + previous.tablePrefix + " \u2192 " + next.tablePrefix + ").");
         }
-        if (previous.disableWal != next.disableWal) {
+        if (((previous.databaseType != null && previous.databaseType.isSQLite()) || (next.databaseType != null && next.databaseType.isSQLite()))
+                && previous.disableWal != next.disableWal) {
             notes.add("SQLite WAL mode changed (" + (!previous.disableWal ? "WAL" : "DELETE") + " \u2192 " + (!next.disableWal ? "WAL" : "DELETE") + ").");
         }
         return notes.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(notes);

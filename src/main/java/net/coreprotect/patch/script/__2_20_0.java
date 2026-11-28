@@ -32,11 +32,11 @@ public class __2_20_0 implements PatchScript {
                 }
                 statement.executeUpdate("ALTER TABLE " + prefix + "chat MODIFY message VARCHAR(16000), CONVERT TO CHARACTER SET utf8mb4");
             }
-            LegacyPatchSchema.ensureColumn(statement, prefix + "sign", "data", mysql ? "TINYINT" : "INTEGER");
+            LegacyPatchSchema.ensureColumn(statement, databaseType, prefix + "sign", "data", mysql ? "TINYINT" : "INTEGER");
             if (!Patch.continuePatch()) {
                 return false;
             }
-            LegacyPatchTransaction.run(statement, () -> migrateSpawners(statement, prefix));
+            LegacyPatchTransaction.run(statement, databaseType, () -> migrateSpawners(statement, prefix));
             return ConfigHandler.loadEntities(statement);
         }
         catch (Exception e) {

@@ -28,7 +28,7 @@ public class __2_6_0 implements PatchScript {
             }
             else {
                 String temporary = table + "_tmp";
-                LegacyPatchTransaction.run(statement, () -> {
+                LegacyPatchTransaction.run(statement, databaseType, () -> {
                     statement.executeUpdate("CREATE TEMPORARY TABLE " + temporary + " (time INTEGER, version TEXT)");
                     statement.executeUpdate("INSERT INTO " + temporary + " SELECT time,version FROM " + table);
                     statement.executeUpdate("DROP TABLE " + table);

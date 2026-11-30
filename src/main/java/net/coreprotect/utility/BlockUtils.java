@@ -114,6 +114,10 @@ public class BlockUtils {
         return cache.entries;
     }
 
+    public static void invalidateBlockDataCache() {
+        blockDataCache = null;
+    }
+
     private static final class BlockDataCache {
 
         private final Map<Integer, String> materials;

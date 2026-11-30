@@ -76,13 +76,8 @@ class ContainerTransactionProcess {
         int force_size = Queue.getForceContainerSize(loggingChestId);
         if (current_chest == forceData || force_size > 0) { // This prevents client side chest sorting mods from messing things up.
             try {
-                if (ConfigHandler.databaseType.isColumnar()) {
-                    ContainerLogger.log(preparedStmtContainer, preparedStmtItems, batchCount, user, type, inventory, location,
-                            prepared -> Consumer.consumerObjects.get(processId).put(id, prepared));
-                }
-                else {
-                    ContainerLogger.log(preparedStmtContainer, preparedStmtItems, batchCount, user, type, inventory, location);
-                }
+                ContainerLogger.log(preparedStmtContainer, preparedStmtItems, batchCount, user, type, inventory, location,
+                        prepared -> Consumer.consumerObjects.get(processId).put(id, prepared));
             }
             finally {
                 List<ItemStack[]> old = ConfigHandler.oldContainer.get(loggingChestId);

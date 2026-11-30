@@ -96,6 +96,7 @@ import net.coreprotect.services.DonationKeyService;
 import net.coreprotect.services.UpdateCheckService;
 import net.coreprotect.spigot.SpigotAdapter;
 import net.coreprotect.thread.Scheduler;
+import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.EntitySpawnTracking;
@@ -2109,10 +2110,29 @@ public class ConfigHandler {
      * @return The ID if found after reload, or -1 if not found
      */
     public static synchronized int reloadAndGetId(CacheType type, String name) {
-        if (Config.getGlobal().DATABASE_LOCK || !reloadIdentifierCache(type.kind)) {
+        if (type == null || name == null || databaseType == null) {
             return -1;
         }
-        return identifierStore(type.kind).values.get().getOrDefault(name, -1);
+        if (Config.getGlobal().DATABASE_LOCK || !canAccessReadDatabase() || !reloadIdentifierCache(type.kind)) {
+            return -1;
+        }
+        IdentifierStore store = identifierStore(type.kind);
+        Integer id = store.values.get().get(name);
+        if (id == null) {
+            id = lookupMappingCacheId(store, name);
+        }
+        if (id != null) {
+            return id;
+        }
+        if (type == CacheType.BLOCKDATA) {
+            if (databaseType.isClickHouse()) {
+                return findAndCacheClickHouseIdentifierId(store, name);
+            }
+            if (Database.hasConnection()) {
+                return findAndCacheRelationalBlockDataId(store, name);
+            }
+        }
+        return -1;
     }
 
     public static DatabaseMappingCache mappingCache() {
@@ -2125,10 +2145,14 @@ public class ConfigHandler {
 
     public static void clearMappingCache() {
         MAPPING_CACHE.clear();
+        BlockUtils.invalidateBlockDataCache();
     }
 
     public static void invalidateMappingCache(String targetPrefix) {
         MAPPING_CACHE.invalidate(targetPrefix);
+        if (targetPrefix == null || Objects.equals(targetPrefix, ConfigHandler.prefix)) {
+            BlockUtils.invalidateBlockDataCache();
+        }
     }
 
     public static boolean isMappingTransactionActive() {
@@ -2235,7 +2259,7 @@ public class ConfigHandler {
                 }
                 IdentifierStore store = identifierStore(entry.kind);
                 if (entry.kind == ReferenceKind.BLOCK_DATA) {
-                    reconcileStagedBlockData(store, entry.id, entry.value);
+                    reconcileStagedBlockData(store, entry.id, entry.value, entry.reconciled);
                     continue;
                 }
                 Integer existingId = store.values.get().get(entry.value);
@@ -2257,7 +2281,7 @@ public class ConfigHandler {
         }
     }
 
-    private static void reconcileStagedBlockData(IdentifierStore store, int id, String value) {
+    private static void reconcileStagedBlockData(IdentifierStore store, int id, String value, boolean reconciled) {
         Map<String, Integer> names = store.values.get();
         Map<Integer, String> identifiers = store.reversed.get();
         boolean ownsCache = store.ownsCache();
@@ -2272,35 +2296,48 @@ public class ConfigHandler {
             cachedExistingValue = MAPPING_CACHE.dataValue(cachePrefix, store.table, id);
         }
 
+        boolean invalidateEncodedCache = reconciled;
         Integer existingId = names.get(value);
+        if ((existingId != null && existingId.intValue() != id)
+                || (cachedPrevId != null && cachedPrevId.intValue() != id)
+                || (cachedValuePrevId != null && cachedValuePrevId.intValue() != id)) {
+            invalidateEncodedCache = true;
+        }
         synchronized (identifiers) {
-            removeStaleReverseBlockData(identifiers, existingId, id, value);
-            removeStaleReverseBlockData(identifiers, cachedPrevId, id, value);
-            removeStaleReverseBlockData(identifiers, cachedValuePrevId, id, value);
+            invalidateEncodedCache |= removeStaleReverseBlockData(identifiers, existingId, id, value);
+            invalidateEncodedCache |= removeStaleReverseBlockData(identifiers, cachedPrevId, id, value);
+            invalidateEncodedCache |= removeStaleReverseBlockData(identifiers, cachedValuePrevId, id, value);
             if (identifiers instanceof ReverseIndexedLruMap) {
                 @SuppressWarnings("unchecked")
                 ReverseIndexedLruMap<Integer, String> trackedIdentifiers = (ReverseIndexedLruMap<Integer, String>) identifiers;
                 for (Integer staleId : trackedIdentifiers.keysForValue(value)) {
-                    removeStaleReverseBlockData(identifiers, staleId, id, value);
+                    invalidateEncodedCache |= removeStaleReverseBlockData(identifiers, staleId, id, value);
                 }
             }
 
             String existingValue = identifiers.get(id);
-            if (existingValue != null && !value.equals(existingValue) && Integer.valueOf(id).equals(names.get(existingValue))) {
-                names.remove(existingValue);
+            if (existingValue != null && !value.equals(existingValue)) {
+                invalidateEncodedCache = true;
+                if (Integer.valueOf(id).equals(names.get(existingValue))) {
+                    names.remove(existingValue);
+                }
             }
-            if (cachedExistingValue != null && !value.equals(cachedExistingValue)
-                    && !cachedExistingValue.equals(existingValue)
-                    && Integer.valueOf(id).equals(names.get(cachedExistingValue))) {
-                names.remove(cachedExistingValue);
+            if (cachedExistingValue != null && !value.equals(cachedExistingValue)) {
+                invalidateEncodedCache = true;
+                if (!cachedExistingValue.equals(existingValue) && Integer.valueOf(id).equals(names.get(cachedExistingValue))) {
+                    names.remove(cachedExistingValue);
+                }
             }
             if (names instanceof ReverseIndexedLruMap) {
                 @SuppressWarnings("unchecked")
                 ReverseIndexedLruMap<String, Integer> trackedNames = (ReverseIndexedLruMap<String, Integer>) names;
                 Integer boxedId = Integer.valueOf(id);
                 for (String staleValue : trackedNames.keysForValue(boxedId)) {
-                    if (!value.equals(staleValue) && boxedId.equals(names.get(staleValue))) {
-                        names.remove(staleValue);
+                    if (!value.equals(staleValue)) {
+                        invalidateEncodedCache = true;
+                        if (boxedId.equals(names.get(staleValue))) {
+                            names.remove(staleValue);
+                        }
                     }
                 }
             }
@@ -2312,12 +2349,17 @@ public class ConfigHandler {
                 cacheInMappingCache(ReferenceKind.BLOCK_DATA, store.table, id, value);
             }
         }
+        if (invalidateEncodedCache) {
+            BlockUtils.invalidateBlockDataCache();
+        }
     }
 
-    private static void removeStaleReverseBlockData(Map<Integer, String> identifiers, Integer candidateId, int currentId, String value) {
+    private static boolean removeStaleReverseBlockData(Map<Integer, String> identifiers, Integer candidateId, int currentId, String value) {
         if (candidateId != null && candidateId.intValue() != currentId && value.equals(identifiers.get(candidateId))) {
             identifiers.remove(candidateId);
+            return true;
         }
+        return false;
     }
 
     private static void cacheInMappingCache(ReferenceKind kind, String table, int id, String value) {
@@ -2365,11 +2407,17 @@ public class ConfigHandler {
         private final ReferenceKind kind;
         private final int id;
         private final String value;
+        private final boolean reconciled;
 
         public StagedMappingEntry(ReferenceKind kind, int id, String value) {
+            this(kind, id, value, false);
+        }
+
+        public StagedMappingEntry(ReferenceKind kind, int id, String value, boolean reconciled) {
             this.kind = kind;
             this.id = id;
             this.value = value;
+            this.reconciled = reconciled;
         }
     }
 
@@ -2513,6 +2561,126 @@ public class ConfigHandler {
         return resolveMissingIdentifierId(store, value, create);
     }
 
+    private static boolean isScopedIdentifierWriteContext() {
+        return currentMappingTransaction() != null
+                || Process.isConsumerWriteFailurePropagationActive()
+                || Consumer.isConsumerThread()
+                || Consumer.isWriteLockedByCurrentThread();
+    }
+
+    private static boolean canAccessReadDatabase() {
+        return isScopedIdentifierWriteContext()
+                || (!Consumer.isDatabaseReloadBlocked() && CoreProtectRuntime.canAcquireActiveUnscopedRead());
+    }
+
+    private static IdentifierReadSession openIdentifierReadConnection(boolean checkLock, int maxRetries) throws SQLException {
+        boolean scopedWrite = isScopedIdentifierWriteContext();
+        if (!scopedWrite && (Consumer.isDatabaseReloadBlocked() || !CoreProtectRuntime.canAcquireActiveUnscopedRead())) {
+            return null;
+        }
+        boolean locked = false;
+        if (!scopedWrite) {
+            if (!Consumer.tryLockDatabaseAccess()) {
+                return null;
+            }
+            locked = true;
+        }
+        boolean transferLock = false;
+        try {
+            Connection raw = maxRetries < 0
+                    ? Database.getConnection(checkLock)
+                    : Database.getConnection(checkLock, maxRetries);
+            if (raw == null) {
+                return null;
+            }
+            Connection connection = scopedWrite ? raw : CoreProtectRuntime.acquirePostOpenReadConnection(raw);
+            if (connection == null) {
+                return null;
+            }
+            transferLock = true;
+            return new IdentifierReadSession(connection, locked);
+        }
+        finally {
+            if (locked && !transferLock) {
+                Consumer.unlockDatabaseAccess();
+            }
+        }
+    }
+
+    private static int findAndCacheRelationalBlockDataId(IdentifierStore store, String value) {
+        try (IdentifierReadSession read = openIdentifierReadConnection(true, 0)) {
+            if (read != null && read.connection != null) {
+                Integer existingId = Database.findBlockDataId(
+                        read.connection, ConfigHandler.prefix, DatabaseMappingCache.sha256Hex(value), value);
+                if (existingId != null && existingId.intValue() > 0) {
+                    store.store(existingId.intValue(), value);
+                    return existingId.intValue();
+                }
+            }
+        }
+        catch (Exception exception) {
+            if (!isMissingDatabaseLockTable(exception)) {
+                ErrorReporter.report(exception);
+            }
+        }
+        return -1;
+    }
+
+    private static int findAndCacheClickHouseIdentifierId(IdentifierStore store, String value) {
+        boolean scopedWrite = isScopedIdentifierWriteContext();
+        if (!scopedWrite && (Consumer.isDatabaseReloadBlocked() || !CoreProtectRuntime.canAcquireActiveUnscopedRead())) {
+            return -1;
+        }
+        boolean locked = false;
+        if (!scopedWrite) {
+            if (!Consumer.tryLockDatabaseAccess()) {
+                return -1;
+            }
+            locked = true;
+        }
+        try {
+            int foundId = Database.findClickHouseIdentifierId(store.kind, value);
+            if (foundId > 0) {
+                store.store(foundId, value);
+                return foundId;
+            }
+            return -1;
+        }
+        catch (Exception exception) {
+            throw new IllegalStateException("Unable to resolve ClickHouse " + store.kind.name().toLowerCase(Locale.ROOT) + " identifier for " + value, exception);
+        }
+        finally {
+            if (locked) {
+                Consumer.unlockDatabaseAccess();
+            }
+        }
+    }
+
+    private static final class IdentifierReadSession implements AutoCloseable {
+
+        private final Connection connection;
+        private final boolean unlockConsumerAccess;
+
+        private IdentifierReadSession(Connection connection, boolean unlockConsumerAccess) {
+            this.connection = connection;
+            this.unlockConsumerAccess = unlockConsumerAccess;
+        }
+
+        @Override
+        public void close() throws SQLException {
+            try {
+                if (connection != null) {
+                    connection.close();
+                }
+            }
+            finally {
+                if (unlockConsumerAccess) {
+                    Consumer.unlockDatabaseAccess();
+                }
+            }
+        }
+    }
+
     private static int resolveMissingIdentifierId(IdentifierStore store, String value, boolean create) {
         final int id;
         final boolean clickHouse;
@@ -2588,20 +2756,10 @@ public class ConfigHandler {
                     return foundId;
                 }
             }
-            else if (create && store.kind == ReferenceKind.BLOCK_DATA && Database.hasConnection()) {
-                try (Connection connection = Database.getConnection(true, 0)) {
-                    if (connection != null) {
-                        Integer existingId = Database.findBlockDataId(connection, ConfigHandler.prefix, DatabaseMappingCache.sha256Hex(value), value);
-                        if (existingId != null && existingId.intValue() > 0) {
-                            store.store(existingId.intValue(), value);
-                            return existingId.intValue();
-                        }
-                    }
-                }
-                catch (Exception exception) {
-                    if (!isMissingDatabaseLockTable(exception)) {
-                        ErrorReporter.report(exception);
-                    }
+            else if (store.kind == ReferenceKind.BLOCK_DATA && Database.hasConnection()) {
+                int existingId = findAndCacheRelationalBlockDataId(store, value);
+                if (existingId > 0) {
+                    return existingId;
                 }
             }
             else if (create && !Config.getGlobal().DATABASE_LOCK && reloadIdentifierCache(store.kind)) {
@@ -2912,11 +3070,11 @@ public class ConfigHandler {
     }
 
     private static boolean reloadIdentifierCache(ReferenceKind kind) {
-        try (Connection connection = Database.getConnection(true)) {
-            if (connection == null) {
+        try (IdentifierReadSession read = openIdentifierReadConnection(true, -1)) {
+            if (read == null || read.connection == null) {
                 return false;
             }
-            try (Statement statement = connection.createStatement()) {
+            try (Statement statement = read.connection.createStatement()) {
                 return loadIdentifierCache(statement, kind, true);
             }
         }

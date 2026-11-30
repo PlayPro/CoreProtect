@@ -884,12 +884,7 @@ public class Process {
                                         spawnIdentity = EntitySpawnLogProcess.process(writeBatch, spawnData, user, existingSpawnIdentity);
                                     }
                                     catch (Exception e) {
-                                        if (ConfigHandler.databaseType.isColumnar()) {
-                                            pendingEntitySpawnLogs.add(new PendingEntitySpawnLog(user, spawnData, false, true));
-                                        }
-                                        else if (existingSpawnIdentity == null) {
-                                            EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(spawnData.getUuid()));
-                                        }
+                                        pendingEntitySpawnLogs.add(new PendingEntitySpawnLog(user, spawnData, false, true));
                                         throw e;
                                     }
                                     if (spawnIdentity != null) {
@@ -902,7 +897,7 @@ public class Process {
                                         }
                                     }
                                     else if (existingSpawnIdentity == null) {
-                                        EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(spawnData.getUuid()));
+                                        pendingEntitySpawnLogs.add(new PendingEntitySpawnLog(user, spawnData, false, false));
                                     }
                                     break;
                                 case Process.ENTITY_SPAWN_UPDATE:

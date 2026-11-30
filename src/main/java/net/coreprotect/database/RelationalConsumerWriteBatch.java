@@ -457,7 +457,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
                 int resolvedId = Database.resolveOrInsertBlockDataId(
                         connection, databaseType, ConfigHandler.prefix, value, true, () -> id);
                 mappingStaging.putData(ConfigHandler.prefix, "blockdata_map", dataHash, resolvedId, value);
-                recordStagedReference(ReferenceKind.BLOCK_DATA, resolvedId, value);
+                recordStagedReference(ReferenceKind.BLOCK_DATA, resolvedId, value, resolvedId != id);
                 break;
             case ENTITY:
                 addReference(Database.ENTITY_MAP, ENTITY_MAP_BATCH, id, value);
@@ -488,7 +488,11 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     }
 
     private void recordStagedReference(ReferenceKind kind, int id, String value) {
-        stagedReferences.add(new StagedMappingEntry(kind, id, value));
+        recordStagedReference(kind, id, value, false);
+    }
+
+    private void recordStagedReference(ReferenceKind kind, int id, String value, boolean reconciled) {
+        stagedReferences.add(new StagedMappingEntry(kind, id, value, reconciled));
         if (id > 0) {
             stagedMaxima.merge(kind, id, Math::max);
         }

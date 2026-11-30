@@ -13,10 +13,12 @@ import net.coreprotect.database.logger.ItemLogger;
 
 class ItemTransactionProcess {
 
-    static void process(ConsumerWriteBatch preparedStmt, int batchCount, int processId, int id, int forceData, int time, int offset, String user, Object object, boolean lastRun) {
+    static final long NOT_DEFERRED = -1L;
+
+    static long process(ConsumerWriteBatch preparedStmt, int batchCount, int processId, int id, int forceData, int time, int offset, String user, Object object, boolean lastRun) {
         if (object instanceof ItemLogger.PreparedTransaction) {
             ((ItemLogger.PreparedTransaction) object).log(preparedStmt, batchCount, user);
-            return;
+            return 0L;
         }
         if (object instanceof Location) {
             Location location = (Location) object;
@@ -25,19 +27,21 @@ class ItemTransactionProcess {
             synchronized (Queue.class) {
                 Integer generation = ConfigHandler.loggingItem.get(loggingItemId);
                 if (generation == null || generation != forceData) {
-                    return;
+                    return NOT_DEFERRED;
                 }
                 int currentTime = (int) (System.currentTimeMillis() / 1000L);
                 if (!lastRun && currentTime <= time) {
                     Queue.queueItemTransaction(user, location, time, offset, forceData);
-                    return;
+                    return (time + 1L) * 1000L;
                 }
                 prepared = ItemLogger.prepare(location, offset, user);
                 Consumer.consumerObjects.get(processId).put(id, prepared);
                 ConfigHandler.loggingItem.remove(loggingItemId, forceData);
             }
             prepared.log(preparedStmt, batchCount, user);
+            return 0L;
         }
+        return NOT_DEFERRED;
     }
 
     static String getLoggingId(String user, Location location) {

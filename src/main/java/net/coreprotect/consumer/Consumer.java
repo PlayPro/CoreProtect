@@ -1129,15 +1129,20 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     }
 
     static void processConsumerBatch(int processId, boolean lastRun) throws InterruptedException {
+        processConsumerBatchWithDeferredUntil(processId, lastRun);
+    }
+
+    private static long processConsumerBatchWithDeferredUntil(int processId, boolean lastRun) throws InterruptedException {
         Lock databaseLock = databaseLifecycle.readLock();
         if (!lockConsumerDatabase(databaseLock)) {
-            return;
+            return -1L;
         }
+        long deferredReadyAtMillis = -1L;
         try {
             if (databaseReloadPaused || isPaused || persistenceHalted || isShutdownDrainStopped()) {
-                return;
+                return -1L;
             }
-            Process.processConsumer(processId, lastRun);
+            deferredReadyAtMillis = Process.processConsumerWithDeferredUntil(processId, lastRun);
             if (!databaseReloadPaused && !isPaused && !isPersistenceHalted() && !isShutdownDrainStopped()) {
                 flushRollbackUpdatesOnce();
             }
@@ -1147,6 +1152,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 databaseLock.unlock();
             }
         }
+        return deferredReadyAtMillis;
     }
 
     public static int flushRollbackUpdatesOnce() {
@@ -1374,6 +1380,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         boolean lastRun = false;
         boolean[] drained = { true, true };
         boolean[] stalled = { false, false };
+        long deferredReadyAtMillis = -1L;
 
         synchronized (rollbackQueueAdmissionLock) {
             if (!isPersistenceHalted() && !isShutdownDrainStopped()) {
@@ -1426,6 +1433,11 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                     }
                     boolean hasBacklog = lastRun || !drained[0] || !drained[1] || hasPendingConsumerData();
                     long delayMillis = consumerDelay(hasBacklog, stalled[0] || stalled[1]);
+                    if (hasBacklog && deferredReadyAtMillis > 0L) {
+                        long remainingMillis = deferredReadyAtMillis - System.currentTimeMillis();
+                        long boundedDeferredDelay = remainingMillis <= 0L ? 0L : Math.min(delayMillis, remainingMillis + 5L);
+                        delayMillis = Math.min(delayMillis, boundedDeferredDelay);
+                    }
                     if (delayMillis > 0L) {
                         synchronized (consumerDelayMonitor) {
                             if (!isShutdownDrainStopped() && !DuckDBRecovery.isPending()) {
@@ -1438,22 +1450,27 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                     }
                     int beforeSize = getConsumerSize(process_id);
                     int beforeRollbackSize = rollbackUpdateQueue.size();
+                    long batchDeferredReadyAtMillis = -1L;
                     try {
-                        processConsumerBatch(process_id, lastRun);
+                        batchDeferredReadyAtMillis = processConsumerBatchWithDeferredUntil(process_id, lastRun);
                     }
                     finally {
                         int afterSize = getConsumerSize(process_id);
                         int afterRollbackSize = rollbackUpdateQueue.size();
                         drained[process_id] = afterSize == 0 && afterRollbackSize == 0;
-                        boolean madeProgress = (beforeSize > 0 && afterSize < beforeSize)
-                                || (beforeRollbackSize > 0 && afterRollbackSize < beforeRollbackSize);
+                        boolean deferredOnly = batchDeferredReadyAtMillis > 0L;
+                        boolean batchMadeProgress = beforeSize > 0 && afterSize < beforeSize && !deferredOnly;
+                        boolean rollbackMadeProgress = beforeRollbackSize > 0 && afterRollbackSize < beforeRollbackSize;
+                        boolean madeProgress = batchMadeProgress || rollbackMadeProgress;
                         if (madeProgress) {
                             stalled[0] = false;
                             stalled[1] = false;
+                            deferredReadyAtMillis = -1L;
                         }
                         else {
-                            stalled[process_id] = (beforeSize > 0 && afterSize >= beforeSize)
+                            stalled[process_id] = (beforeSize > 0 && (afterSize >= beforeSize || deferredOnly))
                                     || (beforeRollbackSize > 0 && afterRollbackSize >= beforeRollbackSize);
+                            deferredReadyAtMillis = deferredOnly ? batchDeferredReadyAtMillis : -1L;
                         }
                     }
                 }

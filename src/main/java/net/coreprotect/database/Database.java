@@ -509,18 +509,30 @@ public class Database extends Queue {
         if (!databaseAccessAllowed(force)) {
             return null;
         }
-        if (ConfigHandler.databaseType.isSQLite() && Consumer.transacting && onlyCheckTransacting) {
-            Consumer.interrupt = true;
-        }
+        interruptConsumerIfTransacting(onlyCheckTransacting);
         try {
             long started = System.nanoTime();
-            while (sqlitePaused(force, onlyCheckTransacting)) {
-                if (!databaseAccessAllowed(force) || (System.nanoTime() - started) / 1_000_000L >= waitTime) {
+            long waitNanos = waitTime > 0 ? (long) waitTime * 1_000_000L : 0L;
+            boolean[] pausedAbort = new boolean[1];
+            while (true) {
+                while (sqlitePaused(force, onlyCheckTransacting)) {
+                    interruptConsumerIfTransacting(onlyCheckTransacting);
+                    if (!databaseAccessAllowed(force) || System.nanoTime() - started >= waitNanos) {
+                        return null;
+                    }
+                    Thread.sleep(1L);
+                }
+                pausedAbort[0] = false;
+                Connection connection = openRegisteredConnection(force, onlyCheckTransacting, true, pausedAbort);
+                if (connection != null || !pausedAbort[0]) {
+                    return connection;
+                }
+                if (!databaseAccessAllowed(force) || waitTime <= 0 || System.nanoTime() - started >= waitNanos) {
                     return null;
                 }
+                interruptConsumerIfTransacting(onlyCheckTransacting);
                 Thread.sleep(1L);
             }
-            return openRegisteredConnection(force, onlyCheckTransacting, true);
         }
         catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
@@ -541,18 +553,35 @@ public class Database extends Queue {
         return null;
     }
 
+    private static void interruptConsumerIfTransacting(boolean onlyCheckTransacting) {
+        if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isSQLite() && Consumer.transacting && onlyCheckTransacting) {
+            Consumer.interrupt = true;
+        }
+    }
+
     private static boolean databaseAccessAllowed(boolean force) {
         return !Consumer.isDatabaseReloadBlocked() && (force || (!ConfigHandler.converterRunning && !ConfigHandler.purgeRunning));
     }
 
-    private static boolean sqlitePaused(boolean force, boolean onlyCheckTransacting) {
-        return !force && ConfigHandler.databaseType.isSQLite() && Consumer.isPaused && (Consumer.transacting || !onlyCheckTransacting);
+    static boolean sqlitePaused(boolean force, boolean onlyCheckTransacting) {
+        return !force && ConfigHandler.databaseType != null && ConfigHandler.databaseType.isSQLite() && Consumer.isPaused && (Consumer.transacting || !onlyCheckTransacting);
     }
 
     private static Connection openRegisteredConnection(boolean force, boolean onlyCheckTransacting, boolean publishReachability) throws Exception {
+        return openRegisteredConnection(force, onlyCheckTransacting, publishReachability, null);
+    }
+
+    private static Connection openRegisteredConnection(boolean force, boolean onlyCheckTransacting, boolean publishReachability, boolean[] pausedAbort) throws Exception {
         Consumer.lockDatabaseAccess();
         try {
-            if (!databaseAccessAllowed(force) || sqlitePaused(force, onlyCheckTransacting)) {
+            if (!databaseAccessAllowed(force)) {
+                return null;
+            }
+            if (sqlitePaused(force, onlyCheckTransacting)) {
+                interruptConsumerIfTransacting(onlyCheckTransacting);
+                if (pausedAbort != null) {
+                    pausedAbort[0] = true;
+                }
                 return null;
             }
             DatabaseType databaseType = ConfigHandler.databaseType;

@@ -712,7 +712,13 @@ public class Process {
                                     BlockBreakProcess.process(writeBatch, writeBatch, i, processId, id, blockType, blockData, replaceType, forceData, user, object, (String) data[7]);
                                     break;
                                 case Process.BLOCK_PLACE:
-                                    BlockPlaceProcess.process(writeBatch, writeBatch, i, blockType, blockData, replaceType, replaceData, forceData, user, object, (String) data[7], (String) data[8]);
+                                    Object placeDetail = QueuePayload.detail(payload);
+                                    if (placeDetail instanceof String) {
+                                        BlockPlaceProcess.process(writeBatch, writeBatch, i, blockType, blockData, replaceType, replaceData, forceData, user, object, (String) data[7], (String) data[8], (String) placeDetail);
+                                    }
+                                    else {
+                                        BlockPlaceProcess.process(writeBatch, writeBatch, i, blockType, blockData, replaceType, replaceData, forceData, user, object, (String) data[7], (String) data[8]);
+                                    }
                                     break;
                                 case Process.SIGN_TEXT:
                                     SignTextProcess.process(writeBatch, i, processId, id, forceData, user, object, replaceData, blockData);
@@ -844,7 +850,13 @@ public class Process {
                                     EntitySpawnProcess.process(statement, object, forceData);
                                     break;
                                 case Process.NATURAL_BLOCK_BREAK:
-                                    NaturalBlockBreakProcess.process(statement, writeBatch, i, processId, id, user, object, blockType, blockData, (String) data[7]);
+                                    String deferredArtName = data.length > 8 && data[8] instanceof String ? (String) data[8] : null;
+                                    if (deferredArtName != null) {
+                                        NaturalBlockBreakProcess.process(statement, writeBatch, i, processId, id, user, object, blockType, blockData, (String) data[7], deferredArtName);
+                                    }
+                                    else {
+                                        NaturalBlockBreakProcess.process(statement, writeBatch, i, processId, id, user, object, blockType, blockData, (String) data[7]);
+                                    }
                                     break;
                                 case Process.MATERIAL_INSERT:
                                     ConfigHandler.insertQueuedIdentifier(writeBatch, statement, ReferenceKind.MATERIAL, i, object, forceData);

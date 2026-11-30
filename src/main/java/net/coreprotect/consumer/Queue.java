@@ -176,7 +176,11 @@ public class Queue {
     }
 
     public static void queueBlockBreak(String user, BlockState block, Material type, String blockData, int extraData) {
-        queueBlockBreak(user, block, type, blockData, null, extraData, 0);
+        queueBlockBreak(user, block, type, blockData, null, extraData, 0, null);
+    }
+
+    public static void queueBlockBreak(String user, BlockState block, Material type, String blockData, int extraData, String deferredArtName) {
+        queueBlockBreak(user, block, type, blockData, null, extraData, 0, deferredArtName);
     }
 
     protected static void queueBlockBreakValidate(final String user, final Block block, final BlockState blockState, final Material type, final String blockData, final int extraData, int ticks) {
@@ -193,10 +197,15 @@ public class Queue {
     }
 
     public static void queueBlockBreak(String user, BlockState block, Material type, String blockData, Material breakType, int extraData, int blockNumber) {
+        queueBlockBreak(user, block, type, blockData, breakType, extraData, blockNumber, null);
+    }
+
+    private static void queueBlockBreak(String user, BlockState block, Material type, String blockData, Material breakType, int extraData, int blockNumber, String deferredArtName) {
         boolean matchingMaterial = type != null && block != null && type == block.getType();
         if (matchingMaterial && type == Material.SPAWNER && block instanceof CreatureSpawner) { // Mob spawner
             CreatureSpawner mobSpawner = (CreatureSpawner) block;
-            extraData = EntityUtils.getSpawnerType(mobSpawner.getSpawnedType());
+            EntityType spawnedType = mobSpawner.getSpawnedType();
+            extraData = spawnedType != null ? EntityUtils.getEntityId(spawnedType) : 0;
         }
         else if (matchingMaterial && BlockGroup.LOGGED_BY_LOWER_HALF.contains(type)) { // Double plant
             if (block.getBlockData() instanceof Bisected) {
@@ -222,10 +231,15 @@ public class Queue {
             }
         }
 
-        queueStandardData(new Object[] { null, Process.BLOCK_BREAK, type, extraData, breakType, 0, blockNumber, blockData }, new String[] { user, null }, block, false, Consumer.reserveConsumer());
+        Object detail = (extraData < 0 && type == Material.PAINTING && deferredArtName != null && !deferredArtName.isEmpty()) ? deferredArtName : null;
+        queueStandardData(new Object[] { null, Process.BLOCK_BREAK, type, extraData, breakType, 0, blockNumber, blockData }, new String[] { user, null }, block, false, detail, Consumer.reserveConsumer());
     }
 
     public static void queueBlockPlace(String user, BlockState blockLocation, Material blockType, BlockState blockReplaced, Material forceType, int forceD, int forceData, String blockData) {
+        queueBlockPlace(user, blockLocation, blockType, blockReplaced, forceType, forceD, forceData, blockData, null);
+    }
+
+    public static void queueBlockPlace(String user, BlockState blockLocation, Material blockType, BlockState blockReplaced, Material forceType, int forceD, int forceData, String blockData, String deferredArtName) {
         // If force_data equals "1", current block data will be used in consumer.
         Material type = blockType;
         int data = 0;
@@ -234,7 +248,8 @@ public class Queue {
 
         if (type == Material.SPAWNER && (forceType == null || forceType == type) && blockLocation instanceof CreatureSpawner && blockLocation.getType() == type) { // Mob spawner
             CreatureSpawner mobSpawner = (CreatureSpawner) blockLocation;
-            data = EntityUtils.getSpawnerType(mobSpawner.getSpawnedType());
+            EntityType spawnedType = mobSpawner.getSpawnedType();
+            data = spawnedType != null ? EntityUtils.getEntityId(spawnedType) : 0;
             forceData = 1;
         }
 
@@ -258,9 +273,15 @@ public class Queue {
             forceData = 1;
         }
 
+        Object detail = null;
         if (forceD != -1) {
             data = forceD;
             forceData = 1;
+        }
+        else if (type == Material.PAINTING && deferredArtName != null && !deferredArtName.isEmpty()) {
+            data = -1;
+            forceData = 1;
+            detail = deferredArtName;
         }
 
         String replacedBlockData = null;
@@ -268,7 +289,7 @@ public class Queue {
             replacedBlockData = blockReplaced.getBlockData().getAsString();
         }
 
-        queueStandardData(new Object[] { null, Process.BLOCK_PLACE, type, data, replaceType, replaceData, forceData, blockData, replacedBlockData }, new String[] { user, null }, blockLocation, false, Consumer.reserveConsumer());
+        queueStandardData(new Object[] { null, Process.BLOCK_PLACE, type, data, replaceType, replaceData, forceData, blockData, replacedBlockData }, new String[] { user, null }, blockLocation, false, detail, Consumer.reserveConsumer());
     }
 
     protected static void queueBlockPlaceDelayed(final String user, final Location placed, final Material type, final String blockData, final BlockState replaced, int ticks) {
@@ -547,12 +568,19 @@ public class Queue {
     }
 
     public static void queueNaturalBlockBreak(String user, BlockState block, Block relative, Material type, String blockData, int data) {
+        queueNaturalBlockBreak(user, block, relative, type, blockData, data, null);
+    }
+
+    public static void queueNaturalBlockBreak(String user, BlockState block, Block relative, Material type, String blockData, int data, String deferredArtName) {
         List<BlockState> blockStates = new ArrayList<>();
         if (relative != null) {
             blockStates.add(relative.getState());
         }
 
-        queueStandardData(new Object[] { null, Process.NATURAL_BLOCK_BREAK, type, data, null, 0, 0, blockData }, new String[] { user, null }, block, false, blockStates, Consumer.reserveConsumer());
+        Object[] row = (data < 0 && type == Material.PAINTING && deferredArtName != null && !deferredArtName.isEmpty())
+                ? new Object[] { null, Process.NATURAL_BLOCK_BREAK, type, data, null, 0, 0, blockData, deferredArtName }
+                : new Object[] { null, Process.NATURAL_BLOCK_BREAK, type, data, null, 0, 0, blockData };
+        queueStandardData(row, new String[] { user, null }, block, false, blockStates, Consumer.reserveConsumer());
     }
 
     public static boolean queuePlayerChat(Player player, String message, long timestamp, boolean cancelled) {

@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 import org.bukkit.Bukkit;
@@ -361,13 +362,26 @@ public class RollbackRestoreCommand {
                             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(phrase));
                             return;
                         }
+                        final Consumer.RollbackClaim rollbackClaim = Consumer.consumeRollbackClaim(player.getName());
+                        final AtomicBoolean rollbackReleased = new AtomicBoolean(false);
+                        final Runnable releaseRollback = () -> {
+                            if (!rollbackReleased.compareAndSet(false, true)) {
+                                return;
+                            }
+                            if (rollbackClaim != null) {
+                                rollbackClaim.release();
+                            }
+                            else {
+                                Consumer.releaseRollback(player2.getName());
+                            }
+                        };
 
                         class BasicThread2 implements Runnable {
                             @Override
                             public void run() {
                                 LookupThrottle.Claim claim = LookupThrottle.acquire(player, 100);
                                 if (claim == null) {
-                                    Consumer.releaseRollback(player.getName());
+                                    releaseRollback.run();
                                     Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
                                     return;
                                 }
@@ -376,7 +390,7 @@ public class RollbackRestoreCommand {
                                         : null;
                                 if (savedRollback != null && (!operationOrigin.isCurrent(player2, ConfigHandler.savedRollbackStore())
                                         || !ConfigHandler.savedRollbackStore().isOriginCurrent(player2, savedRollback))) {
-                                    Consumer.releaseRollback(player2.getName());
+                                    releaseRollback.run();
                                     claim.close();
                                     return;
                                 }
@@ -385,7 +399,7 @@ public class RollbackRestoreCommand {
                                             !ConfigHandler.savedRollbackStore().isOriginCurrent(player2, savedRollback)
                                                     || !operationOrigin.isCurrent(player2, ConfigHandler.savedRollbackStore()));
                                     if (!operationOrigin.isCurrent(player2, ConfigHandler.savedRollbackStore())) {
-                                        Consumer.releaseRollback(player2.getName());
+                                        releaseRollback.run();
                                         claim.close();
                                         return;
                                     }
@@ -493,7 +507,7 @@ public class RollbackRestoreCommand {
                                                     }
                                                 }
                                                 finally {
-                                                    Consumer.releaseRollback(player2.getName());
+                                                    releaseRollback.run();
                                                     claim.close();
                                                 }
                                             };
@@ -526,7 +540,7 @@ public class RollbackRestoreCommand {
                                     ErrorReporter.report(e);
                                 }
                                 finally {
-                                    Consumer.releaseRollback(player2.getName());
+                                    releaseRollback.run();
                                     claim.close();
                                 }
                             }
@@ -535,7 +549,7 @@ public class RollbackRestoreCommand {
                             new Thread(new BasicThread2()).start();
                         }
                         catch (RuntimeException | Error e) {
-                            Consumer.releaseRollback(player.getName());
+                            releaseRollback.run();
                             throw e;
                         }
                     }

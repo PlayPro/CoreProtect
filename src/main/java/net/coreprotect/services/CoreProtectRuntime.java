@@ -19,6 +19,7 @@ import java.sql.ShardingKey;
 import java.sql.Statement;
 import java.sql.Struct;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +70,8 @@ public final class CoreProtectRuntime {
 
     private static final Logger FALLBACK_LOGGER = Logger.getLogger(CoreProtectRuntime.class.getName());
     private static final CoreProtectRuntime FALLBACK_RUNTIME = new CoreProtectRuntime(null, FALLBACK_LOGGER, true, true);
+    private static final Object LEGACY_ROLLBACK_TOKEN = new Object();
+    private static final ThreadLocal<AutomaticRecoveryScope> AUTOMATIC_RECOVERY_SCOPE = new ThreadLocal<>();
     private static volatile CoreProtectRuntime activeRuntime;
 
     private final CoreProtect plugin;
@@ -94,6 +97,7 @@ public final class CoreProtectRuntime {
     private RetainedDatabaseLockTarget retainedDatabaseLockTarget;
     private boolean databaseReloadPaused;
     private volatile boolean databaseReloadRunning;
+    private volatile boolean reloadDatabaseCutoverStarted;
     private boolean databaseReloadBlockedForShutdown;
     private boolean backgroundPurgeRunning;
     private boolean backgroundPurgePausesPersistence;
@@ -206,6 +210,23 @@ public final class CoreProtectRuntime {
             return !shuttingDown && !operationGate.isAdmissionClosed()
                     && !databaseReopenRequired && !operationGate.consumerCleanupPending
                     && !operationGate.maintenanceClaimed && !operationGate.isMaintenanceDrainingLocked();
+        }
+    }
+
+    public boolean canAllocateInMemoryIdentifier() {
+        synchronized (operationMonitor) {
+            if ((shuttingDown || operationGate.isAdmissionClosed() || operationGate.consumerCleanupPending)
+                    && !runtimeFlags.isShutdownDrainRunning()
+                    && !ConfigHandler.shutdownDrainRunning) {
+                return false;
+            }
+            if (operationGate.maintenanceClaimed
+                    && (operationGate.activeMaintenanceKind == MaintenanceKind.RELOAD
+                            || operationGate.activeMaintenanceKind == MaintenanceKind.MIGRATION
+                            || operationGate.activeMaintenanceKind == MaintenanceKind.CONVERTER)) {
+                return false;
+            }
+            return true;
         }
     }
 
@@ -1099,6 +1120,7 @@ public final class CoreProtectRuntime {
             operationGate.activeRollbackOperations++;
             if (ownerKey != null) {
                 operationGate.activeRollbackOwners.add(ownerKey);
+                operationGate.activeRollbackOwnerTokens.put(ownerKey, claim);
                 if (syncLegacyGlobals) {
                     ConfigHandler.activeRollbacks.put(ownerKey, true);
                 }
@@ -1225,6 +1247,7 @@ public final class CoreProtectRuntime {
         boolean finishDeferred = false;
         synchronized (operationMonitor) {
             if (ownerKey != null) {
+                operationGate.activeRollbackOwnerTokens.remove(ownerKey);
                 boolean removed = operationGate.activeRollbackOwners.remove(ownerKey);
                 if (removed && operationGate.activeRollbackOperations > 0) {
                     operationGate.activeRollbackOperations--;
@@ -1526,14 +1549,57 @@ public final class CoreProtectRuntime {
             operationGate.activeRollbackOperations++;
             if (ownerKey != null) {
                 operationGate.activeRollbackOwners.add(ownerKey);
+                operationGate.activeRollbackOwnerTokens.put(ownerKey, LEGACY_ROLLBACK_TOKEN);
             }
             operationMonitor.notifyAll();
             return OperationStartResult.STARTED;
         }
     }
 
+    public ClaimOutcome claimLegacyRollback(String ownerKey, boolean requiresPersistence) {
+        synchronized (operationMonitor) {
+            if (shuttingDown || operationGate.isAdmissionClosed() || operationGate.consumerCleanupPending) {
+                return new ClaimOutcome(null, OperationStartResult.INTERRUPTED);
+            }
+            if (requiresPersistence && isEffectivePersistenceHaltedLocked()) {
+                return new ClaimOutcome(null, OperationStartResult.PERSISTENCE_HALTED);
+            }
+            if (databaseReopenRequired) {
+                return new ClaimOutcome(null, OperationStartResult.RELOAD_RUNNING);
+            }
+            if (operationGate.maintenanceClaimed || operationGate.isMaintenanceDrainingLocked()) {
+                return new ClaimOutcome(null, maintenanceContentionCode(operationGate.activeMaintenanceKind));
+            }
+            if (ownerKey != null && operationGate.activeRollbackOwners.contains(ownerKey)) {
+                return new ClaimOutcome(null, OperationStartResult.ROLLBACK_RUNNING);
+            }
+            OperationClaim claim = new OperationClaim(OperationKind.ROLLBACK, null, ownerKey);
+            operationGate.activeRollbackOperations++;
+            if (ownerKey != null) {
+                operationGate.activeRollbackOwners.add(ownerKey);
+                operationGate.activeRollbackOwnerTokens.put(ownerKey, claim);
+            }
+            operationMonitor.notifyAll();
+            return new ClaimOutcome(claim, OperationStartResult.STARTED);
+        }
+    }
+
     public void endLegacyRollback(String ownerKey) {
         releaseRollbackOwner(ownerKey);
+    }
+
+    public void markReloadDatabaseCutover() {
+        reloadDatabaseCutoverStarted = true;
+    }
+
+    public static boolean isAutomaticRecoveryInitializationActive() {
+        AutomaticRecoveryScope scope = AUTOMATIC_RECOVERY_SCOPE.get();
+        return scope != null && scope.active;
+    }
+
+    public static ConfigHandler.ReloadSnapshot automaticRecoverySnapshot() {
+        AutomaticRecoveryScope scope = AUTOMATIC_RECOVERY_SCOPE.get();
+        return scope != null ? scope.snapshot : null;
     }
 
     public boolean isLegacyShutdownSignalDone() {
@@ -1559,6 +1625,7 @@ public final class CoreProtectRuntime {
             operationGate.activeMaintenanceKind = null;
             operationGate.activeRollbackOperations = 0;
             operationGate.activeRollbackOwners.clear();
+            operationGate.activeRollbackOwnerTokens.clear();
             operationGate.pendingRollbackPublications = 0L;
             commandBusyState.setPurgeRunning(false);
             shutdownSignal.complete(null);
@@ -1834,6 +1901,7 @@ public final class CoreProtectRuntime {
                 return false;
             }
             resumePersistence = false;
+            reloadDatabaseCutoverStarted = false;
             ConfigHandler.ReloadSnapshot previousSnapshot = ConfigHandler.captureReloadSnapshot();
             boolean initialized;
             try {
@@ -1842,8 +1910,10 @@ public final class CoreProtectRuntime {
             catch (CancellationException e) {
                 boolean abortFence;
                 synchronized (operationMonitor) {
-                    abortFence = shuttingDown || operationGate.isAdmissionClosed() || databaseReloadBlockedForShutdown
-                            || databaseReopenRequired;
+                    boolean cutoverOrUnsafe = databaseReopenRequired || reloadDatabaseCutoverStarted;
+                    abortFence = cutoverOrUnsafe
+                            && (shuttingDown || operationGate.isAdmissionClosed() || databaseReloadBlockedForShutdown
+                                    || databaseReopenRequired);
                     if (abortFence) {
                         this.databaseHandle = null;
                         this.retainedDatabaseLockTarget = null;
@@ -2016,6 +2086,7 @@ public final class CoreProtectRuntime {
                 return ReloadOutcome.failure(Phrase.RELOAD_FAILED, null);
             }
             ConfigHandler.ReloadSnapshot before = ConfigHandler.captureReloadSnapshot();
+            reloadDatabaseCutoverStarted = false;
             initAttempted = true;
             boolean initialized = ConfigHandler.performInitialization(false);
             if (!initialized) {
@@ -2095,6 +2166,25 @@ public final class CoreProtectRuntime {
                 clearRollbackSessionsIfSyncLegacy();
             }
             return ReloadOutcome.failure(Phrase.RELOAD_FAILED, e);
+        }
+        catch (CancellationException e) {
+            boolean abortFence;
+            synchronized (operationMonitor) {
+                boolean cutoverOrUnsafe = databaseReopenRequired || reloadDatabaseCutoverStarted;
+                abortFence = initAttempted && cutoverOrUnsafe
+                        && (shuttingDown || operationGate.isAdmissionClosed() || databaseReloadBlockedForShutdown
+                                || databaseReopenRequired || claim.isCancellationRequested());
+                if (abortFence) {
+                    this.databaseHandle = null;
+                    this.retainedDatabaseLockTarget = null;
+                    applyDatabaseReopenFenceLocked(null);
+                }
+            }
+            if (abortFence) {
+                clearRollbackSessionsIfSyncLegacy();
+                Database.closeConnection();
+            }
+            throw e;
         }
         catch (RuntimeException e) {
             if (initAttempted) {
@@ -2222,7 +2312,9 @@ public final class CoreProtectRuntime {
             // Immediately null closed DB handles so reopen failures never leave stale handles (M1-15b).
             this.databaseHandle = null;
 
-            ConfigHandler.ReloadSnapshot candidateSnapshot = backend.loadCandidateSnapshot();
+            ConfigHandler.ReloadSnapshot candidateSnapshot = (automaticRecovery && previousSnapshot != null)
+                    ? previousSnapshot
+                    : backend.loadCandidateSnapshot();
             claim.requireContinuing();
             Long retainedTime = ownedLockTarget != null && ownedLockTarget.matchesSnapshot(candidateSnapshot)
                     ? ownedLockTarget.lockTime()
@@ -2328,11 +2420,27 @@ public final class CoreProtectRuntime {
             }
             Database.closeConnection();
             claim.requireContinuing();
-            if (!ConfigHandler.performInitialization(false)) {
+            reloadDatabaseCutoverStarted = false;
+            boolean initialized;
+            if (automaticRecovery) {
+                AUTOMATIC_RECOVERY_SCOPE.set(new AutomaticRecoveryScope(true, previousSnapshot));
+                try {
+                    initialized = ConfigHandler.performInitialization(false);
+                }
+                finally {
+                    AUTOMATIC_RECOVERY_SCOPE.remove();
+                }
+            }
+            else {
+                initialized = ConfigHandler.performInitialization(false);
+            }
+            if (!initialized) {
                 throw new IllegalStateException("Database reopen initialization failed");
             }
             validateActiveDatabaseHealth();
-            ConfigHandler.ReloadSnapshot nextSnapshot = ConfigHandler.captureReloadSnapshot();
+            ConfigHandler.ReloadSnapshot nextSnapshot = (automaticRecovery && previousSnapshot != null)
+                    ? previousSnapshot
+                    : ConfigHandler.captureReloadSnapshot();
             boolean[] fenceApplied = { false };
             boolean fenceValid = DuckDBRecovery.releaseRuntimeFence(!automaticRecovery, beforeUnpause -> {
                 synchronized (operationMonitor) {
@@ -2647,6 +2755,7 @@ public final class CoreProtectRuntime {
         private int activeDatabaseReads;
         private int activeRollbackOperations;
         private final Set<String> activeRollbackOwners = new HashSet<>();
+        private final Map<String, Object> activeRollbackOwnerTokens = new HashMap<>();
         private long pendingRollbackPublications;
         private boolean consumerCleanupPending;
 
@@ -2702,6 +2811,7 @@ public final class CoreProtectRuntime {
             activeDatabaseReads = 0;
             activeRollbackOperations = 0;
             activeRollbackOwners.clear();
+            activeRollbackOwnerTokens.clear();
             pendingRollbackPublications = 0L;
             consumerCleanupPending = false;
         }
@@ -2851,10 +2961,12 @@ public final class CoreProtectRuntime {
             boolean finishDeferredShutdown;
             synchronized (operationMonitor) {
                 if (kind == OperationKind.ROLLBACK) {
-                    if (operationGate.activeRollbackOperations > 0) {
+                    boolean ownsOperation = ownerKey == null || operationGate.activeRollbackOwnerTokens.get(ownerKey) == this;
+                    if (ownsOperation && operationGate.activeRollbackOperations > 0) {
                         operationGate.activeRollbackOperations--;
                     }
-                    if (ownerKey != null) {
+                    if (ownerKey != null && ownsOperation) {
+                        operationGate.activeRollbackOwnerTokens.remove(ownerKey);
                         operationGate.activeRollbackOwners.remove(ownerKey);
                         if (syncLegacyGlobals) {
                             ConfigHandler.activeRollbacks.remove(ownerKey);
@@ -3198,5 +3310,16 @@ public final class CoreProtectRuntime {
         boolean applyPatches(Object databaseHandle, ConfigHandler.ReloadSnapshot snapshot) throws Exception;
 
         void afterReloadApplied(ConfigHandler.ReloadSnapshot snapshot);
+    }
+
+    private static final class AutomaticRecoveryScope {
+
+        private final boolean active;
+        private final ConfigHandler.ReloadSnapshot snapshot;
+
+        private AutomaticRecoveryScope(boolean active, ConfigHandler.ReloadSnapshot snapshot) {
+            this.active = active;
+            this.snapshot = snapshot;
+        }
     }
 }

@@ -16,6 +16,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -54,6 +55,8 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     private static boolean maintenancePaused = false;
     private static final ReentrantReadWriteLock databaseLifecycle = new ReentrantReadWriteLock(true);
     private static final Object rollbackPurgeGate = new Object();
+    private static final Map<String, Object> activeRollbackTokens = new HashMap<>();
+    private static final ThreadLocal<RollbackClaim> LAST_CLAIMED_ROLLBACK = new ThreadLocal<>();
     private static final Object consumerDelayMonitor = new Object();
     private static long pendingRollbackPublications = 0;
     private static volatile boolean backgroundPurgeRunning = false;
@@ -396,6 +399,8 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         synchronized (rollbackPurgeGate) {
             persistenceHalted = false;
             pendingRollbackPublications = 0;
+            activeRollbackTokens.clear();
+            LAST_CLAIMED_ROLLBACK.remove();
             databaseReloadBlockedForShutdown = false;
             databaseReloadShutdownSignal.complete(null);
             databaseReloadShutdownSignal = new CompletableFuture<>();
@@ -959,6 +964,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
 
     public static OperationStartResult claimRollback(String user, boolean requiresPersistence) {
         synchronized (rollbackPurgeGate) {
+            LAST_CLAIMED_ROLLBACK.remove();
             if (requiresPersistence && persistenceHalted) {
                 return OperationStartResult.PERSISTENCE_HALTED;
             }
@@ -971,19 +977,73 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             if (ConfigHandler.activeRollbacks.containsKey(user)) {
                 return OperationStartResult.ROLLBACK_RUNNING;
             }
-            OperationStartResult runtimeResult = CoreProtectRuntime.active().beginLegacyRollback(user, requiresPersistence);
-            if (runtimeResult != OperationStartResult.STARTED) {
-                return runtimeResult;
+            CoreProtectRuntime.ClaimOutcome runtimeOutcome = CoreProtectRuntime.active().claimLegacyRollback(user, requiresPersistence);
+            if (!runtimeOutcome.isStarted()) {
+                return runtimeOutcome.result();
             }
+            Object token = new Object();
+            activeRollbackTokens.put(user, token);
             ConfigHandler.activeRollbacks.put(user, true);
+            LAST_CLAIMED_ROLLBACK.set(new RollbackClaim(user, token, runtimeOutcome.claim()));
             return OperationStartResult.STARTED;
         }
     }
 
+    public static RollbackClaim consumeRollbackClaim(String user) {
+        RollbackClaim claim = LAST_CLAIMED_ROLLBACK.get();
+        LAST_CLAIMED_ROLLBACK.remove();
+        if (claim != null && Objects.equals(claim.user, user)) {
+            return claim;
+        }
+        return null;
+    }
+
+    public static RollbackClaim claimRollbackHandle(String user, boolean requiresPersistence) {
+        OperationStartResult result = claimRollback(user, requiresPersistence);
+        if (result != OperationStartResult.STARTED) {
+            LAST_CLAIMED_ROLLBACK.remove();
+            return null;
+        }
+        return consumeRollbackClaim(user);
+    }
+
     public static void releaseRollback(String user) {
         synchronized (rollbackPurgeGate) {
+            activeRollbackTokens.remove(user);
             ConfigHandler.activeRollbacks.remove(user);
             CoreProtectRuntime.active().endLegacyRollback(user);
+        }
+    }
+
+    public static final class RollbackClaim {
+
+        private final String user;
+        private final Object token;
+        private final CoreProtectRuntime.OperationClaim runtimeClaim;
+        private final AtomicBoolean released = new AtomicBoolean(false);
+
+        private RollbackClaim(String user, Object token, CoreProtectRuntime.OperationClaim runtimeClaim) {
+            this.user = user;
+            this.token = token;
+            this.runtimeClaim = runtimeClaim;
+        }
+
+        public void release() {
+            if (!released.compareAndSet(false, true)) {
+                return;
+            }
+            synchronized (rollbackPurgeGate) {
+                if (activeRollbackTokens.get(user) == token) {
+                    activeRollbackTokens.remove(user);
+                    ConfigHandler.activeRollbacks.remove(user);
+                }
+                if (runtimeClaim != null) {
+                    runtimeClaim.close();
+                }
+                else {
+                    CoreProtectRuntime.active().endLegacyRollback(user);
+                }
+            }
         }
     }
 

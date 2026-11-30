@@ -77,6 +77,7 @@ import net.coreprotect.database.Database;
 import net.coreprotect.database.DatabaseMappingCache;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBNativeSupport;
+import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.database.RelationalConsumerWriteBatch;
 import net.coreprotect.database.RelationalDatabaseLock;
 import net.coreprotect.database.clickhouse.ClickHouseConsumerWriteBatch;
@@ -1491,12 +1492,20 @@ public class ConfigHandler {
     }
 
     private static void loadConfig() throws Exception {
+        prepareConfigForInitialization();
+        applyLoadedConfig();
+    }
+
+    private static void prepareConfigForInitialization() throws Exception {
         File configFolder = new File(ConfigHandler.path);
         File configFile = new File(configFolder, ConfigFile.CONFIG);
         File[] existingFiles = configFolder.listFiles();
         duckDBFallbackAllowed = !configFile.exists() && (!configFolder.exists() || (existingFiles != null && existingFiles.length == 0));
 
         Config.init();
+    }
+
+    private static void applyLoadedConfig() {
         Path languageDataDir = (ConfigHandler.path != null && !ConfigHandler.path.isBlank())
                 ? Paths.get(ConfigHandler.path)
                 : (CoreProtect.getInstance() != null && CoreProtect.getInstance().getDataFolder() != null
@@ -1589,6 +1598,63 @@ public class ConfigHandler {
         ConfigHandler.sqliteCheckpointIntervalSeconds = effectiveSqliteCheckpointIntervalSeconds(global);
 
         ConfigHandler.loadBlacklist(); // Load the blacklist file if it exists.
+    }
+
+    private static void applyReloadSnapshot(ReloadSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        String previousPrefix = ConfigHandler.prefix;
+        ConfigHandler.databaseType = snapshot.databaseType();
+        ConfigHandler.sqlite = snapshot.sqliteFile();
+        ConfigHandler.duckdb = snapshot.duckdbFile();
+        ConfigHandler.duckdbMemoryLimit = snapshot.duckdbMemoryLimit();
+        ConfigHandler.duckdbThreads = Math.max(1, snapshot.duckdbThreads());
+        ConfigHandler.duckdbMaxTempDirectorySize = snapshot.duckdbMaxTempDirectorySize();
+        ConfigHandler.host = snapshot.mysqlHost();
+        ConfigHandler.port = snapshot.mysqlPort();
+        ConfigHandler.database = snapshot.mysqlDatabase();
+        ConfigHandler.username = snapshot.mysqlUsername();
+        ConfigHandler.password = snapshot.mysqlPassword();
+        ConfigHandler.maximumPoolSize = snapshot.maximumPoolSize();
+        ConfigHandler.prefix = snapshot.tablePrefix();
+        ConfigHandler.sqliteCheckpointIntervalSeconds = snapshot.sqliteCheckpointIntervalSeconds();
+        if (!Objects.equals(previousPrefix, ConfigHandler.prefix)) {
+            invalidateMappingCache(previousPrefix);
+        }
+
+        Config global = Config.getGlobal();
+        if (global != null) {
+            if (snapshot.databaseType() != null) {
+                global.DATABASE_TYPE = snapshot.databaseType().name().toLowerCase(Locale.ROOT);
+                global.MYSQL = snapshot.databaseType().isMySQL();
+            }
+            global.SQLITE_FILE = snapshot.sqliteFile();
+            global.DUCKDB_FILE = snapshot.duckdbFile();
+            global.DUCKDB_MEMORY_LIMIT = snapshot.duckdbMemoryLimit();
+            global.DUCKDB_THREADS = Math.max(1, snapshot.duckdbThreads());
+            global.DUCKDB_MAX_TEMP_DIRECTORY_SIZE = snapshot.duckdbMaxTempDirectorySize();
+            global.DUCKDB_CONSUMER_DELAY = snapshot.duckdbConsumerDelayMillis();
+            global.CLICKHOUSE_HOST = snapshot.clickhouseHost();
+            global.CLICKHOUSE_PORT = snapshot.clickhousePort();
+            global.CLICKHOUSE_DATABASE = snapshot.clickhouseDatabase();
+            global.CLICKHOUSE_USERNAME = snapshot.clickhouseUsername();
+            global.CLICKHOUSE_PASSWORD = snapshot.clickhousePassword();
+            global.CLICKHOUSE_TLS = snapshot.clickhouseTls();
+            global.CLICKHOUSE_CONSUMER_DELAY = snapshot.clickhouseConsumerDelayMillis();
+            global.MYSQL_HOST = snapshot.mysqlHost();
+            global.MYSQL_PORT = snapshot.mysqlPort();
+            global.MYSQL_DATABASE = snapshot.mysqlDatabase();
+            global.MYSQL_USERNAME = snapshot.mysqlUsername();
+            global.MYSQL_PASSWORD = snapshot.mysqlPassword();
+            global.ENABLE_SSL = snapshot.mysqlUseSsl();
+            global.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL = snapshot.mysqlAllowPublicKeyRetrieval();
+            global.MAXIMUM_POOL_SIZE = snapshot.maximumPoolSize();
+            global.PREFIX = snapshot.tablePrefix();
+            global.DISABLE_WAL = snapshot.disableWal();
+            global.DATABASE_LOCK = snapshot.databaseLockEnabled();
+            global.SQLITE_CHECKPOINT_INTERVAL_SECONDS = snapshot.sqliteCheckpointIntervalSeconds();
+        }
     }
 
     public static int effectiveSqliteCheckpointIntervalSeconds(Config global) {
@@ -2412,21 +2478,39 @@ public class ConfigHandler {
         if (cached != null) {
             return cached;
         }
-        if (create && activeTx == null && !Process.isConsumerWriteFailurePropagationActive()
-                && !Consumer.isConsumerThread()
-                && CoreProtectRuntime.hasBoundActiveRuntime() && !CoreProtectRuntime.active().canAcquireUnscopedRead()
-                && !Consumer.isWriteLockedByCurrentThread()) {
+        if (databaseType == null) {
             return -1;
         }
-        if (!Consumer.tryLockDatabaseAccess()) {
-            return -1;
+        boolean clickHouse = databaseType.isClickHouse();
+        boolean scopedWrite = activeTx != null
+                || Process.isConsumerWriteFailurePropagationActive()
+                || Consumer.isConsumerThread()
+                || Consumer.isWriteLockedByCurrentThread();
+        if (clickHouse) {
+            if (create && !scopedWrite
+                    && CoreProtectRuntime.hasBoundActiveRuntime() && !CoreProtectRuntime.active().canAcquireUnscopedRead()) {
+                return -1;
+            }
+            if (!Consumer.tryLockDatabaseAccess()) {
+                return -1;
+            }
+            try {
+                return resolveMissingIdentifierId(store, value, create);
+            }
+            finally {
+                Consumer.unlockDatabaseAccess();
+            }
         }
-        try {
-            return resolveMissingIdentifierId(store, value, create);
+        if (create && !scopedWrite) {
+            if (CoreProtectRuntime.hasBoundActiveRuntime() && !CoreProtectRuntime.active().canAllocateInMemoryIdentifier()) {
+                return -1;
+            }
+            if ((Consumer.isDatabaseReloadBlocked() || Consumer.isDatabaseReloadRunning() || Consumer.isDatabaseReloadPaused())
+                    && !DuckDBRecovery.isPending()) {
+                return -1;
+            }
         }
-        finally {
-            Consumer.unlockDatabaseAccess();
-        }
+        return resolveMissingIdentifierId(store, value, create);
     }
 
     private static int resolveMissingIdentifierId(IdentifierStore store, String value, boolean create) {
@@ -2975,14 +3059,40 @@ public class ConfigHandler {
         Database.closeConnection();
     }
 
-    public static boolean performInitialization(boolean startup) {
-        try {
-            BukkitAdapter.loadAdapter();
-            SpigotAdapter.loadAdapter();
-            PaperAdapter.loadAdapter();
-            BlockGroup.initialize();
+    private static ServerStateSnapshot captureServerStateSnapshotIfAvailable() {
+        if (Bukkit.getServer() == null) {
+            return new ServerStateSnapshot(Collections.emptyList(), Collections.emptyList());
+        }
+        return supplyOnPrimaryThread(ConfigHandler::captureServerStateSnapshot);
+    }
 
-            ConfigHandler.loadConfig(); // Load (or create) the configuration file.
+    public static boolean performInitialization(boolean startup) {
+        boolean databaseCutoverStarted = false;
+        ServerStateSnapshot snapshot;
+        try {
+            boolean automaticRecovery = !startup && CoreProtectRuntime.isAutomaticRecoveryInitializationActive();
+            if (automaticRecovery) {
+                duckDBFallbackAllowed = false;
+                applyReloadSnapshot(CoreProtectRuntime.automaticRecoverySnapshot());
+            }
+            else {
+                BukkitAdapter.loadAdapter();
+                SpigotAdapter.loadAdapter();
+                PaperAdapter.loadAdapter();
+                BlockGroup.initialize();
+                prepareConfigForInitialization();
+            }
+
+            snapshot = captureServerStateSnapshotIfAvailable();
+
+            if (!automaticRecovery) {
+                applyLoadedConfig();
+            }
+
+            databaseCutoverStarted = true;
+            if (!startup) {
+                CoreProtectRuntime.active().markReloadDatabaseCutover();
+            }
             if (!loadDatabase(null, startup)) {
                 cleanupFailedInitialization(startup);
                 return false;
@@ -2993,18 +3103,22 @@ public class ConfigHandler {
             }
         }
         catch (CancellationException e) {
-            cleanupFailedInitialization(startup);
+            if (startup || databaseCutoverStarted) {
+                cleanupFailedInitialization(startup);
+            }
             throw e;
         }
         catch (Exception e) {
             ErrorReporter.report(e);
-            cleanupFailedInitialization(startup);
+            if (startup || databaseCutoverStarted) {
+                cleanupFailedInitialization(startup);
+            }
             return false;
         }
 
         boolean initialized = false;
         try {
-            if (!prepareDatabaseInitialization(startup)) {
+            if (!prepareDatabaseInitialization(startup, snapshot)) {
                 return false;
             }
             if (startup) {
@@ -3028,13 +3142,15 @@ public class ConfigHandler {
     }
 
     private static boolean prepareDatabaseInitialization(boolean startup) throws SQLException {
+        return prepareDatabaseInitialization(startup, captureServerStateSnapshotIfAvailable());
+    }
+
+    private static boolean prepareDatabaseInitialization(boolean startup, ServerStateSnapshot snapshot) throws SQLException {
         try (Connection connection = Database.getConnection(true, 0)) {
             if (connection == null) {
                 return false;
             }
             try (Statement statement = connection.createStatement()) {
-                ServerStateSnapshot snapshot = supplyOnPrimaryThread(ConfigHandler::captureServerStateSnapshot);
-
                 ConfigHandler.checkPlayers(connection, snapshot.onlinePlayers);
                 boolean worldsLoaded = ConfigHandler.loadWorlds(statement, snapshot.worldNames); // Load world ID's into memory.
                 boolean typesLoaded = ConfigHandler.loadTypes(statement); // Load material ID's into memory.
@@ -3043,18 +3159,30 @@ public class ConfigHandler {
                 }
 
                 // Initialize WorldEdit logging
-                runOnPrimaryThread(() -> {
-                    if (VersionUtils.checkWorldEdit()) {
-                        PluginManager pluginManager = Bukkit.getServer().getPluginManager();
-                        Plugin worldEditPlugin = pluginManager.getPlugin("WorldEdit");
-                        if (worldEditPlugin != null && worldEditPlugin.isEnabled()) {
-                            VersionUtils.loadWorldEdit();
+                if (Bukkit.getServer() != null
+                        && (startup || (!CoreProtectRuntime.isAutomaticRecoveryInitializationActive()
+                                && !Consumer.databaseReloadShutdownSignal().isDone()
+                                && !CoreProtectRuntime.active().isShuttingDown()))) {
+                    try {
+                        runOnPrimaryThread(() -> {
+                            if (VersionUtils.checkWorldEdit()) {
+                                PluginManager pluginManager = Bukkit.getServer().getPluginManager();
+                                Plugin worldEditPlugin = pluginManager.getPlugin("WorldEdit");
+                                if (worldEditPlugin != null && worldEditPlugin.isEnabled()) {
+                                    VersionUtils.loadWorldEdit();
+                                }
+                            }
+                            else if (ConfigHandler.worldeditEnabled) {
+                                VersionUtils.unloadWorldEdit();
+                            }
+                        });
+                    }
+                    catch (CancellationException e) {
+                        if (startup) {
+                            throw e;
                         }
                     }
-                    else if (ConfigHandler.worldeditEnabled) {
-                        VersionUtils.unloadWorldEdit();
-                    }
-                });
+                }
 
                 return !startup || Database.hasActiveRelationalLock() || Database.hasActiveClickHouseLock() || checkDatabaseLock(statement);
             }

@@ -256,7 +256,10 @@ public final class ClickHouseSchema {
         else {
             expectedColumns = EVENT_COLUMN_DEFINITIONS;
         }
-        validateTable(connection, database, table, "CoalescingMergeTree", legacy ? EVENT_PRIMARY_KEY : EVENT_SORTING_KEY,
+        List<String> expectedSortingKeys = legacy
+                ? Collections.singletonList(EVENT_PRIMARY_KEY)
+                : List.of(EVENT_SORTING_KEY, EVENT_PRIMARY_KEY);
+        validateTable(connection, database, table, "CoalescingMergeTree", expectedSortingKeys,
                 EVENT_PARTITION_KEY, expectedColumns,
                 "fsync_after_insert=1", "fsync_part_directory=1", "non_replicated_deduplication_window=1000", SPARSE_SERIALIZATION_SETTING);
         if (!legacy) {
@@ -334,6 +337,11 @@ public final class ClickHouseSchema {
 
     private static void validateTable(Connection connection, String database, String table, String expectedEngine, String expectedSortingKey, String expectedPartitionKey,
             String[][] expectedColumns, String... requiredSettings) throws SQLException {
+        validateTable(connection, database, table, expectedEngine, Collections.singletonList(expectedSortingKey), expectedPartitionKey, expectedColumns, requiredSettings);
+    }
+
+    private static void validateTable(Connection connection, String database, String table, String expectedEngine, List<String> expectedSortingKeys, String expectedPartitionKey,
+            String[][] expectedColumns, String... requiredSettings) throws SQLException {
         String tableQuery = "SELECT engine,sorting_key,partition_key,create_table_query FROM system.tables WHERE database=? AND name=? LIMIT 2";
         try (PreparedStatement statement = connection.prepareStatement(tableQuery)) {
             statement.setString(1, database);
@@ -349,8 +357,16 @@ public final class ClickHouseSchema {
                 if (resultSet.next()) {
                     throw new SQLException("ClickHouse schema table is ambiguous: " + table);
                 }
+                String normalizedSortingKey = normalizeKey(sortingKey);
+                boolean sortingKeyMatches = false;
+                for (String expectedSortingKey : expectedSortingKeys) {
+                    if (normalizeKey(expectedSortingKey).equals(normalizedSortingKey)) {
+                        sortingKeyMatches = true;
+                        break;
+                    }
+                }
                 if (!expectedEngine.equals(engine)
-                        || !normalizeKey(expectedSortingKey).equals(normalizeKey(sortingKey))
+                        || !sortingKeyMatches
                         || !normalizeExpression(expectedPartitionKey).equals(normalizeExpression(partitionKey))) {
                     throw new SQLException("ClickHouse table has an incompatible engine or key definition: " + table);
                 }

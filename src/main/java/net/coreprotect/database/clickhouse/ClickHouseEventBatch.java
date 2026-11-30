@@ -314,10 +314,29 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         }
         ensureWritable();
         ClickHouseStateBatch requiredState = Objects.requireNonNull(state, "state");
-        requiredState.appendTo(rows, physicalCount, partitionRowCounts);
+        int nextOrdinal = requiredState.appendTo(rows, physicalCount, partitionRowCounts);
+        appendCommitMarkers(nextOrdinal);
         rows.seal();
         sealed = true;
         return partitionRowCounts;
+    }
+
+    private void appendCommitMarkers(int firstOrdinal) throws SQLException {
+        int ordinal = firstOrdinal;
+        for (Map.Entry<Integer, Integer> partition : partitionRowCounts.entrySet()) {
+            rows.beginRow();
+            rows.set("write_version", ClickHouseSchema.VERSION);
+            rows.set("dataset_id", identity.getDatasetId());
+            rows.set("producer_id", identity.getProducerId());
+            rows.set("batch_sequence", identity.getBatchSequence());
+            rows.set("batch_id", identity.getBatchId());
+            rows.set("batch_ordinal", ordinal++);
+            rows.set("family", ClickHouseSchema.BATCH_RECEIPT_FAMILY);
+            rows.set("rowid", identity.getBatchSequence());
+            rows.set("wid", partition.getKey());
+            rows.set("amount", partition.getValue());
+            rows.commitRow("batch commit marker", partition.getKey());
+        }
     }
 
     InputStream openRows() {

@@ -179,8 +179,92 @@ public final class ClickHouseSchemaUpgrade {
         if (createQuery == null) {
             throw new SQLException("ClickHouse event table is missing: " + rawTable);
         }
-        if (!hasWriteVersionConstraint(createQuery, ClickHouseSchema.VERSION)) {
+        boolean hasLegacyReceiptRows = hasRow(connection,
+                "SELECT 1 FROM " + qualifiedTable + " WHERE family=? AND lookup_kind IN(1,2,3) LIMIT 1",
+                ClickHouseSchema.BATCH_RECEIPT_FAMILY);
+        boolean constraintDropped = false;
+        if (hasLegacyReceiptRows) {
+            if (hasRow(connection,
+                    "SELECT 1 FROM " + qualifiedTable + " WHERE family=? AND ((lookup_kind=1 AND x NOT IN(1,2,3,4,5)) OR (lookup_kind=2 AND x NOT IN(17,18,19,20,21))) LIMIT 1",
+                    ClickHouseSchema.BATCH_RECEIPT_FAMILY)) {
+                throw new SQLException("Unsupported ClickHouse v5 _batch_receipt index row during v5-to-v6 schema upgrade");
+            }
             execute(connection, "ALTER TABLE " + qualifiedTable + " DROP CONSTRAINT IF EXISTS coreprotect_write_version");
+            constraintDropped = true;
+
+            if (hasRow(connection, "SELECT 1 FROM " + qualifiedTable + " WHERE family=? AND lookup_kind=1 LIMIT 1",
+                    ClickHouseSchema.BATCH_RECEIPT_FAMILY)) {
+                boolean hasExistingIndexRows = hasRow(connection,
+                        "SELECT 1 FROM " + qualifiedTable + " WHERE family IN(" + ClickHouseLookupIndex.FAMILIES + ") AND lookup_kind=1 LIMIT 1");
+                String selectColumns = "dataset_id,producer_id,batch_sequence,batch_id,batch_ordinal,"
+                        + "transform(x,[1,2,3,4,5],[" + ClickHouseLookupIndex.FAMILIES + "],'') AS target_family,"
+                        + "rowid,time,user_id,ifNull(user_id,toUInt32(0)) AS target_wid,y,wid_present,x_present,z_present,"
+                        + "type,data,action,rolled_back,amount,entity_spawn_rowid,lookup_wid,lookup_x,lookup_z,write_version";
+                String insertSql = "INSERT INTO " + qualifiedTable
+                        + " (dataset_id,producer_id,batch_sequence,batch_id,batch_ordinal,family,rowid,time,user_id,wid,x,y,z,"
+                        + "wid_present,x_present,z_present,type,data,action,rolled_back,amount,entity_spawn_rowid,lookup_kind,"
+                        + "lookup_wid,lookup_x,lookup_z,write_version) ";
+                if (hasExistingIndexRows) {
+                    insertSql += "SELECT src.dataset_id,src.producer_id,src.batch_sequence,src.batch_id,src.batch_ordinal,"
+                            + "target_family,rowid,src.time,src.user_id,src.target_wid,0,src.y,0,"
+                            + "src.wid_present,src.x_present,src.z_present,src.type,src.data,src.action,src.rolled_back,"
+                            + "src.amount,src.entity_spawn_rowid,1,src.lookup_wid,src.lookup_x,src.lookup_z,src.write_version"
+                            + " FROM (SELECT " + selectColumns + " FROM " + qualifiedTable + " FINAL"
+                            + " WHERE family='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND lookup_kind=1 AND x IN(1,2,3,4,5)) AS src"
+                            + " LEFT ANTI JOIN (SELECT family AS target_family,rowid FROM " + qualifiedTable
+                            + " WHERE family IN(" + ClickHouseLookupIndex.FAMILIES + ") AND lookup_kind=1) AS existing"
+                            + " USING(target_family,rowid)";
+                }
+                else {
+                    insertSql += "SELECT dataset_id,producer_id,batch_sequence,batch_id,batch_ordinal,"
+                            + "transform(x,[1,2,3,4,5],[" + ClickHouseLookupIndex.FAMILIES + "],''),"
+                            + "rowid,time,user_id,ifNull(user_id,toUInt32(0)),0,y,0,"
+                            + "wid_present,x_present,z_present,type,data,action,rolled_back,amount,entity_spawn_rowid,1,"
+                            + "lookup_wid,lookup_x,lookup_z,write_version"
+                            + " FROM " + qualifiedTable + " FINAL"
+                            + " WHERE family='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND lookup_kind=1 AND x IN(1,2,3,4,5)";
+                }
+                execute(connection, insertSql + " SETTINGS max_partitions_per_insert_block=0,max_threads=1,max_insert_threads=1,max_bytes_before_external_sort=67108864");
+            }
+
+            if (hasRow(connection, "SELECT 1 FROM " + qualifiedTable + " WHERE family=? AND lookup_kind=2 LIMIT 1",
+                    ClickHouseSchema.BATCH_RECEIPT_FAMILY)) {
+                execute(connection, "INSERT INTO " + qualifiedTable
+                        + " (dataset_id,producer_id,batch_sequence,batch_id,batch_ordinal,family,rowid,time,wid,x,z,rolled_back,lookup_kind,lookup_wid,lookup_x,lookup_z,write_version)"
+                        + " SELECT dataset_id,producer_id,batch_sequence,batch_id,batch_ordinal,"
+                        + "transform(x,[17,18,19,20,21],[" + ClickHouseLookupIndex.FAMILIES + "],''),"
+                        + "rowid,time,0,0,0,rolled_back,2,lookup_wid,lookup_x,lookup_z,write_version"
+                        + " FROM " + qualifiedTable + " FINAL"
+                        + " WHERE family='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND lookup_kind=2 AND x IN(17,18,19,20,21)"
+                        + " SETTINGS max_partitions_per_insert_block=0,max_threads=1,max_insert_threads=1,max_bytes_before_external_sort=67108864");
+            }
+
+            if (hasRow(connection, "SELECT 1 FROM " + qualifiedTable + " WHERE family=? AND lookup_kind=3 LIMIT 1",
+                    ClickHouseSchema.BATCH_RECEIPT_FAMILY)) {
+                execute(connection, "INSERT INTO " + qualifiedTable
+                        + " (dataset_id,producer_id,batch_sequence,batch_id,batch_ordinal,family,wid,x,z,rowid,lookup_kind,status,write_version)"
+                        + " SELECT dataset_id,producer_id,batch_sequence,batch_id,batch_ordinal,'version',"
+                        + "reinterpretAsUInt32(reverse(substring(UUIDToNum(batch_id),1,4))),"
+                        + "reinterpretAsInt32(reverse(substring(UUIDToNum(batch_id),5,4))),"
+                        + "reinterpretAsInt32(reverse(substring(UUIDToNum(batch_id),9,4))),"
+                        + "toUInt64(reinterpretAsUInt32(reverse(substring(UUIDToNum(batch_id),13,4)))),"
+                        + "3,status,write_version"
+                        + " FROM " + qualifiedTable + " FINAL"
+                        + " WHERE family='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND lookup_kind=3"
+                        + " SETTINGS max_partitions_per_insert_block=0");
+            }
+
+            execute(connection, "ALTER TABLE " + qualifiedTable + " DELETE WHERE family='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY
+                    + "' AND lookup_kind IN(1,2,3) SETTINGS mutations_sync=2");
+            if (hasRow(connection, "SELECT 1 FROM " + qualifiedTable + " WHERE family=? AND lookup_kind IN(1,2,3) LIMIT 1",
+                    ClickHouseSchema.BATCH_RECEIPT_FAMILY)) {
+                throw new SQLException("Failed to remove legacy ClickHouse v5 _batch_receipt index rows during v5-to-v6 schema upgrade");
+            }
+        }
+        if (constraintDropped || !hasWriteVersionConstraint(createQuery, ClickHouseSchema.VERSION)) {
+            if (!constraintDropped) {
+                execute(connection, "ALTER TABLE " + qualifiedTable + " DROP CONSTRAINT IF EXISTS coreprotect_write_version");
+            }
             execute(connection, "ALTER TABLE " + qualifiedTable + " ADD CONSTRAINT IF NOT EXISTS coreprotect_write_version CHECK write_version=" + ClickHouseSchema.VERSION);
         }
     }

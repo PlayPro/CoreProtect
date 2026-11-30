@@ -253,34 +253,46 @@ final class ClickHouseBatchPublisher {
 
     private void requireCommittedData(ClickHouseBatchIdentity identity, int partitionId, int expectedRows) throws SQLException {
         String batchId = identity.getBatchId().toString();
+        long sequence = identity.getBatchSequence();
+        String markerPredicate = "family='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "'"
+                + " AND lookup_kind=0 AND wid=? AND x=0 AND z=0 AND time=0 AND rowid=? AND amount=? AND batch_id=toUUID(?)";
         String sql = "SELECT count(),uniqExact(batch_ordinal),"
-                + "countIf(lookup_kind=0 AND family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND batch_id=toUUID(?)),"
-                + "countIf(NOT ((lookup_kind=0 AND family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND batch_id=toUUID(?))"
+                + "countIf(" + markerPredicate + "),"
+                + "countIf(NOT ((" + markerPredicate + ")"
+                + " OR (lookup_kind=0 AND family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND batch_id=toUUID(?))"
                 + " OR (lookup_kind IN(1,2) AND family IN(" + ClickHouseLookupIndex.FAMILIES + ") AND batch_id=toUUID(?))))"
                 + " FROM " + eventTable
                 + " WHERE dataset_id=toUUID(?) AND producer_id=toUUID(?) AND batch_sequence=? AND _partition_id=?";
         try (Connection connection = jdbc.openConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, batchId);
-            statement.setString(2, batchId);
-            statement.setString(3, batchId);
-            statement.setString(4, identity.getDatasetId().toString());
-            statement.setString(5, identity.getProducerId().toString());
-            statement.setLong(6, identity.getBatchSequence());
-            statement.setString(7, Integer.toString(partitionId));
+            statement.setInt(1, partitionId);
+            statement.setLong(2, sequence);
+            statement.setInt(3, expectedRows);
+            statement.setString(4, batchId);
+            statement.setInt(5, partitionId);
+            statement.setLong(6, sequence);
+            statement.setInt(7, expectedRows);
+            statement.setString(8, batchId);
+            statement.setString(9, batchId);
+            statement.setString(10, batchId);
+            statement.setString(11, identity.getDatasetId().toString());
+            statement.setString(12, identity.getProducerId().toString());
+            statement.setLong(13, sequence);
+            statement.setString(14, Integer.toString(partitionId));
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) {
                     throw new SQLException("ClickHouse did not return partition reconciliation data");
                 }
-                long count = result.getLong(1);
-                if (count == 0) {
+                long totalRows = result.getLong(1);
+                if (totalRows == 0) {
                     throw new SQLException("ClickHouse batch partition has no surviving commit evidence; refusing to replay an ambiguous insert for sequence "
-                            + identity.getBatchSequence());
+                            + sequence);
                 }
                 long uniqueOrdinals = result.getLong(2);
-                long primaryRows = result.getLong(3);
+                long matchingMarkers = result.getLong(3);
                 long unexpectedRows = result.getLong(4);
-                if (count != expectedRows || uniqueOrdinals != expectedRows || primaryRows < 1 || unexpectedRows != 0) {
-                    throw new SQLException("ClickHouse batch partition contains partial or conflicting data for sequence " + identity.getBatchSequence());
+                long nonMarkerRows = totalRows - matchingMarkers;
+                if (matchingMarkers != 1 || uniqueOrdinals != totalRows || unexpectedRows != 0 || nonMarkerRows > expectedRows) {
+                    throw new SQLException("ClickHouse batch partition contains partial or conflicting data for sequence " + sequence);
                 }
             }
         }

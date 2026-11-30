@@ -1741,17 +1741,17 @@ public class ConfigHandler {
     }
 
     public static void loadDatabase() {
-        loadDatabase(null, false);
+        loadDatabase(null, false, true);
     }
 
     public static void loadMigrationDatabase(ClickHouseDatabase preparedClickHouse) {
         if (preparedClickHouse == null) {
             throw new IllegalArgumentException("Prepared ClickHouse database cannot be null");
         }
-        loadDatabase(preparedClickHouse, false);
+        loadDatabase(preparedClickHouse, false, true);
     }
 
-    private static boolean loadDatabase(ClickHouseDatabase preparedClickHouse, boolean startup) {
+    private static boolean loadDatabase(ClickHouseDatabase preparedClickHouse, boolean startup, boolean createIndexes) {
         if (preparedClickHouse != null && !ConfigHandler.databaseType.isClickHouse()) {
             throw new IllegalArgumentException("A prepared ClickHouse database can only activate a ClickHouse target");
         }
@@ -1761,7 +1761,7 @@ public class ConfigHandler {
             if (preparedClickHouse != null) {
                 Database.installClickHouseDatabase(preparedClickHouse);
             }
-            else if (!initializeDatabase(startup)) {
+            else if (!initializeDatabase(startup, createIndexes)) {
                 ConfigHandler.databaseReachable = false;
                 return false;
             }
@@ -1868,6 +1868,16 @@ public class ConfigHandler {
         return properties;
     }
 
+    public static int mysqlHikariMaximumPoolSize() {
+        int configured = Math.max(1, ConfigHandler.maximumPoolSize);
+        Config global = Config.getGlobal();
+        boolean lockEnabled = global == null || global.DATABASE_LOCK;
+        if (lockEnabled && configured >= 2) {
+            return configured - 1;
+        }
+        return configured;
+    }
+
     public static HikariConfig createMysqlHikariConfig() {
         HikariConfig config = new HikariConfig();
         try {
@@ -1882,7 +1892,7 @@ public class ConfigHandler {
         config.setJdbcUrl(mysqlJdbcUrl());
         config.setUsername(ConfigHandler.username);
         config.setPassword(ConfigHandler.password);
-        config.setMaximumPoolSize(ConfigHandler.maximumPoolSize);
+        config.setMaximumPoolSize(mysqlHikariMaximumPoolSize());
         config.setConnectionTimeout(10000);
         // Keep connection age below short limits used by some managed MySQL hosts.
         config.setMaxLifetime(60000);
@@ -1906,6 +1916,10 @@ public class ConfigHandler {
     }
 
     private static boolean initializeDatabase(boolean startup) throws SQLException {
+        return initializeDatabase(startup, true);
+    }
+
+    private static boolean initializeDatabase(boolean startup, boolean createIndexes) throws SQLException {
         if (ConfigHandler.databaseType.isClickHouse()) {
             try {
                 Config global = Config.getGlobal();
@@ -1950,10 +1964,14 @@ public class ConfigHandler {
             ConfigHandler.hikariDataSource = new HikariDataSource(createMysqlHikariConfig());
         }
 
-        return initializeSchema(startup);
+        return initializeSchema(startup, createIndexes);
     }
 
     private static boolean initializeSchema(boolean startup) throws SQLException {
+        return initializeSchema(startup, true);
+    }
+
+    private static boolean initializeSchema(boolean startup, boolean createIndexes) throws SQLException {
         boolean lockManagedByRelationalLease = !ConfigHandler.databaseType.isClickHouse() && !Database.isMigrationLeaseActive();
         Long retainedTime = lockManagedByRelationalLease ? resolveRetainedLockTime() : null;
         boolean needsPostSchemaClaim = false;
@@ -2006,7 +2024,12 @@ public class ConfigHandler {
             }
         }
 
-        Database.createDatabaseTables(ConfigHandler.prefix, false, null, ConfigHandler.databaseType, false);
+        if (createIndexes) {
+            Database.createDatabaseTables(ConfigHandler.prefix, false, null, ConfigHandler.databaseType, false);
+        }
+        else {
+            Database.createDatabaseTables(ConfigHandler.prefix, false, null, ConfigHandler.databaseType, false, false);
+        }
 
         if (needsPostSchemaClaim && !Database.isMigrationLeaseActive()) {
             try {
@@ -3251,7 +3274,7 @@ public class ConfigHandler {
             if (!startup) {
                 CoreProtectRuntime.active().markReloadDatabaseCutover();
             }
-            if (!loadDatabase(null, startup)) {
+            if (!loadDatabase(null, startup, false)) {
                 cleanupFailedInitialization(startup);
                 return false;
             }
@@ -3282,8 +3305,12 @@ public class ConfigHandler {
             if (startup) {
                 ConfigHandler.serverRunning = true;
             }
-            initialized = Patch.versionCheck(startup);
-            return initialized;
+            if (!Patch.versionCheck(startup)) {
+                return false;
+            }
+            Database.createDatabaseIndexes(ConfigHandler.prefix, null, ConfigHandler.databaseType, false);
+            initialized = true;
+            return true;
         }
         catch (CancellationException e) {
             throw e;

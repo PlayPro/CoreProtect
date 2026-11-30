@@ -93,7 +93,8 @@ public class Patch {
         String result = "";
         if (firstVersion != null && firstVersion.length >= 3) {
             if (firstVersion[0] == 0 && firstVersion[1] == 0 && firstVersion[2] == 0) {
-                result = VersionUtils.getPluginVersion();
+                String pluginVersion = VersionUtils.getPluginVersion();
+                result = pluginVersion != null ? pluginVersion : "";
             }
             else {
                 result = formatDisplayVersion(firstVersion);
@@ -197,7 +198,8 @@ public class Patch {
                 if (!continuePatch() || !Database.awaitConnectionDrain(CONNECTION_DRAIN_TIMEOUT_MILLIS)) {
                     return -1;
                 }
-                try (Connection connection = Database.getConnection(true, 0)) {
+                try (Connection connection = Database.getConnection(true, 0);
+                        Database.LockBinding boundLock = Database.bindLockConnection(connection)) {
                     if (connection == null) {
                         return -1;
                     }
@@ -442,13 +444,106 @@ public class Patch {
         }
     }
 
+    public static BuildVersion currentPluginBuildVersion() {
+        Integer[] internalVersion = VersionUtils.getInternalPluginVersion();
+        String baseNumeric = VersionUtils.formatInternalVersion(internalVersion);
+        String strippedVersion = VersionUtils.getPluginVersion();
+        String rawVersion = VersionUtils.getRawPluginVersion();
+
+        String preRelease = "";
+        if (rawVersion != null) {
+            String rawStripped = stripPreReleaseAndBuild(rawVersion);
+            if (strippedVersion != null
+                    && strippedVersion.trim().equals(rawStripped)
+                    && matchesEditionNumeric(rawStripped, internalVersion)) {
+                preRelease = extractPreRelease(rawVersion);
+            }
+        }
+
+        String branch = VersionUtils.getBranch();
+        if (branch == null) {
+            branch = ConfigHandler.EDITION_BRANCH;
+        }
+        if (preRelease.isEmpty() && branch != null && branch.contains("-dev")) {
+            preRelease = "-dev";
+        }
+        return BuildVersion.parse(baseNumeric + preRelease);
+    }
+
+    private static String stripPreReleaseAndBuild(String version) {
+        if (version == null) {
+            return "";
+        }
+        String trimmed = version.trim();
+        int dashIndex = trimmed.indexOf('-');
+        int plusIndex = trimmed.indexOf('+');
+        int cutIndex = -1;
+        if (dashIndex >= 0 && plusIndex >= 0) {
+            cutIndex = Math.min(dashIndex, plusIndex);
+        }
+        else if (dashIndex >= 0) {
+            cutIndex = dashIndex;
+        }
+        else if (plusIndex >= 0) {
+            cutIndex = plusIndex;
+        }
+        return (cutIndex >= 0 ? trimmed.substring(0, cutIndex) : trimmed).trim();
+    }
+
+    private static String extractPreRelease(String version) {
+        if (version == null) {
+            return "";
+        }
+        String trimmed = version.trim();
+        int plusIndex = trimmed.indexOf('+');
+        String beforeMetadata = plusIndex >= 0 ? trimmed.substring(0, plusIndex) : trimmed;
+        int dashIndex = beforeMetadata.indexOf('-');
+        return dashIndex >= 0 ? beforeMetadata.substring(dashIndex) : "";
+    }
+
+    private static boolean matchesEditionNumeric(String strippedVersion, Integer[] internalVersion) {
+        if (strippedVersion == null || strippedVersion.isEmpty()
+                || internalVersion == null || internalVersion.length < 3
+                || internalVersion[0] == null || internalVersion[0] != ConfigHandler.EDITION_VERSION) {
+            return false;
+        }
+        String[] parts = strippedVersion.split("\\.");
+        int expectedLength = Math.max(3, parts.length + 1);
+        if (internalVersion.length != expectedLength) {
+            return false;
+        }
+        for (int i = 1; i < expectedLength; i++) {
+            int expectedSegment = 0;
+            if (i - 1 < parts.length) {
+                String part = parts[i - 1];
+                if (part.isEmpty()) {
+                    return false;
+                }
+                for (int c = 0; c < part.length(); c++) {
+                    if (part.charAt(c) < '0' || part.charAt(c) > '9') {
+                        return false;
+                    }
+                }
+                try {
+                    expectedSegment = Integer.parseInt(part);
+                }
+                catch (NumberFormatException exception) {
+                    return false;
+                }
+            }
+            if (internalVersion[i] == null || internalVersion[i] != expectedSegment) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static synchronized boolean versionCheck(boolean startup) {
         if (ConfigHandler.converterRunning) {
             return false;
         }
         try {
-            Integer[] internalVersion = VersionUtils.getInternalPluginVersion();
-            BuildVersion currentVersion = BuildVersion.parse(VersionUtils.formatInternalVersion(internalVersion));
+            BuildVersion currentVersion = currentPluginBuildVersion();
             return versionCheckInternal(currentVersion, startup);
         }
         catch (Exception e) {
@@ -473,7 +568,8 @@ public class Patch {
     private static boolean versionCheckInternal(BuildVersion currentVersion, boolean startup) throws SQLException {
         Database.revalidateRelationalDatabaseLock();
         BuildVersion lastVersion;
-        try (Connection connection = Database.getConnection(true, 0)) {
+        try (Connection connection = Database.getConnection(true, 0);
+                Database.LockBinding boundLock = Database.bindLockConnection(connection)) {
             if (connection == null) {
                 return false;
             }

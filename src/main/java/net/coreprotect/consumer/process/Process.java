@@ -35,6 +35,7 @@ import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBRecovery;
+import net.coreprotect.database.RelationalDatabaseLock;
 import net.coreprotect.database.logger.EntityInteractionLogger;
 import net.coreprotect.database.rollback.EntitySpawnRollbackHandler;
 import net.coreprotect.database.statement.EntitySpawnStatement;
@@ -210,7 +211,11 @@ public class Process {
 
         int previousBusyTimeout = 0;
         boolean busyTimeoutZeroed = false;
+        Connection connection = null;
+        RelationalDatabaseLock.LeaseScope leaseScope = null;
         try {
+            leaseScope = Database.beginInProcessLeaseWork();
+            connection = statement.getConnection();
             try (ResultSet resultSet = statement.executeQuery("PRAGMA busy_timeout")) {
                 if (resultSet != null && resultSet.next()) {
                     previousBusyTimeout = Math.max(0, resultSet.getInt(1));
@@ -228,14 +233,21 @@ public class Process {
             }
         }
         finally {
-            if (busyTimeoutZeroed) {
-                try {
-                    statement.executeUpdate("PRAGMA busy_timeout = " + previousBusyTimeout);
-                }
-                catch (SQLException restoreException) {
-                    if (!isSqliteBusy(restoreException)) {
-                        ErrorReporter.report(restoreException);
+            try {
+                if (busyTimeoutZeroed) {
+                    try {
+                        statement.executeUpdate("PRAGMA busy_timeout = " + previousBusyTimeout);
                     }
+                    catch (SQLException restoreException) {
+                        if (!isSqliteBusy(restoreException)) {
+                            ErrorReporter.report(restoreException);
+                        }
+                    }
+                }
+            }
+            finally {
+                if (leaseScope != null) {
+                    leaseScope.close(connection);
                 }
             }
         }

@@ -37,6 +37,7 @@ import net.coreprotect.database.Database;
 import net.coreprotect.database.DuckDBSpatialIndex;
 import net.coreprotect.database.PurgeFilter;
 import net.coreprotect.database.PurgePolicy;
+import net.coreprotect.database.RelationalDatabaseLock;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.model.action.LookupActions;
@@ -594,69 +595,76 @@ public class PurgeCommand {
             boolean abort = false;
             String retainedPrefix = ConfigHandler.prefix;
 
-            if (ConfigHandler.databaseType.isSQLite()) {
-                sqliteTemporary = sqliteTempDatabase();
-                attachSQLitePurgeDatabase(connection, sqliteTemporary);
-                retainedPrefix = "tmp_db." + ConfigHandler.prefix;
-            }
-
-            Integer[] lastVersion = Patch.getDatabaseVersion(connection, true);
-            boolean newVersion = VersionUtils.newVersion(lastVersion, VersionUtils.getInternalPluginVersion());
-            if (newVersion && !ConfigHandler.EDITION_BRANCH.contains("-dev")) {
-                Chat.sendGlobalMessage(player, Phrase.build(Phrase.PURGE_FAILED));
-                return;
-            }
-
-            if (ConfigHandler.databaseType.isDuckDB()) {
-                transactionStatement = createPurgeStatement(connection);
-                Database.beginTransaction(transactionStatement, ConfigHandler.databaseType);
-                duckPurgeStarted = true;
-                duckTransaction = true;
-            }
-
-            if (ConfigHandler.databaseType.isSQLite()) {
-                SQLiteRebuild rebuild = rebuildSQLiteTables(connection, player, filter, retainedPrefix);
-                removed = rebuild.removed;
-                abort = rebuild.aborted;
-            }
-            else {
-                mysqlPurgeStarted = ConfigHandler.databaseType.isMySQL();
-                removed = deleteRelationalRows(connection, player, filter);
-            }
-
-            if (ConfigHandler.databaseType.isMySQL() && optimize) {
-                removed += sweepMySqlOrphans(connection, filter);
-            }
-            if (!abort) {
-                removed += deleteOrphanedEntityRows(connection, retainedPrefix, filter);
-            }
-            mysqlDeletesCompleted = mysqlPurgeStarted;
-            if (mysqlDeletesCompleted && optimize) {
-                optimizeMySqlTables(connection, player);
-            }
-
-            if (duckTransaction) {
-                activePurgeStatement = transactionStatement;
-                requirePurgeNotCancelled();
-                if (!Database.commitTransactionChecked(transactionStatement, ConfigHandler.databaseType, () -> duckCommitAttempted.set(true))) {
-                    throw new SQLException("Unable to commit DuckDB purge transaction");
+            try (AutoCloseable boundLock = Database.bindLockConnection(connection);
+                    RelationalDatabaseLock.LeaseScope leaseScope = Database.beginInProcessLeaseWork()) {
+                if (ConfigHandler.databaseType.isSQLite()) {
+                    sqliteTemporary = sqliteTempDatabase();
+                    attachSQLitePurgeDatabase(connection, sqliteTemporary);
+                    retainedPrefix = "tmp_db." + ConfigHandler.prefix;
                 }
-                duckTransaction = false;
-                duckCommitAttempted.set(true);
-                DuckDBSpatialIndex.invalidate(connection, ConfigHandler.prefix);
-                duckPurgeStarted = false;
-                duckCommitAttempted.set(false);
-                requirePurgeNotCancelled();
-                try {
-                    transactionStatement.execute("CHECKPOINT");
+
+                Integer[] lastVersion = Patch.getDatabaseVersion(connection, true);
+                boolean newVersion = VersionUtils.newVersion(lastVersion, VersionUtils.getInternalPluginVersion());
+                if (newVersion && !ConfigHandler.EDITION_BRANCH.contains("-dev")) {
+                    Chat.sendGlobalMessage(player, Phrase.build(Phrase.PURGE_FAILED));
+                    return;
                 }
-                catch (SQLException e) {
-                    if (!shutdownCancellationRequested) {
-                        ErrorReporter.report(e);
+
+                if (ConfigHandler.databaseType.isDuckDB()) {
+                    transactionStatement = createPurgeStatement(connection);
+                    Database.beginTransaction(transactionStatement, ConfigHandler.databaseType);
+                    duckPurgeStarted = true;
+                    duckTransaction = true;
+                }
+
+                if (ConfigHandler.databaseType.isSQLite()) {
+                    SQLiteRebuild rebuild = rebuildSQLiteTables(connection, player, filter, retainedPrefix);
+                    removed = rebuild.removed;
+                    abort = rebuild.aborted;
+                }
+                else {
+                    mysqlPurgeStarted = ConfigHandler.databaseType.isMySQL();
+                    removed = deleteRelationalRows(connection, player, filter);
+                }
+
+                if (ConfigHandler.databaseType.isMySQL() && optimize) {
+                    removed += sweepMySqlOrphans(connection, filter);
+                }
+                if (!abort) {
+                    removed += deleteOrphanedEntityRows(connection, retainedPrefix, filter);
+                }
+                mysqlDeletesCompleted = mysqlPurgeStarted;
+                if (mysqlDeletesCompleted && optimize) {
+                    optimizeMySqlTables(connection, player);
+                }
+
+                if (duckTransaction) {
+                    activePurgeStatement = transactionStatement;
+                    requirePurgeNotCancelled();
+                    if (!Database.commitTransactionChecked(transactionStatement, ConfigHandler.databaseType, () -> duckCommitAttempted.set(true))) {
+                        throw new SQLException("Unable to commit DuckDB purge transaction");
                     }
+                    duckTransaction = false;
+                    duckCommitAttempted.set(true);
+                    DuckDBSpatialIndex.invalidate(connection, ConfigHandler.prefix);
+                    duckPurgeStarted = false;
+                    duckCommitAttempted.set(false);
+                    requirePurgeNotCancelled();
+                    try {
+                        transactionStatement.execute("CHECKPOINT");
+                    }
+                    catch (SQLException e) {
+                        if (!shutdownCancellationRequested) {
+                            ErrorReporter.report(e);
+                        }
+                    }
+                    transactionStatement.close();
+                    transactionStatement = null;
                 }
-                transactionStatement.close();
-                transactionStatement = null;
+
+                if (leaseScope != null) {
+                    leaseScope.close(connection);
+                }
             }
 
             connection.close();
@@ -931,6 +939,7 @@ public class PurgeCommand {
                     reportPurgeFailure(e);
                 }
             }
+            Database.renewRelationalLockOnConnection(connection);
         }
         return new SQLiteRebuild(removed, false);
     }
@@ -949,11 +958,13 @@ public class PurgeCommand {
                 String entityQuery = purgeFilter.deleteEntitiesOfPurgedKills(ConfigHandler.databaseType, ConfigHandler.prefix);
                 if (ConfigHandler.databaseType.isMySQL()) {
                     removed += deleteMySqlKillRows(connection, entityQuery, query);
+                    Database.renewRelationalLockOnConnection(connection);
                     continue;
                 }
                 removed += executePurgeUpdate(connection, entityQuery);
             }
             removed += executePurgeUpdate(connection, query);
+            Database.renewRelationalLockOnConnection(connection);
         }
         return removed;
     }
@@ -1038,6 +1049,7 @@ public class PurgeCommand {
             requirePurgeNotCancelled();
             String query = "OPTIMIZE LOCAL TABLE " + ConfigHandler.prefix + table;
             executePurgeStatement(connection, query);
+            Database.renewRelationalLockOnConnection(connection);
         }
     }
 

@@ -22,6 +22,7 @@ import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.DatabaseMappingCache;
+import net.coreprotect.patch.BuildVersion;
 import net.coreprotect.utility.Throwables;
 
 public final class ClickHouseDatabase implements AutoCloseable {
@@ -31,6 +32,8 @@ public final class ClickHouseDatabase implements AutoCloseable {
     private static final int MINIMUM_SERVER_MAJOR = 26;
     private static final int MINIMUM_SERVER_MINOR = 1;
     private static final Pattern SERVER_VERSION = Pattern.compile("^([0-9]+)\\.([0-9]+)(?=$|[.+-])");
+    private static final Pattern CORE_VERSION_PATTERN = Pattern.compile(
+            "\\d+\\.\\d+\\.\\d+(?:\\.\\d+)*(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?(?:\\+[A-Za-z0-9][A-Za-z0-9._-]*)?");
 
     private final ClickHouseJdbc jdbc;
     private final String database;
@@ -694,9 +697,15 @@ public final class ClickHouseDatabase implements AutoCloseable {
         }
     }
 
-    private static String requireCoreVersion(String version) {
-        if (version == null || !version.matches("\\d+\\.\\d+\\.\\d+")) {
-            throw new IllegalArgumentException("ClickHouse requires a three-part CoreProtect internal database version");
+    static String requireCoreVersion(String version) {
+        if (version == null || !CORE_VERSION_PATTERN.matcher(version).matches()) {
+            throw new IllegalArgumentException("ClickHouse requires a CoreProtect internal database version with at least three numeric segments");
+        }
+        try {
+            BuildVersion.parse(version);
+        }
+        catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException("ClickHouse requires a valid CoreProtect internal database version", exception);
         }
         return version;
     }

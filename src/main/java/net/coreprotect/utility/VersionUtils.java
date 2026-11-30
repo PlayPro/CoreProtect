@@ -53,18 +53,23 @@ public class VersionUtils {
         return StringUtils.convertArray(parts);
     }
 
-    public static String getPluginVersion() {
+    public static String getRawPluginVersion() {
         CoreProtect instance = CoreProtect.getInstance();
         if (instance != null && instance.getDescription() != null) {
             String version = instance.getDescription().getVersion();
             if (version != null) {
                 String trimmed = version.trim();
                 if (!trimmed.isEmpty() && !(trimmed.startsWith("${") && trimmed.endsWith("}"))) {
-                    return stripPreReleaseAndBuild(trimmed);
+                    return trimmed;
                 }
             }
         }
-        return stripPreReleaseAndBuild(BuildMetadata.pluginVersion());
+        String metadataVersion = BuildMetadata.pluginVersion();
+        return metadataVersion == null ? "" : metadataVersion.trim();
+    }
+
+    public static String getPluginVersion() {
+        return stripPreReleaseAndBuild(getRawPluginVersion());
     }
 
     public static Integer[] getInternalPluginVersion() {

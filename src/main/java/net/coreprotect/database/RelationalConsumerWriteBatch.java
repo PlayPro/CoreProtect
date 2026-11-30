@@ -83,6 +83,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     private DuckDBSpatialIndex.Transaction duckDBSpatialIndex;
     private EntitySpawnStatement.Updates entitySpawnUpdates;
     private ActiveMappingTransaction activeMappingTransaction;
+    private RelationalDatabaseLock.LeaseScope leaseScope;
     private SQLException batchFailure;
     private Throwable deferredFlushFailure;
     private boolean commitAttempted;
@@ -115,13 +116,25 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         commitDefinitelyRejected = false;
         commitFailure = null;
         deferredFlushFailure = null;
-        if (databaseType.isDuckDB()) {
-            duckDBSpatialIndex = DuckDBSpatialIndex.begin(connection, ConfigHandler.prefix);
+        if (relationalLock != null && (databaseType.isSQLite() || relationalLock.isPooledConnection())) {
+            leaseScope = relationalLock.tryBeginInProcessWork();
         }
-        Database.beginTransaction(transactionStatement, databaseType);
-        if (managesConfigHandlerCache) {
-            activeMappingTransaction = ConfigHandler.pushMappingTransaction(
-                    this, mappingStaging, connection, databaseType, stagedReferences, stagedMaxima);
+        boolean transactionStarted = false;
+        try {
+            if (databaseType.isDuckDB()) {
+                duckDBSpatialIndex = DuckDBSpatialIndex.begin(connection, ConfigHandler.prefix);
+            }
+            Database.beginTransaction(transactionStatement, databaseType);
+            if (managesConfigHandlerCache) {
+                activeMappingTransaction = ConfigHandler.pushMappingTransaction(
+                        this, mappingStaging, connection, databaseType, stagedReferences, stagedMaxima);
+            }
+            transactionStarted = true;
+        }
+        finally {
+            if (!transactionStarted) {
+                closeLeaseScope(null);
+            }
         }
     }
 
@@ -133,6 +146,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         commitFailure = null;
         deferredFlushFailure = null;
         boolean writesCommitted = false;
+        boolean transactionEnded = false;
         try {
             finishDuckDBBlockAppender();
             if (batchFailure != null) {
@@ -148,7 +162,11 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
                 }
             }
             boolean rollbackOnly = Database.isTransactionRollbackOnly();
-            if (relationalLock != null) {
+            long committedLeaseTime = 0L;
+            if (relationalLock != null && (databaseType.isSQLite() || relationalLock.isPooledConnection())) {
+                committedLeaseTime = relationalLock.prepareCommitRenewal(connection);
+            }
+            else if (relationalLock != null) {
                 relationalLock.requireCurrent();
             }
             AtomicReference<Exception> commitException = new AtomicReference<>();
@@ -160,6 +178,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
                     commitDefinitelyRejected = true;
                 }
                 boolean rolledBack = !rollbackOnly && Database.rollbackTransaction(transactionStatement, databaseType);
+                transactionEnded = rollbackOnly || rolledBack;
                 if (commitAttempted || !rolledBack) {
                     abandonDuckDBSpatialIndex();
                 }
@@ -174,11 +193,15 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
                 }
                 return outcome;
             }
+            transactionEnded = true;
             if (acknowledgedRollback) {
                 duckDBSpatialIndex = null;
                 return true;
             }
             writesCommitted = true;
+            if (committedLeaseTime > 0L) {
+                relationalLock.completeCommitRenewal(committedLeaseTime);
+            }
             if (managesConfigHandlerCache) {
                 ConfigHandler.publishStagedReferences(stagedReferences, stagedMaxima);
             }
@@ -202,6 +225,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
                 Database.reportDatabaseFailure(exception);
             }
             boolean rolledBack = Database.rollbackTransaction(transactionStatement, databaseType);
+            transactionEnded = rolledBack;
             if (commitAttempted || !rolledBack) {
                 abandonDuckDBSpatialIndex();
             }
@@ -217,6 +241,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             if (!writesCommitted) {
                 clearPendingBatches();
             }
+            closeLeaseScope(transactionEnded ? connection : null);
         }
     }
 
@@ -243,6 +268,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     @Override
     public void rollback() {
         clearProcessedEntityRemovals();
+        boolean rolledBack = false;
         try {
             if (deferredFlushFailure != null) {
                 closeDuckDBBlockAppenderQuietly();
@@ -255,7 +281,8 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
                     Database.reportDatabaseFailure(exception);
                 }
             }
-            if (Database.rollbackTransaction(transactionStatement, databaseType)) {
+            rolledBack = Database.rollbackTransaction(transactionStatement, databaseType);
+            if (rolledBack) {
                 duckDBSpatialIndex = null;
             }
             else {
@@ -267,6 +294,15 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             clearMappingTransactionState(false);
             clearUserCacheUpdates();
             clearPendingBatches();
+            closeLeaseScope(rolledBack ? connection : null);
+        }
+    }
+
+    private void closeLeaseScope(Connection idleConnection) {
+        RelationalDatabaseLock.LeaseScope scope = leaseScope;
+        leaseScope = null;
+        if (scope != null) {
+            scope.close(idleConnection);
         }
     }
 
@@ -843,10 +879,16 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         clearMappingTransactionState(false);
         Exception failure = null;
         try {
-            finishDuckDBBlockAppender();
+            closeLeaseScope(null);
         }
         catch (Exception exception) {
             failure = exception;
+        }
+        try {
+            finishDuckDBBlockAppender();
+        }
+        catch (Exception exception) {
+            failure = addFailure(failure, exception);
         }
         if (entitySpawnUpdates != null) {
             try {

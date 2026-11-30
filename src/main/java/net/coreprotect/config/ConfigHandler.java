@@ -1062,6 +1062,7 @@ public class ConfigHandler {
     public static Map<String, Boolean> inspecting = syncMap();
     private static final Object BLACKLIST_LOCK = new Object();
     public static volatile Map<String, Boolean> blacklist = new ConcurrentHashMap<>();
+    public static volatile Map<String, Boolean> objectBlacklist = new ConcurrentHashMap<>();
     public static volatile Map<String, HashSet<String>> FilteredBlacklist = new ConcurrentHashMap<>();
     public static Map<String, Integer> loggingChest = syncMap();
     public static Map<String, Integer> loggingItem = syncMap();
@@ -1285,9 +1286,11 @@ public class ConfigHandler {
 
     public static boolean isBlacklisted(String user, String object) {
         Map<String, Boolean> direct;
+        Map<String, Boolean> objects;
         Map<String, HashSet<String>> filtered;
         synchronized (BLACKLIST_LOCK) {
             direct = blacklist;
+            objects = objectBlacklist;
             filtered = FilteredBlacklist;
         }
         String normalizedUser = normalizeBlacklistKey(user);
@@ -1298,22 +1301,30 @@ public class ConfigHandler {
         if (normalizedObject.isEmpty()) {
             return false;
         }
-        return isObjectBlacklisted(direct, normalizedObject) || isNormalizedFilterBlacklisted(filtered, normalizedUser, normalizedObject);
+        return isObjectBlacklisted(direct, objects, normalizedObject) || isNormalizedFilterBlacklisted(filtered, normalizedUser, normalizedObject);
     }
 
-    private static boolean isObjectBlacklisted(Map<String, Boolean> entries, String normalizedObject) {
-        if (normalizedObject == null || normalizedObject.isEmpty()) {
+    private static boolean isObjectBlacklisted(Map<String, Boolean> direct, Map<String, Boolean> objects, String normalizedObject) {
+        if (normalizedObject == null || normalizedObject.isEmpty() || normalizedObject.startsWith("/")) {
             return false;
         }
-        if (entries.containsKey(normalizedObject)) {
-            return true;
+        int colon = normalizedObject.indexOf(':');
+        if (colon >= 0) {
+            if (colon == 0 || colon + 1 >= normalizedObject.length()) {
+                return false;
+            }
+            return objects.containsKey(normalizedObject) || direct.containsKey(normalizedObject);
         }
-        String alias = objectAlias(normalizedObject);
-        return alias != null && entries.containsKey(alias);
+        String qualified = objectAlias(normalizedObject);
+        return qualified != null && (objects.containsKey(qualified) || direct.containsKey(qualified));
     }
 
     public static boolean isFilterBlacklisted(String user, String object) {
-        return isFilterBlacklisted(FilteredBlacklist, user, object);
+        Map<String, HashSet<String>> filtered;
+        synchronized (BLACKLIST_LOCK) {
+            filtered = FilteredBlacklist;
+        }
+        return isFilterBlacklisted(filtered, user, object);
     }
 
     private static boolean isFilterBlacklisted(Map<String, HashSet<String>> entries, String user, String object) {
@@ -1325,6 +1336,17 @@ public class ConfigHandler {
     private static boolean isNormalizedFilterBlacklisted(Map<String, HashSet<String>> entries, String normalizedUser, String normalizedObject) {
         if (normalizedUser.isEmpty() || normalizedObject.isEmpty()) {
             return false;
+        }
+        int colon = normalizedObject.indexOf(':');
+        if (colon >= 0) {
+            if (colon == 0 || colon + 1 >= normalizedObject.length()) {
+                return false;
+            }
+            if (containsFilteredUser(entries, normalizedObject, normalizedUser)) {
+                return true;
+            }
+            String stripped = stripMinecraftPrefix(normalizedObject);
+            return stripped != null && containsFilteredUser(entries, stripped, normalizedUser);
         }
         if (containsFilteredUser(entries, normalizedObject, normalizedUser)) {
             return true;
@@ -1338,18 +1360,19 @@ public class ConfigHandler {
         return blUserSet != null && blUserSet.contains(normalizedUser);
     }
 
-    private static String objectAlias(String normalizedObject) {
-        if (normalizedObject.startsWith("/")) {
-            return null;
-        }
+    private static String stripMinecraftPrefix(String normalizedObject) {
         if (normalizedObject.startsWith("minecraft:")) {
             String stripped = normalizedObject.substring("minecraft:".length());
             return stripped.isEmpty() ? null : stripped;
         }
-        if (!normalizedObject.contains(":")) {
-            return "minecraft:" + normalizedObject;
-        }
         return null;
+    }
+
+    private static String objectAlias(String normalizedObject) {
+        if (normalizedObject.startsWith("/") || normalizedObject.contains(":")) {
+            return null;
+        }
+        return "minecraft:" + normalizedObject;
     }
 
     public static boolean isCommandBlacklisted(String message) {
@@ -1416,6 +1439,7 @@ public class ConfigHandler {
 
     private static void loadBlacklist() {
         Map<String, Boolean> loadedBlacklist = new ConcurrentHashMap<>();
+        Map<String, Boolean> loadedObjectBlacklist = new ConcurrentHashMap<>();
         Map<String, HashSet<String>> loadedFiltered = new ConcurrentHashMap<>();
         try {
             File file = new File(ConfigHandler.path, BLACKLIST_FILENAME);
@@ -1433,7 +1457,20 @@ public class ConfigHandler {
                         }
                         String[] blSplit = blLine.split(BLACKLIST_FILTER_SEPARATOR, 2);
                         if (blSplit.length == 1) {
-                            loadedBlacklist.put(blLine, true);
+                            if (blLine.startsWith("/")) {
+                                loadedBlacklist.put(blLine, true);
+                            }
+                            else {
+                                int colon = blLine.indexOf(':');
+                                if (colon >= 0) {
+                                    if (colon > 0 && colon + 1 < blLine.length()) {
+                                        loadedObjectBlacklist.put(blLine, true);
+                                    }
+                                }
+                                else {
+                                    loadedBlacklist.put(blLine, true);
+                                }
+                            }
                         }
                         else if (blSplit.length == 2 && !blSplit[0].isEmpty() && !blSplit[1].isEmpty()) {
                             loadedFiltered.computeIfAbsent(blSplit[0], k -> new HashSet<>()).add(blSplit[1]);
@@ -1448,6 +1485,7 @@ public class ConfigHandler {
         }
         synchronized (BLACKLIST_LOCK) {
             blacklist = loadedBlacklist;
+            objectBlacklist = loadedObjectBlacklist;
             FilteredBlacklist = loadedFiltered;
         }
     }

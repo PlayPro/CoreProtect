@@ -19,7 +19,7 @@ public final class EntityInteractionLogger {
     }
 
     public static LogContext prepare(String user, EntityInteraction interaction) {
-        if (interaction == null || ConfigHandler.isBlacklisted(user) || ConfigHandler.isBlacklisted(user, interaction.getEntityType().getKey().toString())) {
+        if (interaction == null || ConfigHandler.isBlacklisted(user) || ConfigHandler.isFilterBlacklisted(user, interaction.getEntityType().getKey().toString())) {
             return null;
         }
 

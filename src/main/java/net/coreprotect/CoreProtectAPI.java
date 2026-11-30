@@ -596,7 +596,7 @@ public class CoreProtectAPI extends Queue {
         }
 
         Material itemType = item.getType();
-        if (ConfigHandler.isBlacklisted(user, getMaterialKey(itemType))) {
+        if (ConfigHandler.isBlacklisted(user) || ConfigHandler.isFilterBlacklisted(user, getMaterialKey(itemType))) {
             return false;
         }
 
@@ -642,7 +642,7 @@ public class CoreProtectAPI extends Queue {
         }
 
         Material itemType = item.getType();
-        if (ConfigHandler.isBlacklisted(user, getMaterialKey(itemType))) {
+        if (ConfigHandler.isBlacklisted(user) || ConfigHandler.isFilterBlacklisted(user, getMaterialKey(itemType))) {
             return false;
         }
 
@@ -1337,7 +1337,7 @@ public class CoreProtectAPI extends Queue {
     private static boolean queueContainerItemTransaction(String user, Location location, ItemStack item, int action) {
         Block block = location.getBlock();
         Material containerType = block != null && block.getType() != null ? block.getType() : Material.CHEST;
-        if (ConfigHandler.isBlacklisted(user, getMaterialKey(containerType))) {
+        if (ConfigHandler.isBlacklisted(user) || ConfigHandler.isFilterBlacklisted(user, getMaterialKey(containerType))) {
             return false;
         }
         ItemStack[] empty = new ItemStack[0];

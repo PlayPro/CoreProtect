@@ -152,7 +152,7 @@ public class ItemLogger {
 
     protected static void logTransaction(ConsumerWriteBatch preparedStmt, int batchCount, int offset, String user, Location location, ItemStack[] items, int action, Integer preparedTime, String containerKey) {
         try {
-            if (items == null || (containerKey != null && ConfigHandler.isBlacklisted(user, containerKey))) {
+            if (items == null || ConfigHandler.isBlacklisted(user) || (containerKey != null && ConfigHandler.isFilterBlacklisted(user, containerKey))) {
                 return;
             }
             for (ItemStack item : items) {
@@ -160,7 +160,7 @@ public class ItemLogger {
                 if (item != null && item.getAmount() > 0 && itemType != null && !BlockUtils.isAir(itemType)) {
                     String itemKey = itemType.getKey().toString();
                     // Object[] metadata = new Object[] { slot, item.getItemMeta() };
-                    if (ConfigHandler.isBlacklisted(user, itemKey)) {
+                    if (ConfigHandler.isFilterBlacklisted(user, itemKey)) {
                         continue;
                     }
 

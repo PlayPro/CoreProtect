@@ -179,7 +179,7 @@ public class ContainerLogger {
         }
         else {
             String containerKey = Material.ENDER_CHEST.getKey().toString();
-            if (ConfigHandler.isBlacklisted(user, containerKey)) {
+            if (ConfigHandler.isBlacklisted(user) || ConfigHandler.isFilterBlacklisted(user, containerKey)) {
                 return;
             }
             ItemLogger.logTransaction(itemBatch, batchCount, 0, user, location, removed, ItemTransactionActions.REMOVE_ENDER, preparedTime, containerKey);
@@ -234,7 +234,7 @@ public class ContainerLogger {
         }
         EntityType entityType = transaction.getEntityType();
         String containerKey = (entityType == null || entityType == EntityType.UNKNOWN) ? null : entityType.getKey().toString();
-        if (containerKey == null ? ConfigHandler.isBlacklisted(player) : ConfigHandler.isBlacklisted(player, containerKey)) {
+        if (ConfigHandler.isBlacklisted(player) || (containerKey != null && ConfigHandler.isFilterBlacklisted(player, containerKey))) {
             return;
         }
 
@@ -259,7 +259,7 @@ public class ContainerLogger {
     private static void logTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, Material type, String faceData, ItemStack[] items, int action, Location location, Integer preparedTime, boolean clearHopper) {
         try {
             String containerKey = type == null ? null : type.getKey().toString();
-            if (items == null || (containerKey == null ? ConfigHandler.isBlacklisted(user) : ConfigHandler.isBlacklisted(user, containerKey))) {
+            if (items == null || ConfigHandler.isBlacklisted(user) || (containerKey != null && ConfigHandler.isFilterBlacklisted(user, containerKey))) {
                 return;
             }
             boolean success = false;
@@ -270,7 +270,7 @@ public class ContainerLogger {
                     continue;
                 }
                 String itemKey = itemType.getKey().toString();
-                if (ConfigHandler.isBlacklisted(user, itemKey)) {
+                if (ConfigHandler.isFilterBlacklisted(user, itemKey)) {
                     continue;
                 }
 
@@ -318,7 +318,7 @@ public class ContainerLogger {
                 continue;
             }
             String itemKey = itemType.getKey().toString();
-            if (ConfigHandler.isBlacklisted(user, itemKey)) {
+            if (ConfigHandler.isFilterBlacklisted(user, itemKey)) {
                 continue;
             }
 

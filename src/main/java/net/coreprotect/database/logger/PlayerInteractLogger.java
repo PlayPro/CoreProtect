@@ -37,7 +37,7 @@ public class PlayerInteractLogger {
                 return;
             }
 
-            if (BlockTypeUtils.isAir(blockKey) || ConfigHandler.isBlacklisted(user, blockKey)) {
+            if (BlockTypeUtils.isAir(blockKey) || ConfigHandler.isBlacklisted(user) || ConfigHandler.isFilterBlacklisted(user, blockKey)) {
                 return;
             }
 

@@ -461,7 +461,7 @@ public final class InventoryChangeListener implements Listener {
         }
         EntityType entityType = entity.getType();
         String containerKey = (entityType == null || entityType == EntityType.UNKNOWN) ? null : entityType.getKey().toString();
-        if (containerKey == null ? ConfigHandler.isBlacklisted(user) : ConfigHandler.isBlacklisted(user, containerKey)) {
+        if (ConfigHandler.isBlacklisted(user) || (containerKey != null && ConfigHandler.isFilterBlacklisted(user, containerKey))) {
             return;
         }
         Location currentLocation = entity.getLocation();

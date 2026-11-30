@@ -5,6 +5,8 @@ import java.nio.file.Paths;
 import java.sql.SQLException;
 import java.sql.Statement;
 
+import org.bukkit.Bukkit;
+
 import net.coreprotect.CoreProtect;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigCleanup;
@@ -63,12 +65,14 @@ public class __2_26_0 implements PatchScript {
             if (dataDirectory != null) {
                 ConfigCleanup.cleanup(dataDirectory.resolve(ConfigFile.CONFIG), Config.usedKeys());
             }
-            return true;
         }
         catch (Exception e) {
             ErrorReporter.report(e);
-            return false;
+            if (Bukkit.getServer() != null) {
+                Bukkit.getServer().getLogger().warning("[CoreProtect] Unable to clean up config.yml during 2.26.0 upgrade: " + e.getMessage());
+            }
         }
+        return true;
     }
 
     private static Path resolveDataDirectory() {

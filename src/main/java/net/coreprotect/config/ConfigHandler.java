@@ -1684,26 +1684,66 @@ public class ConfigHandler {
     }
 
     public static String mysqlJdbcUrl(String host, int port, String database) {
-        if (host == null || host.isBlank()) {
-            throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
-        }
         if (port < 1 || port > 65535) {
             throw new IllegalArgumentException("MySQL port must be between 1 and 65535");
         }
         if (database == null || database.isBlank() || database.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("MySQL database must be nonempty and cannot contain NUL characters");
         }
-        try {
-            URI endpoint = new URI("mysql", null, host, port, null, null, null);
-            if (endpoint.getPort() != port || !(host.equals(endpoint.getHost()) || ("[" + host + "]").equals(endpoint.getHost()))) {
+        String formattedHost = formatMysqlHost(host);
+        String encodedDatabase = URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
+        return "jdbc:mysql://" + formattedHost + ":" + port + "/" + encodedDatabase;
+    }
+
+    private static String formatMysqlHost(String host) {
+        if (host == null || host.isBlank()) {
+            throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
+        }
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (Character.isWhitespace(c) || Character.isISOControl(c)) {
                 throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
             }
-            String encodedDatabase = URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
-            return "jdbc:" + endpoint.toASCIIString() + "/" + encodedDatabase;
         }
-        catch (URISyntaxException exception) {
-            throw new IllegalArgumentException("MySQL host must be a hostname or IP address", exception);
+        if (host.indexOf(':') >= 0 || host.indexOf('[') >= 0 || host.indexOf(']') >= 0) {
+            String ipv6Literal;
+            if (host.startsWith("[") && host.endsWith("]")) {
+                ipv6Literal = host.substring(1, host.length() - 1);
+            }
+            else if (host.indexOf('[') >= 0 || host.indexOf(']') >= 0) {
+                throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
+            }
+            else {
+                ipv6Literal = host;
+            }
+            if (ipv6Literal.isEmpty() || ipv6Literal.indexOf(':') < 0) {
+                throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
+            }
+            for (int i = 0; i < ipv6Literal.length(); i++) {
+                char c = ipv6Literal.charAt(i);
+                if (c == '[' || c == ']' || c == '?' || c == '#' || c == '/' || c == '\\' || c == '@' || c == ',' || c == '(' || c == ')') {
+                    throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
+                }
+            }
+            try {
+                String bracketed = "[" + ipv6Literal + "]";
+                URI endpoint = new URI("mysql", null, bracketed, 3306, null, null, null);
+                if (!bracketed.equals(endpoint.getHost())) {
+                    throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
+                }
+                return bracketed;
+            }
+            catch (URISyntaxException exception) {
+                throw new IllegalArgumentException("MySQL host must be a hostname or IP address", exception);
+            }
         }
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c == '?' || c == '#' || c == '/' || c == '\\' || c == '@' || c == ':' || c == ',' || c == '(' || c == ')' || c == '[' || c == ']' || c == '%') {
+                throw new IllegalArgumentException("MySQL host must be a hostname or IP address");
+            }
+        }
+        return host;
     }
 
     public static Properties mysqlConnectionProperties() {
@@ -1714,7 +1754,12 @@ public class ConfigHandler {
         properties.setProperty("connectTimeout", "10000");
         properties.setProperty("allowPublicKeyRetrieval",
                 Boolean.toString(global != null && global.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL));
-        properties.setProperty("useSSL", Boolean.toString(global != null && global.ENABLE_SSL));
+        if (global != null && global.ENABLE_SSL) {
+            properties.setProperty("useSSL", "true");
+        }
+        else {
+            properties.setProperty("sslMode", "PREFERRED");
+        }
         return properties;
     }
 

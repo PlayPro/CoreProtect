@@ -49,6 +49,12 @@ public final class DatabaseConfigWriter {
 
     public static void writeAtomically(Path target, byte[] content) throws IOException {
         Path normalized = target.toAbsolutePath();
+        if (Files.isSymbolicLink(normalized)) {
+            normalized = normalized.toRealPath();
+            if (!Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Target symlink does not resolve to a regular file: " + target);
+            }
+        }
         Path directory = normalized.getParent();
         if (directory == null) {
             throw new IOException("Target file has no parent directory: " + target);

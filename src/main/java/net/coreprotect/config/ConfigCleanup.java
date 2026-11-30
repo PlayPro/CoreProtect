@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -21,7 +22,7 @@ public final class ConfigCleanup {
     public static void cleanup(Path configPath, Set<String> allowedKeys) throws IOException {
         Objects.requireNonNull(configPath, "configPath");
         Objects.requireNonNull(allowedKeys, "allowedKeys");
-        if (!Files.isRegularFile(configPath)) {
+        if (Files.isSymbolicLink(configPath) || !Files.isRegularFile(configPath, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
 

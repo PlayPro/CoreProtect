@@ -7,12 +7,14 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -57,6 +59,7 @@ public class Config {
             "auto-purge-time",
             "container-transactions",
             "player-usernames");
+    private static final Map<String, Config> EXACT_CONFIG_BY_WORLD_NAME = new ConcurrentHashMap<>();
     private static final Map<String, Config> CONFIG_BY_WORLD_NAME = new ConcurrentHashMap<>();
     private static final String DEFAULT_FILE_HEADER = "# CoreProtect Config";
     public static final String LINE_SEPARATOR = "\n";
@@ -293,8 +296,8 @@ public class Config {
         this.CLICKHOUSE_CONSUMER_DELAY = Math.min(5000,
                 Math.max(250, this.getInt("clickhouse-consumer-delay", 2500)));
         this.CLICKHOUSE_DATABASE = this.getString("clickhouse-database");
-        this.CLICKHOUSE_USERNAME = this.getString("clickhouse-username");
-        this.CLICKHOUSE_PASSWORD = this.getString("clickhouse-password");
+        this.CLICKHOUSE_USERNAME = this.getCredentialString("clickhouse-username");
+        this.CLICKHOUSE_PASSWORD = this.getCredentialString("clickhouse-password");
         this.CLICKHOUSE_TLS = this.getBoolean("clickhouse-tls");
         this.MYSQL = this.getBoolean("use-mysql");
         this.PREFIX = this.getString("table-prefix");
@@ -302,8 +305,8 @@ public class Config {
         int mysqlPort = this.getInt("mysql-port", 3306);
         this.MYSQL_PORT = (mysqlPort < 1 || mysqlPort > 65535) ? 3306 : mysqlPort;
         this.MYSQL_DATABASE = this.getString("mysql-database");
-        this.MYSQL_USERNAME = this.getString("mysql-username");
-        this.MYSQL_PASSWORD = this.getString("mysql-password");
+        this.MYSQL_USERNAME = this.getCredentialString("mysql-username");
+        this.MYSQL_PASSWORD = this.getCredentialString("mysql-password");
         this.DUCKDB_MEMORY_LIMIT = this.getString("duckdb-memory-limit");
         this.DUCKDB_THREADS = this.getInt("duckdb-threads", 3);
         this.DUCKDB_MAX_TEMP_DIRECTORY_SIZE = this.getString("duckdb-max-temp-directory-size");
@@ -415,7 +418,7 @@ public class Config {
 
     // returns a world specific config if it exists, otherwise the global config
     public static Config getConfig(final World world) {
-        if (world == null || CONFIG_BY_WORLD_NAME.isEmpty()) {
+        if (world == null || (CONFIG_BY_WORLD_NAME.isEmpty() && EXACT_CONFIG_BY_WORLD_NAME.isEmpty())) {
             return getGlobal();
         }
 
@@ -473,7 +476,7 @@ public class Config {
     }
 
     private static Config findConfig(final String worldName) {
-        if (CONFIG_BY_WORLD_NAME.isEmpty()) {
+        if (CONFIG_BY_WORLD_NAME.isEmpty() && EXACT_CONFIG_BY_WORLD_NAME.isEmpty()) {
             return null;
         }
 
@@ -482,14 +485,27 @@ public class Config {
             return null;
         }
 
-        final Config exactMatch = CONFIG_BY_WORLD_NAME.get(key);
+        final Config exactMatch = findConfigInMap(EXACT_CONFIG_BY_WORLD_NAME, worldName);
+        if (exactMatch != null) {
+            return exactMatch;
+        }
+
+        return findConfigInMap(CONFIG_BY_WORLD_NAME, key);
+    }
+
+    private static Config findConfigInMap(final Map<String, Config> configMap, final String key) {
+        if (configMap.isEmpty() || key == null || key.isEmpty()) {
+            return null;
+        }
+
+        final Config exactMatch = configMap.get(key);
         if (exactMatch != null) {
             return exactMatch;
         }
 
         final String sanitized = key.replace(':', '_');
         if (!sanitized.equals(key)) {
-            final Config sanitizedMatch = CONFIG_BY_WORLD_NAME.get(sanitized);
+            final Config sanitizedMatch = configMap.get(sanitized);
             if (sanitizedMatch != null) {
                 return sanitizedMatch;
             }
@@ -497,7 +513,7 @@ public class Config {
 
         final String slashSanitized = sanitized.replace('/', '_');
         if (!slashSanitized.equals(sanitized)) {
-            final Config slashSanitizedMatch = CONFIG_BY_WORLD_NAME.get(slashSanitized);
+            final Config slashSanitizedMatch = configMap.get(slashSanitized);
             if (slashSanitizedMatch != null) {
                 return slashSanitizedMatch;
             }
@@ -506,14 +522,14 @@ public class Config {
         final int namespaceSplit = key.indexOf(':');
         if (namespaceSplit >= 0 && namespaceSplit + 1 < key.length()) {
             final String stripped = key.substring(namespaceSplit + 1);
-            final Config strippedMatch = CONFIG_BY_WORLD_NAME.get(stripped);
+            final Config strippedMatch = configMap.get(stripped);
             if (strippedMatch != null) {
                 return strippedMatch;
             }
 
             final String strippedSlashSanitized = stripped.replace('/', '_');
             if (!strippedSlashSanitized.equals(stripped)) {
-                final Config strippedSlashMatch = CONFIG_BY_WORLD_NAME.get(strippedSlashSanitized);
+                final Config strippedSlashMatch = configMap.get(strippedSlashSanitized);
                 if (strippedSlashMatch != null) {
                     return strippedSlashMatch;
                 }
@@ -529,6 +545,29 @@ public class Config {
 
     public void setDefaults(final Config defaults) {
         this.defaults = defaults;
+    }
+
+    private String getOwnExactConfigured(final String normalizedKey) {
+        final String configured = this.config.get(normalizedKey);
+        return (configured == null || configured.isEmpty()) ? null : configured;
+    }
+
+    private String getExactConfigured(final String normalizedKey) {
+        final String configured = this.getOwnExactConfigured(normalizedKey);
+        if (configured != null) {
+            return configured;
+        }
+        return this.defaults != null ? this.defaults.getExactConfigured(normalizedKey) : null;
+    }
+
+    private String getCredentialString(final String key) {
+        final String normalizedKey = normalizeKey(key);
+        final String configured = this.getExactConfigured(normalizedKey);
+        if (configured != null) {
+            return configured;
+        }
+        final String defaultValue = DEFAULT_VALUES.get(normalizedKey);
+        return defaultValue != null ? defaultValue : "";
     }
 
     private String getOwnConfigured(final String normalizedKey) {
@@ -716,12 +755,13 @@ public class Config {
                     continue;
                 }
 
-                final String worldKey = normalizeWorldKey(name.substring(0, name.length() - ".yml".length()));
-                if (worldKey.isEmpty() || worldKey.equals("config")) {
+                final String rawWorldName = name.substring(0, name.length() - ".yml".length());
+                final String worldKey = normalizeWorldKey(rawWorldName);
+                if (worldKey.isEmpty() || worldKey.equals("config") || worldKey.equals("language")) {
                     continue;
                 }
 
-                map.put(worldKey, Files.readAllBytes(worldConfigFile.toPath()));
+                map.put(rawWorldName, Files.readAllBytes(worldConfigFile.toPath()));
             }
         }
 
@@ -785,9 +825,13 @@ public class Config {
             newGlobal.loadDefaults();
         }
 
+        final Map<String, Config> exactWorldConfigs = new HashMap<>();
         final Map<String, Config> worldConfigs = new HashMap<>();
-        for (final Map.Entry<String, byte[]> entry : data.entrySet()) {
-            final String worldName = normalizeWorldKey(entry.getKey());
+        final List<Map.Entry<String, byte[]>> sortedEntries = new ArrayList<>(data.entrySet());
+        sortedEntries.sort(Map.Entry.comparingByKey());
+        for (final Map.Entry<String, byte[]> entry : sortedEntries) {
+            final String rawWorldName = entry.getKey();
+            final String worldName = normalizeWorldKey(rawWorldName);
             if (worldName.isEmpty() || worldName.equals("config")) {
                 continue;
             }
@@ -803,11 +847,14 @@ public class Config {
                 throw new RuntimeException(ex); // shouldn't happen
             }
 
-            worldConfigs.put(worldName, config);
+            exactWorldConfigs.put(rawWorldName, config);
+            worldConfigs.putIfAbsent(worldName, config);
         }
 
         global = newGlobal;
         // Replace entries instead of clearing first, so a configured world never reads the global config mid reload
+        EXACT_CONFIG_BY_WORLD_NAME.putAll(exactWorldConfigs);
+        EXACT_CONFIG_BY_WORLD_NAME.keySet().retainAll(exactWorldConfigs.keySet());
         CONFIG_BY_WORLD_NAME.putAll(worldConfigs);
         CONFIG_BY_WORLD_NAME.keySet().retainAll(worldConfigs.keySet());
     }

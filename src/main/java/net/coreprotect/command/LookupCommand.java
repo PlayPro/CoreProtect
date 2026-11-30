@@ -27,6 +27,7 @@ import net.coreprotect.command.lookup.StandardLookupThread;
 import net.coreprotect.command.parser.ActionParser;
 import net.coreprotect.command.parser.LocationParser;
 import net.coreprotect.command.parser.MessageFilterParser;
+import net.coreprotect.command.parser.ParserUtils;
 import net.coreprotect.command.parser.RollbackStateParser;
 import net.coreprotect.command.parser.TimeParser;
 import net.coreprotect.command.parser.WorldParser;
@@ -47,6 +48,7 @@ import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ChatMessage;
 import net.coreprotect.utility.Color;
+import net.coreprotect.utility.Util;
 import net.coreprotect.utility.WorldUtils;
 import net.coreprotect.utility.ErrorReporter;
 
@@ -140,10 +142,7 @@ public class LookupCommand {
             sendPageUsage(player, safeLabel);
             return;
         }
-        int parseRows = CommandParser.parseRows(args);
-        if (parseRows <= 0) {
-            parseRows = filteredPage.rows;
-        }
+        int parseRows = filteredPage.rows;
         boolean summary = CommandParser.parseSummary(args);
         LookupOutputMode outputMode = summary ? LookupOutputMode.SUMMARY
                 : CommandParser.parseCount(args) ? LookupOutputMode.COUNT : LookupOutputMode.DETAIL;
@@ -216,9 +215,26 @@ public class LookupCommand {
         if (!checkLookupThrottle(player)) {
             return;
         }
-        boolean near = args[0].equalsIgnoreCase("near") && player.hasPermission("coreprotect.lookup.near");
-        if ((!near || !argAction.isEmpty()) && !hasLookupActionPermissions(player, argAction)) {
+        boolean nearCommand = args[0].equalsIgnoreCase("near");
+        if (nearCommand && !player.hasPermission("coreprotect.lookup.near")) {
             sendNoPermission(player);
+            return;
+        }
+        boolean hasContainer = argUsers.contains("#container");
+        boolean customNearScope = nearCommand && (hasCoordinateFlag(args) || hasContainer
+                || worldFilterName != null || worldedit || forceglobal
+                || argRadius == null || !isExactNearDefaultRadius(lo, argRadius));
+        if (customNearScope && !player.hasPermission("coreprotect.lookup")) {
+            sendNoPermission(player);
+            return;
+        }
+        boolean boundedNear = nearCommand && !customNearScope;
+        if ((!boundedNear || !argAction.isEmpty()) && !hasLookupActionPermissions(player, argAction)) {
+            sendNoPermission(player);
+            return;
+        }
+        if (nearCommand && !hasContainer && (lo == null || lo.getWorld() == null)) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_PLAYERS));
             return;
         }
         if (pageLookup) {
@@ -358,9 +374,10 @@ public class LookupCommand {
                 long timeEnd = endTime > 0 ? now - endTime : 0;
                 StandardLookupRequest.Filters filters = new StandardLookupRequest.Filters(rollbackusers, argBlocks, argExclude, argExcludeUsers, argAction, argEntityActionFilter, argFilters);
                 StandardLookupRequest.Scope scope = new StandardLookupRequest.Scope(lo, x, y, z, wid, argWid, pendingWorldName, timeStart, timeEnd, argRadius);
-                StandardLookupRequest.Origin origin = near ? StandardLookupRequest.Origin.NEAR
+                StandardLookupRequest.Origin origin = nearCommand ? StandardLookupRequest.Origin.NEAR
                         : permission ? StandardLookupRequest.Origin.LOOKUP : StandardLookupRequest.Origin.INSPECT;
-                startStandardLookup(player, command, new StandardLookupRequest(filters, scope, requestedPage, rows, outputMode, rollbackState, origin), null);
+                boolean requiresLookupPermission = origin == StandardLookupRequest.Origin.LOOKUP || customNearScope;
+                startStandardLookup(player, command, new StandardLookupRequest(filters, scope, requestedPage, rows, outputMode, rollbackState, origin, requiresLookupPermission), null);
             }
             catch (Exception e) {
                 ErrorReporter.report(e);
@@ -412,10 +429,37 @@ public class LookupCommand {
         return true;
     }
 
+    private static boolean hasCoordinateFlag(String[] args) {
+        if (args == null) {
+            return false;
+        }
+        for (int index = 1; index < args.length; index++) {
+            if (LocationParser.stripCoordinatePrefix(ParserUtils.normalize(args[index])) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isExactNearDefaultRadius(Location lo, Integer[] radius) {
+        return lo != null && lo.getWorld() != null && radius != null && radius.length >= 7 && radius[0] == 5
+                && Objects.equals(radius[1], Util.clampCoordinate((long) lo.getBlockX() - 5))
+                && Objects.equals(radius[2], Util.clampCoordinate((long) lo.getBlockX() + 5))
+                && Objects.equals(radius[3], Util.clampCoordinate((long) lo.getBlockY() - 5))
+                && Objects.equals(radius[4], Util.clampCoordinate((long) lo.getBlockY() + 5))
+                && Objects.equals(radius[5], Util.clampCoordinate((long) lo.getBlockZ() - 5))
+                && Objects.equals(radius[6], Util.clampCoordinate((long) lo.getBlockZ() + 5));
+    }
+
     private static boolean canResumeStandardLookup(CommandSender player, StandardLookupRequest request) {
         if (request.origin == StandardLookupRequest.Origin.NEAR) {
-            return player.hasPermission("coreprotect.lookup.near")
-                    && (request.filters.actions.isEmpty() || hasLookupActionPermissions(player, request.filters.actions));
+            if (!player.hasPermission("coreprotect.lookup.near")) {
+                return false;
+            }
+            if (request.requiresLookupPermission) {
+                return player.hasPermission("coreprotect.lookup") && hasLookupActionPermissions(player, request.filters.actions);
+            }
+            return request.filters.actions.isEmpty() || hasLookupActionPermissions(player, request.filters.actions);
         }
         String permission = request.origin == StandardLookupRequest.Origin.INSPECT ? "coreprotect.inspect" : "coreprotect.lookup";
         return player.hasPermission(permission) && hasLookupActionPermissions(player, request.filters.actions);

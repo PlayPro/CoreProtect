@@ -111,29 +111,36 @@ public final class PageRequest {
         for (String raw : merged) {
             String trimmed = raw == null ? "" : raw.trim();
             String lower = trimmed.toLowerCase(Locale.ROOT);
-            if (!isPageKey(lower)) {
+            if (isPageKey(lower)) {
+                String value = trimmed.substring("page:".length()).trim();
+                if (value.contains(":")) {
+                    String[] parts = value.split(":", -1);
+                    if (parts.length != 2) {
+                        return null;
+                    }
+                    int parsedPage = TimeParser.parseRows(parts[0]);
+                    int parsedRows = TimeParser.parseRows(parts[1]);
+                    if (page > 0 || rows > 0 || parsedPage <= 0 || parsedRows <= 0) {
+                        return null;
+                    }
+                    page = parsedPage;
+                    rows = parsedRows;
+                }
+                else {
+                    int requested = TimeParser.parseRows(value);
+                    if (page > 0 || requested <= 0) {
+                        return null;
+                    }
+                    page = requested;
+                }
                 continue;
             }
-            String value = trimmed.substring("page:".length()).trim();
-            if (value.contains(":")) {
-                String[] parts = value.split(":", -1);
-                if (parts.length != 2) {
+            if (isRowsKey(lower)) {
+                int requested = TimeParser.parseRows(stripKey(trimmed, "rows:", "row:", "limit:"));
+                if (rows > 0 || requested <= 0) {
                     return null;
                 }
-                int parsedPage = TimeParser.parseRows(parts[0]);
-                int parsedRows = TimeParser.parseRows(parts[1]);
-                if (page > 0 || rows > 0 || parsedPage <= 0 || parsedRows <= 0) {
-                    return null;
-                }
-                page = parsedPage;
-                rows = parsedRows;
-            }
-            else {
-                int requested = TimeParser.parseRows(value);
-                if (page > 0 || requested <= 0) {
-                    return null;
-                }
-                page = requested;
+                rows = requested;
             }
         }
 

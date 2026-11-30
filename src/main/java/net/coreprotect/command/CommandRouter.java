@@ -298,7 +298,8 @@ public final class CommandRouter {
             List<String> merged = CommandArguments.mergeSeparatedValues(remaining);
             boolean hasRadius = containsRadiusFlag(remaining) || containsRadiusFlag(merged);
             boolean hasCoordinate = containsCoordinateFlag(remaining) || containsCoordinateFlag(merged);
-            if ((hasRadius || hasCoordinate) && !sender.hasPermission("coreprotect.lookup")) {
+            boolean hasContainer = containsContainerFlag(remaining) || containsContainerFlag(merged);
+            if ((hasRadius || hasCoordinate || hasContainer) && !sender.hasPermission("coreprotect.lookup")) {
                 Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
                 return;
             }
@@ -331,6 +332,33 @@ public final class CommandRouter {
                 }
             }
             return false;
+        }
+
+        private static boolean containsContainerFlag(List<String> tokens) {
+            for (String token : tokens) {
+                String normalized = CommandArguments.normalize(token);
+                if (normalized.equals("#container")) {
+                    return true;
+                }
+                String userSpec = stripUserPrefix(normalized);
+                if (userSpec != null) {
+                    for (String part : userSpec.split(",")) {
+                        if (part.trim().equals("#container")) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static String stripUserPrefix(String normalized) {
+            for (String prefix : new String[] { "u:", "user:", "users:", "p:" }) {
+                if (normalized.startsWith(prefix)) {
+                    return normalized.substring(prefix.length());
+                }
+            }
+            return null;
         }
     }
 }

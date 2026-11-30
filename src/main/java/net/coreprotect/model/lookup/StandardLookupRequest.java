@@ -19,12 +19,17 @@ public final class StandardLookupRequest {
     public final LookupOutputMode outputMode;
     public final LookupRollbackState rollbackState;
     public final Origin origin;
+    public final boolean requiresLookupPermission;
 
     public StandardLookupRequest(Filters filters, Scope scope, int page, int pageSize, LookupOutputMode outputMode, LookupRollbackState rollbackState) {
         this(filters, scope, page, pageSize, outputMode, rollbackState, Origin.LOOKUP);
     }
 
     public StandardLookupRequest(Filters filters, Scope scope, int page, int pageSize, LookupOutputMode outputMode, LookupRollbackState rollbackState, Origin origin) {
+        this(filters, scope, page, pageSize, outputMode, rollbackState, origin, origin == Origin.LOOKUP);
+    }
+
+    public StandardLookupRequest(Filters filters, Scope scope, int page, int pageSize, LookupOutputMode outputMode, LookupRollbackState rollbackState, Origin origin, boolean requiresLookupPermission) {
         this.filters = filters;
         this.scope = scope;
         this.page = page;
@@ -32,17 +37,18 @@ public final class StandardLookupRequest {
         this.outputMode = outputMode;
         this.rollbackState = rollbackState;
         this.origin = origin;
+        this.requiresLookupPermission = requiresLookupPermission;
     }
 
     public StandardLookupRequest forPage(int page, int pageSize) {
-        return new StandardLookupRequest(filters, scope, page, pageSize, outputMode, rollbackState, origin);
+        return new StandardLookupRequest(filters, scope, page, pageSize, outputMode, rollbackState, origin, requiresLookupPermission);
     }
 
     public StandardLookupRequest forSession(int resolvedWorldId) {
         Scope resolvedScope = new Scope(scope.location, scope.x, scope.y, scope.z, scope.worldId, resolvedWorldId, null,
                 scope.startTime, scope.endTime, scope.radius);
         LookupOutputMode savedMode = outputMode == LookupOutputMode.COUNT ? LookupOutputMode.DETAIL : outputMode;
-        return new StandardLookupRequest(filters, resolvedScope, page, pageSize, savedMode, rollbackState, origin);
+        return new StandardLookupRequest(filters, resolvedScope, page, pageSize, savedMode, rollbackState, origin, requiresLookupPermission);
     }
 
     public static final class Filters {

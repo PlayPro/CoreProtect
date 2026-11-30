@@ -28,7 +28,7 @@ public final class MessageFilterSql {
     }
 
     public static String lower(String value) {
-        return value == null ? null : value.toLowerCase(Locale.ROOT);
+        return value == null ? null : value.toLowerCase(Locale.ROOT).replace('\u03C2', '\u03C3');
     }
 
     public static String sqliteLower(String expression) {

@@ -4,7 +4,9 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
@@ -119,16 +121,7 @@ public class __2_25_0 {
 
     private static boolean widenMySQLEntityData(Statement statement, String table) {
         try {
-            try (ResultSet resultSet = statement.executeQuery("SHOW COLUMNS FROM " + table + " LIKE 'data'")) {
-                if (resultSet.next()) {
-                    String type = resultSet.getString("Type");
-                    if ("mediumblob".equalsIgnoreCase(type) || "longblob".equalsIgnoreCase(type)) {
-                        return true;
-                    }
-                }
-            }
-
-            statement.executeUpdate("ALTER TABLE " + table + " MODIFY data MEDIUMBLOB");
+            MySqlColumnPatch.widenBlob(statement, table, "data");
             return true;
         }
         catch (Exception e) {
@@ -161,56 +154,54 @@ public class __2_25_0 {
         }
     }
 
-    private static void widenMySQLBlockMetadata(Statement statement) throws SQLException {
-        String table = ConfigHandler.prefix + "block";
-        String alterQuery = "ALTER TABLE " + table + " MODIFY meta MEDIUMBLOB";
-        boolean found;
-        String type;
-        try (ResultSet columns = statement.executeQuery("SHOW COLUMNS FROM " + table + " LIKE 'meta'")) {
-            found = columns.next();
-            type = found ? columns.getString("Type") : null;
-        }
-        catch (Exception ignored) {
-            statement.executeUpdate(alterQuery);
-            return;
-        }
-        if (!found) {
-            throw new SQLException("Missing MySQL column " + table + ".meta");
-        }
-        if ("mediumblob".equalsIgnoreCase(type) || "longblob".equalsIgnoreCase(type)) {
-            return;
-        }
-        if (!"blob".equalsIgnoreCase(type) && !"tinyblob".equalsIgnoreCase(type)) {
-            throw new SQLException("Unsupported MySQL " + table + ".meta type: " + type);
-        }
-        statement.executeUpdate(alterQuery);
-    }
-
     private static void widenMySQLArt(Statement statement) throws SQLException {
         String table = ConfigHandler.prefix + "art_map";
-        String type;
-        try (ResultSet columns = statement.executeQuery("SHOW COLUMNS FROM " + table + " LIKE 'art'")) {
-            if (!columns.next()) {
-                throw new SQLException("Missing MySQL column " + table + ".art");
-            }
-            type = columns.getString("Type");
-        }
-        String normalizedType = type == null ? "" : type.toLowerCase(Locale.ROOT);
-        if (normalizedType.equals("text") || normalizedType.equals("mediumtext") || normalizedType.equals("longtext")) {
+        String type = MySqlColumnPatch.type(statement, table, "art");
+        if (type.equals("text") || type.equals("mediumtext") || type.equals("longtext")) {
             return;
         }
-        if (!normalizedType.startsWith("varchar(") && !normalizedType.startsWith("char(") && !normalizedType.equals("tinytext")) {
+        if (!type.startsWith("varchar(") && !type.startsWith("char(") && !type.equals("tinytext")) {
             throw new SQLException("Unsupported MySQL " + table + ".art type: " + type);
         }
-        statement.executeUpdate("ALTER TABLE " + table + " MODIFY art TEXT");
+        MySqlColumnPatch.widen(statement, table, "art", type, "TEXT");
+    }
+
+    private static void widenMySQLSignText(Statement statement) throws SQLException {
+        String table = ConfigHandler.prefix + "sign";
+        Map<String, String> types = new LinkedHashMap<>();
+        try (ResultSet columns = statement.executeQuery("SHOW COLUMNS FROM " + table + " WHERE Field LIKE 'line_%'")) {
+            while (columns.next()) {
+                String field = columns.getString("Field");
+                if (field != null) {
+                    types.put(field.toLowerCase(Locale.ROOT), columns.getString("Type"));
+                }
+            }
+        }
+        Map<String, String> changes = new LinkedHashMap<>();
+        for (int line = 1; line <= 8; line++) {
+            String column = "line_" + line;
+            String existingType = types.get(column);
+            if (existingType == null) {
+                throw new SQLException("Missing MySQL column " + table + "." + column);
+            }
+            String type = existingType.strip().toLowerCase(Locale.ROOT);
+            if (type.equals("text") || type.equals("mediumtext") || type.equals("longtext")) {
+                continue;
+            }
+            if (!type.startsWith("varchar(") && !type.startsWith("char(") && !type.equals("tinytext")) {
+                throw new SQLException("Unsupported MySQL " + table + "." + column + " type: " + existingType);
+            }
+            changes.put(column, type);
+        }
+        MySqlColumnPatch.widen(statement, table, changes, "TEXT");
     }
 
     // Keep CE 25.0 upgrades and the later 25.1 patch on the same schema migration path.
     static boolean upgradeLegacySchema(Statement statement) {
         try {
             if (Config.getGlobal().MYSQL) {
-                statement.executeUpdate("ALTER TABLE " + ConfigHandler.prefix + "sign MODIFY line_1 TEXT, MODIFY line_2 TEXT, MODIFY line_3 TEXT, MODIFY line_4 TEXT, MODIFY line_5 TEXT, MODIFY line_6 TEXT, MODIFY line_7 TEXT, MODIFY line_8 TEXT");
-                widenMySQLBlockMetadata(statement);
+                widenMySQLSignText(statement);
+                MySqlColumnPatch.widenBlob(statement, ConfigHandler.prefix + "block", "meta");
                 widenMySQLArt(statement);
             }
             addSignRollbackColumn(statement, Config.getGlobal().MYSQL ? DatabaseType.MYSQL : DatabaseType.SQLITE);

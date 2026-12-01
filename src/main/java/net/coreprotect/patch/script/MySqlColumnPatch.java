@@ -5,7 +5,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -18,7 +17,7 @@ final class MySqlColumnPatch {
     private static final Pattern COLUMN = Pattern.compile("(?i)^([`\"]?[a-z0-9_]+[`\"]?)\\s+((?:var)?char\\(\\d+\\)|(?:tiny|medium|long)?(?:text|blob))(?=\\s|$)");
     private static final Pattern DEFAULT_LITERAL = Pattern.compile("(?i)DEFAULT\\s+(?:[a-z0-9_]+)?(?=')");
     private static final Pattern HEX_VALUE = Pattern.compile("[0-9A-Fa-f]*");
-    private static final String NO_BACKSLASH_ESCAPES = "NO_BACKSLASH_ESCAPES";
+    private static final List<String> MARIADB_ATTRIBUTE_HIDING_MODES = List.of("ANSI", "DB2", "POSTGRESQL", "MSSQL", "MAXDB", "ORACLE");
 
     @FunctionalInterface
     private interface SqlModeRestore extends AutoCloseable {
@@ -34,7 +33,9 @@ final class MySqlColumnPatch {
             if (rows.next()) {
                 String type = rows.getString("Type");
                 if (type != null) {
-                    return type.strip().toLowerCase(Locale.ROOT);
+                    String normalizedType = type.strip().toLowerCase(Locale.ROOT);
+                    // MariaDB's ORACLE mode includes the length of a standard BLOB.
+                    return normalizedType.equals("blob(65535)") ? "blob" : normalizedType;
                 }
             }
         }
@@ -61,25 +62,36 @@ final class MySqlColumnPatch {
             return;
         }
 
-        List<String> modes = sqlModes(statement);
-        if (!modes.contains(NO_BACKSLASH_ESCAPES)) {
+        String originalMode;
+        String version;
+        try (ResultSet rows = statement.executeQuery("SELECT @@SESSION.sql_mode, VERSION()")) {
+            boolean hasRow = rows.next();
+            originalMode = hasRow ? rows.getString(1) : null;
+            version = hasRow ? rows.getString(2) : null;
+        }
+        if (originalMode == null || version == null) {
+            throw new SQLException("Could not read MySQL session SQL mode");
+        }
+
+        boolean mariaDb = version.toLowerCase(Locale.ROOT).contains("mariadb");
+        List<String> replayModes = new ArrayList<>(List.of(originalMode.split(",")));
+        // MariaDB uses backslash escapes in SHOW CREATE TABLE even when NO_BACKSLASH_ESCAPES is set.
+        boolean adjusted = replayModes.removeIf(mode -> mode.equals("NO_BACKSLASH_ESCAPES") || mode.equals("NO_FIELD_OPTIONS")
+                || (mariaDb && MARIADB_ATTRIBUTE_HIDING_MODES.contains(mode)));
+        if (!adjusted) {
             widenWithBackslashEscapes(statement, table, sourceTypes, targetType);
             return;
         }
 
-        // MariaDB uses backslash escapes in SHOW CREATE TABLE even when this flag is set.
-        List<String> replayModes = new ArrayList<>(modes);
-        replayModes.remove(NO_BACKSLASH_ESCAPES);
-        try (PreparedStatement setMode = statement.getConnection().prepareStatement("SET SESSION sql_mode = ?")) {
-            setSqlMode(setMode, replayModes);
-            try (SqlModeRestore ignored = () -> setSqlMode(setMode, modes)) {
-                widenWithBackslashEscapes(statement, table, sourceTypes, targetType);
-            }
+        try (PreparedStatement setMode = statement.getConnection().prepareStatement("SET SESSION sql_mode = ?");
+                SqlModeRestore ignored = () -> setSqlMode(setMode, originalMode)) {
+            setSqlMode(setMode, String.join(",", replayModes));
+            widenWithBackslashEscapes(statement, table, sourceTypes, targetType);
         }
     }
 
-    private static void setSqlMode(PreparedStatement statement, List<String> modes) throws SQLException {
-        statement.setString(1, String.join(",", modes));
+    private static void setSqlMode(PreparedStatement statement, String mode) throws SQLException {
+        statement.setString(1, mode);
         statement.execute();
     }
 
@@ -221,25 +233,6 @@ final class MySqlColumnPatch {
             throw new SQLException("Unterminated comment in MySQL table definition");
         }
         return end + 1;
-    }
-
-    private static List<String> sqlModes(Statement statement) throws SQLException {
-        try (ResultSet rows = statement.executeQuery("SELECT @@SESSION.sql_mode, VERSION()")) {
-            if (rows.next()) {
-                String mode = rows.getString(1);
-                String version = rows.getString(2);
-                if (mode != null && version != null) {
-                    List<String> modes = Arrays.asList(mode.split(","));
-                    boolean mariadb = version.toLowerCase(Locale.ROOT).contains("mariadb");
-                    if (modes.contains("NO_FIELD_OPTIONS") || (mariadb && modes.stream()
-                            .anyMatch(List.of("ANSI", "DB2", "POSTGRESQL", "MSSQL", "MAXDB", "ORACLE")::contains))) {
-                        throw new SQLException("The MySQL session SQL mode hides column attributes from SHOW CREATE TABLE: " + mode);
-                    }
-                    return modes;
-                }
-            }
-        }
-        throw new SQLException("Could not read MySQL session SQL mode");
     }
 
     private static String tableDefinition(Statement statement, String table) throws SQLException {

@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import net.coreprotect.CoreProtect;
@@ -20,8 +21,8 @@ import net.coreprotect.utility.HopperTransactionUtils;
 final class ContainerTransactionDispatcher {
 
     private static final int STRIPE_COUNT = 4;
-    private static final int HOPPER_IDLE_TICKS = 20;
-    private static final int HOPPER_BATCH_MINIMUM_LIMIT = 64;
+    private static final int CONTAINER_IDLE_TICKS = 20;
+    private static final int CONTAINER_BATCH_MINIMUM_LIMIT = 64;
     private static final Stripe[] STRIPES = new Stripe[STRIPE_COUNT];
 
     static {
@@ -51,24 +52,34 @@ final class ContainerTransactionDispatcher {
     }
 
     static void queueSnapshot(String user, Material type, Location location, ItemStack[] before, ItemStack[] after) {
+        queueSnapshot(user, type, location, before, after, null);
+    }
+
+    static void queueSnapshot(String user, Material type, Location location, ItemStack[] before, ItemStack[] after, Player owner) {
         String transactionId = HopperTransactionUtils.getTransactionId(user, type, location);
-        stripe(transactionId).queueSnapshot(transactionId, user, type, location, before, after);
+        stripe(transactionId).queueSnapshot(transactionId, user, type, location, before, after, owner);
     }
 
     static void submitBoundary(Location location, Runnable task) {
         String transactionId = HopperTransactionUtils.getTransactionId(location);
         Stripe stripe = stripe(transactionId);
         stripe.submit(() -> {
-            stripe.flushHopperBatch(transactionId);
+            stripe.flushContainerBatch(transactionId);
             if (task != null) {
                 task.run();
             }
         });
     }
 
-    static void flushHopperBatch(Location location) {
+    static void flushContainerBatch(Location location) {
         String transactionId = HopperTransactionUtils.getTransactionId(location);
-        stripe(transactionId).flushHopperBatch(transactionId);
+        stripe(transactionId).flushContainerBatch(transactionId);
+    }
+
+    static void submitEnderChestBoundary(Player owner) {
+        String transactionId = HopperTransactionUtils.getEnderChestGroupId(owner.getName());
+        Stripe stripe = stripe(transactionId);
+        stripe.submit(() -> stripe.flushOwnedContainerBatch(transactionId, owner));
     }
 
     private static Stripe stripe(String transactionId) {
@@ -92,85 +103,96 @@ final class ContainerTransactionDispatcher {
     private static final class Stripe {
         private final ConcurrentLinkedQueue<Runnable> queue = new ConcurrentLinkedQueue<>();
         private final AtomicBoolean running = new AtomicBoolean(false);
-        private final Map<String, HopperBatch> hopperBatches = new ConcurrentHashMap<>();
+        private final Map<String, ContainerBatch> containerBatches = new ConcurrentHashMap<>();
 
-        private void queueSnapshot(String transactionId, String user, Material type, Location location, ItemStack[] before, ItemStack[] after) {
-            HopperTransactionUtils.synchronizeTransaction(transactionId, () -> queueSnapshotLocked(transactionId, user, type, location, before, after));
+        private void queueSnapshot(String transactionId, String user, Material type, Location location, ItemStack[] before, ItemStack[] after, Player owner) {
+            HopperTransactionUtils.synchronizeTransaction(transactionId, () -> queueSnapshotLocked(transactionId, user, type, location, before, after, owner));
         }
 
-        private void queueSnapshotLocked(String transactionId, String user, Material type, Location location, ItemStack[] before, ItemStack[] after) {
+        private void queueSnapshotLocked(String transactionId, String user, Material type, Location location, ItemStack[] before, ItemStack[] after, Player owner) {
             CoreProtect plugin = CoreProtect.getInstance();
-            ItemChange change = "#hopper".equals(user) && type != Material.ENDER_CHEST && !ConfigHandler.shutdownDrainRunning
-                    && plugin != null && plugin.isEnabled() ? ItemChange.fromSnapshots(before, after) : null;
-            HopperBatch previous = hopperBatches.get(transactionId);
-            if (change != null && previous != null && previous.extend(type, change, before, after)) {
+            boolean groupTransfers = !user.startsWith("#") || "#hopper".equals(user) || "#dropper".equals(user);
+            ItemChange change = groupTransfers && !ConfigHandler.shutdownDrainRunning && plugin != null && plugin.isEnabled()
+                    ? ItemChange.fromSnapshots(before, after) : null;
+            String enderChestBlock = type == Material.ENDER_CHEST ? HopperTransactionUtils.getLoggingIdSuffix(location) : null;
+            ContainerBatch previous = containerBatches.get(transactionId);
+            if (change != null && previous != null && previous.extend(user, type, owner, enderChestBlock, change, before, after)) {
                 if (previous.isFull()) {
-                    publishHopperBatch(transactionId, previous);
+                    publishContainerBatch(transactionId, previous);
                 }
                 return;
             }
 
             if (previous != null) {
-                publishHopperBatch(transactionId, previous);
+                publishContainerBatch(transactionId, previous);
             }
             if (change == null) {
                 InventoryChangeListener.queueContainerTransaction(user, location, type, before, after);
                 return;
             }
 
-            HopperBatch batch = new HopperBatch(type, location, change, before, after);
-            hopperBatches.put(transactionId, batch);
+            ContainerBatch batch = new ContainerBatch(user, type, location, owner, enderChestBlock, change, before, after);
+            containerBatches.put(transactionId, batch);
             if (batch.isFull()) {
-                publishHopperBatch(transactionId, batch);
+                publishContainerBatch(transactionId, batch);
             }
             else {
-                scheduleHopperExpiration(plugin, transactionId, batch);
+                scheduleExpiration(plugin, transactionId, batch);
             }
         }
 
-        private void scheduleHopperExpiration(CoreProtect plugin, String transactionId, HopperBatch batch) {
+        private void scheduleExpiration(CoreProtect plugin, String transactionId, ContainerBatch batch) {
             long observedAmount = batch.amount;
             try {
                 Scheduler.scheduleAsyncDelayedTask(plugin, () -> submit(() -> HopperTransactionUtils.synchronizeTransaction(transactionId,
-                        () -> expireHopperBatch(plugin, transactionId, batch, observedAmount))), HOPPER_IDLE_TICKS);
+                        () -> expireContainerBatch(plugin, transactionId, batch, observedAmount))), CONTAINER_IDLE_TICKS);
             }
             catch (RuntimeException e) {
-                publishHopperBatch(transactionId, batch);
+                publishContainerBatch(transactionId, batch);
                 ErrorReporter.report(e);
             }
         }
 
-        private void expireHopperBatch(CoreProtect plugin, String transactionId, HopperBatch batch, long observedAmount) {
-            if (hopperBatches.get(transactionId) != batch) {
+        private void expireContainerBatch(CoreProtect plugin, String transactionId, ContainerBatch batch, long observedAmount) {
+            if (containerBatches.get(transactionId) != batch) {
                 return;
             }
             if (batch.amount == observedAmount) {
-                publishHopperBatch(transactionId, batch);
+                publishContainerBatch(transactionId, batch);
             }
             else {
-                scheduleHopperExpiration(plugin, transactionId, batch);
+                scheduleExpiration(plugin, transactionId, batch);
             }
         }
 
-        private void flushHopperBatch(String transactionId) {
+        private void flushContainerBatch(String transactionId) {
             HopperTransactionUtils.synchronizeTransaction(transactionId, () -> {
-                HopperBatch batch = hopperBatches.remove(transactionId);
+                ContainerBatch batch = containerBatches.remove(transactionId);
                 if (batch != null) {
                     batch.publish();
                 }
             });
         }
 
-        private void publishHopperBatch(String transactionId, HopperBatch batch) {
-            if (hopperBatches.remove(transactionId, batch)) {
+        private void flushOwnedContainerBatch(String transactionId, Player owner) {
+            HopperTransactionUtils.synchronizeTransaction(transactionId, () -> {
+                ContainerBatch batch = containerBatches.get(transactionId);
+                if (batch != null && batch.owner == owner) {
+                    publishContainerBatch(transactionId, batch);
+                }
+            });
+        }
+
+        private void publishContainerBatch(String transactionId, ContainerBatch batch) {
+            if (containerBatches.remove(transactionId, batch)) {
                 batch.publish();
             }
         }
 
         private synchronized void drainForShutdown() {
             drain();
-            for (String transactionId : hopperBatches.keySet()) {
-                queue.add(() -> flushHopperBatch(transactionId));
+            for (String transactionId : containerBatches.keySet()) {
+                queue.add(() -> flushContainerBatch(transactionId));
             }
             drain();
         }
@@ -222,27 +244,34 @@ final class ContainerTransactionDispatcher {
         }
     }
 
-    private static final class HopperBatch {
+    private static final class ContainerBatch {
+        private final String user;
         private final Material type;
         private final Location location;
+        private final Player owner;
+        private final String enderChestBlock;
         private final ItemChange change;
         private final ItemStack[] before;
         private final int limit;
         private ItemStack[] after;
         private long amount;
 
-        private HopperBatch(Material type, Location location, ItemChange change, ItemStack[] before, ItemStack[] after) {
+        private ContainerBatch(String user, Material type, Location location, Player owner, String enderChestBlock, ItemChange change, ItemStack[] before, ItemStack[] after) {
+            this.user = user;
             this.type = type;
             this.location = location;
+            this.owner = owner;
+            this.enderChestBlock = enderChestBlock;
             this.change = change;
             this.before = before;
             this.after = after;
-            this.limit = Math.max(HOPPER_BATCH_MINIMUM_LIMIT, change.item.getMaxStackSize());
+            this.limit = Math.max(CONTAINER_BATCH_MINIMUM_LIMIT, change.item.getMaxStackSize());
             this.amount = change.amount;
         }
 
-        private boolean extend(Material type, ItemChange change, ItemStack[] before, ItemStack[] after) {
-            if (this.type != type || amount + change.amount > limit || !this.change.matches(change.item, change.added)
+        private boolean extend(String user, Material type, Player owner, String enderChestBlock, ItemChange change, ItemStack[] before, ItemStack[] after) {
+            if (!this.user.equals(user) || this.type != type || this.owner != owner || !Objects.equals(this.enderChestBlock, enderChestBlock)
+                    || amount + change.amount > limit || !this.change.matches(change.item, change.added)
                     || !this.change.sameContents(this.after, before)) {
                 return false;
             }
@@ -256,7 +285,7 @@ final class ContainerTransactionDispatcher {
         }
 
         private void publish() {
-            InventoryChangeListener.queueContainerTransaction("#hopper", location, type, before, after);
+            InventoryChangeListener.queueContainerTransaction(user, location, type, before, after);
         }
     }
 

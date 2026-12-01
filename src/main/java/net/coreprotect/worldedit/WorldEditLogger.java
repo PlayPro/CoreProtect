@@ -150,7 +150,7 @@ public class WorldEditLogger extends Queue {
 
         String user = actor.getName();
         if (config.CONTAINER_TRANSACTIONS && (BlockGroup.CONTAINERS.contains(oldType) || BlockGroup.CONTAINERS.contains(newType))) {
-            InventoryChangeListener.flushCapturedHopperTransactions(location);
+            InventoryChangeListener.flushCapturedContainerTransactions(location);
         }
         if (logBreak && !skipBreak) {
             ItemStack[] items = capturedInventory(oldType, oldTile, config.CONTAINER_TRANSACTIONS);

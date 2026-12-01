@@ -121,8 +121,12 @@ final class ContainerCapture {
 
     static void finishEnderChest(Player owner, Inventory closingInventory) {
         ContainerCapture pending = PENDING.get(HopperTransactionUtils.getEnderChestGroupId(owner.getName()));
-        if (pending != null && pending.owner == owner && (closingInventory == null || pending.inventory.equals(closingInventory))) {
+        boolean matchesPending = pending != null && pending.owner == owner && (closingInventory == null || pending.inventory.equals(closingInventory));
+        if (matchesPending) {
             pending.finish();
+        }
+        if (closingInventory == null || matchesPending || closingInventory.equals(owner.getEnderChest())) {
+            ContainerTransactionDispatcher.submitEnderChestBoundary(owner);
         }
     }
 
@@ -180,7 +184,7 @@ final class ContainerCapture {
             after = extended;
         }
         ItemStack[] capturedAfter = after;
-        return () -> InventoryChangeListener.publishCapturedContainer(user, location, type, before, capturedAfter);
+        return () -> InventoryChangeListener.publishCapturedContainer(user, location, type, before, capturedAfter, owner);
     }
 
     private static boolean containersMatch(ItemStack[] before, ItemStack[] after) {

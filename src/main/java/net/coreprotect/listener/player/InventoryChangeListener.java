@@ -93,6 +93,10 @@ public final class InventoryChangeListener implements Listener {
     }
 
     static void publishCapturedContainer(String user, Location location, Material type, ItemStack[] before, ItemStack[] after) {
+        publishCapturedContainer(user, location, type, before, after, null);
+    }
+
+    static void publishCapturedContainer(String user, Location location, Material type, ItemStack[] before, ItemStack[] after, Player owner) {
         if (after == null) {
             return;
         }
@@ -102,7 +106,7 @@ public final class InventoryChangeListener implements Listener {
             }
             return;
         }
-        ContainerTransactionDispatcher.submit(user, type, location, () -> ContainerTransactionDispatcher.queueSnapshot(user, type, location, before, after));
+        ContainerTransactionDispatcher.submit(user, type, location, () -> ContainerTransactionDispatcher.queueSnapshot(user, type, location, before, after, owner));
     }
 
     public static void queueContainerBreak(String user, Location location, Material type, ItemStack[] contents) {
@@ -150,9 +154,9 @@ public final class InventoryChangeListener implements Listener {
         ContainerTransactionDispatcher.drainForShutdown();
     }
 
-    public static void flushCapturedHopperTransactions(Location location) {
+    public static void flushCapturedContainerTransactions(Location location) {
         if (location != null && location.getWorld() != null) {
-            ContainerTransactionDispatcher.flushHopperBatch(location);
+            ContainerTransactionDispatcher.flushContainerBatch(location);
         }
     }
 

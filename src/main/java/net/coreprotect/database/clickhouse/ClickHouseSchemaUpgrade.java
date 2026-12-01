@@ -36,9 +36,6 @@ public final class ClickHouseSchemaUpgrade {
             if (result.next()) {
                 throw new SQLException("ClickHouse storage metadata has conflicting identities or schema versions");
             }
-            if (version == ClickHouseSchema.VERSION) {
-                return;
-            }
             if (version < ClickHouseSchema.V5 || version > ClickHouseSchema.VERSION) {
                 throw new SQLException("Unsupported ClickHouse schema version " + version + " for v5-to-v6 schema upgrade");
             }
@@ -53,21 +50,44 @@ public final class ClickHouseSchemaUpgrade {
             throw new SQLException("ClickHouse storage metadata dataset_id cannot be zero");
         }
 
+        String eventDataRaw = validPrefix + "event_data";
+        String eventDataTable = ClickHouseIdentifiers.qualified(validDatabase, eventDataRaw);
+        String sortingKey = ClickHouseSchema.normalizeKey(readTableColumn(connection, validDatabase, eventDataRaw, "sorting_key"));
+        boolean legacySortingKey = ClickHouseSchema.normalizeKey(ClickHouseSchema.EVENT_PRIMARY_KEY).equals(sortingKey);
+        boolean upgradedSortingKey = ClickHouseSchema.normalizeKey(ClickHouseSchema.UPGRADED_EVENT_SORTING_KEY).equals(sortingKey);
+        boolean needsSortingKeyUpgrade = legacySortingKey || (upgradedSortingKey && !hasMaterializedLookupKey(connection, validDatabase, eventDataRaw));
+        if (!legacySortingKey && !upgradedSortingKey && !ClickHouseSchema.normalizeKey(ClickHouseSchema.EVENT_SORTING_KEY).equals(sortingKey)) {
+            throw new SQLException("ClickHouse event table has an incompatible sorting key: " + eventDataRaw);
+        }
+        if (version == ClickHouseSchema.VERSION && !needsSortingKeyUpgrade) {
+            return;
+        }
         if (writerRegistration == null || !writerRegistration.hasExclusiveCatalogLock()) {
-            throw new SQLException("ClickHouse schema upgrade from v5 to v6 requires exclusive catalog ownership");
+            throw new SQLException("ClickHouse event schema upgrade requires exclusive catalog ownership");
         }
         writerRegistration.verifyWriteOwnership(connection);
 
         UUID producerId = ClickHouseStorageIdentity.producerIdFor(datasetId);
         String retentionHighWaterRaw = validPrefix + "retention_high_water";
         String publicationReceiptRaw = validPrefix + "publication_receipt";
-        String eventDataRaw = validPrefix + "event_data";
         String retentionHighWaterTable = ClickHouseIdentifiers.qualified(validDatabase, retentionHighWaterRaw);
         String publicationReceiptTable = ClickHouseIdentifiers.qualified(validDatabase, publicationReceiptRaw);
         String tmpReceiptTable = ClickHouseIdentifiers.qualified(validDatabase, validPrefix, "publication_receipt_v6_tmp");
-        String eventDataTable = ClickHouseIdentifiers.qualified(validDatabase, eventDataRaw);
 
         requireCompletedMutations(connection, validDatabase, storageMetadataRaw, retentionHighWaterRaw, publicationReceiptRaw, eventDataRaw);
+        if (needsSortingKeyUpgrade) {
+            if (legacySortingKey) {
+                execute(connection, "ALTER TABLE " + eventDataTable + " ADD COLUMN IF NOT EXISTS "
+                        + ClickHouseSchema.LOOKUP_KIND_KEY_COLUMN + " UInt8 CODEC(ZSTD(3)), MODIFY ORDER BY " + ClickHouseSchema.UPGRADED_EVENT_SORTING_KEY);
+            }
+            repairUnmaterializedLookupKeys(connection, validDatabase, eventDataRaw, eventDataTable, version);
+            execute(connection, "ALTER TABLE " + eventDataTable + " MODIFY COLUMN " + ClickHouseSchema.LOOKUP_KIND_KEY_COLUMN
+                    + " " + ClickHouseSchema.LOOKUP_KIND_KEY_DEFINITION + " CODEC(ZSTD(3))");
+            writerRegistration.verifyWriteOwnership(connection);
+        }
+        if (version == ClickHouseSchema.VERSION) {
+            return;
+        }
 
         upgradeStorageMetadata(connection, storageMetadataTable, datasetId, producerId);
         upgradeRetentionHighWater(connection, retentionHighWaterTable, datasetId, producerId);
@@ -97,6 +117,33 @@ public final class ClickHouseSchemaUpgrade {
             throw new SQLException("ClickHouse v5-to-v6 schema upgrade did not preserve and advance the storage identity");
         }
         writerRegistration.verifyWriteOwnership(connection);
+    }
+
+    private static void repairUnmaterializedLookupKeys(Connection connection, String database, String rawTable, String table, int version) throws SQLException {
+        String lookupRows = "family!='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "' AND lookup_kind!=0";
+        String key = ClickHouseSchema.LOOKUP_KIND_KEY_COLUMN;
+        String incorrect = lookupRows + " AND " + key + "!=lookup_kind";
+        String check = "SELECT 1 FROM " + table + " WHERE " + incorrect + " LIMIT 1";
+        String createQuery = readTableColumn(connection, database, rawTable, "create_table_query");
+        int writeVersion = hasWriteVersionConstraint(createQuery, ClickHouseSchema.VERSION) ? ClickHouseSchema.VERSION : version;
+        boolean rekey = hasRow(connection, check);
+        if (rekey) {
+            String columns = String.join(",", ClickHouseSchema.EVENT_COLUMNS);
+            String revision = "dataset_id,producer_id,family,wid,x,z,time,rowid,batch_id,batch_sequence,batch_ordinal,lookup_kind";
+            execute(connection, "ALTER TABLE " + table + " DROP CONSTRAINT IF EXISTS coreprotect_write_version");
+            execute(connection, "INSERT INTO " + table + " (" + columns + "," + key + ") SELECT src.*,src.lookup_kind"
+                    + " FROM (SELECT " + columns + " FROM " + table + " FINAL WHERE " + incorrect + ") AS src"
+                    + " LEFT ANTI JOIN (SELECT " + revision + " FROM " + table + " WHERE " + lookupRows
+                    + " AND " + key + "=lookup_kind) AS copied USING(" + revision + ")"
+                    + " SETTINGS max_partitions_per_insert_block=0,max_threads=1,max_insert_threads=1,max_bytes_before_external_sort=67108864");
+            execute(connection, "ALTER TABLE " + table + " DELETE WHERE " + incorrect + " SETTINGS mutations_sync=2");
+            if (hasRow(connection, check)) {
+                throw new SQLException("ClickHouse event data still contains rows with an invalid lookup sorting key");
+            }
+        }
+        if (rekey || !hasWriteVersionConstraint(createQuery, writeVersion)) {
+            execute(connection, "ALTER TABLE " + table + " ADD CONSTRAINT IF NOT EXISTS coreprotect_write_version CHECK write_version=" + writeVersion);
+        }
     }
 
     private static void upgradeStorageMetadata(Connection connection, String table, UUID datasetId, UUID producerId) throws SQLException {
@@ -326,6 +373,18 @@ public final class ClickHouseSchemaUpgrade {
             statement.setString(3, column);
             try (ResultSet result = statement.executeQuery()) {
                 return result.next();
+            }
+        }
+    }
+
+    private static boolean hasMaterializedLookupKey(Connection connection, String database, String table) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT default_kind,default_expression FROM system.columns"
+                + " WHERE database=? AND table=? AND name='" + ClickHouseSchema.LOOKUP_KIND_KEY_COLUMN + "'")) {
+            statement.setString(1, database);
+            statement.setString(2, table);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() && "MATERIALIZED".equals(result.getString(1))
+                        && "lookup_kind".equals(ClickHouseSchema.normalizeSql(result.getString(2)));
             }
         }
     }

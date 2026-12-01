@@ -32,6 +32,9 @@ public final class ClickHouseSchema {
     static final String EVENT_PRIMARY_KEY = "(family,wid,x,z,if(family IN ('database_lock','user','version'),0,time),rowid,if(family='"
             + BATCH_RECEIPT_FAMILY + "',toString(batch_id),''))";
     public static final String EVENT_SORTING_KEY = EVENT_PRIMARY_KEY.substring(0, EVENT_PRIMARY_KEY.length() - 1) + ",lookup_kind)";
+    static final String LOOKUP_KIND_KEY_COLUMN = "lookup_kind_key";
+    static final String LOOKUP_KIND_KEY_DEFINITION = "UInt8 MATERIALIZED lookup_kind";
+    static final String UPGRADED_EVENT_SORTING_KEY = EVENT_PRIMARY_KEY.substring(0, EVENT_PRIMARY_KEY.length() - 1) + "," + LOOKUP_KIND_KEY_COLUMN + ")";
     private static final String[] ENTITY_SPAWN_INDEX = { "entity_spawn_rowid_idx", "entity_spawn_rowid", "bloom_filter(0.01)", "1" };
     private static final String[][] EVENT_DATA_SKIPPING_INDEX_DEFINITIONS = {
             { "batch_sequence_idx", "batch_sequence", "minmax", "1" },
@@ -256,9 +259,9 @@ public final class ClickHouseSchema {
         else {
             expectedColumns = EVENT_COLUMN_DEFINITIONS;
         }
-        List<String> expectedSortingKeys = legacy
-                ? Collections.singletonList(EVENT_PRIMARY_KEY)
-                : List.of(EVENT_SORTING_KEY, EVENT_PRIMARY_KEY);
+        List<String> expectedSortingKeys = legacy ? Collections.singletonList(EVENT_PRIMARY_KEY)
+                : expectedVersion == V5 ? List.of(EVENT_SORTING_KEY, EVENT_PRIMARY_KEY, UPGRADED_EVENT_SORTING_KEY)
+                : List.of(EVENT_SORTING_KEY, UPGRADED_EVENT_SORTING_KEY);
         validateTable(connection, database, table, "CoalescingMergeTree", expectedSortingKeys,
                 EVENT_PARTITION_KEY, expectedColumns,
                 "fsync_after_insert=1", "fsync_part_directory=1", "non_replicated_deduplication_window=1000", SPARSE_SERIALIZATION_SETTING);
@@ -342,6 +345,7 @@ public final class ClickHouseSchema {
 
     private static void validateTable(Connection connection, String database, String table, String expectedEngine, List<String> expectedSortingKeys, String expectedPartitionKey,
             String[][] expectedColumns, String... requiredSettings) throws SQLException {
+        String normalizedSortingKey;
         String tableQuery = "SELECT engine,sorting_key,partition_key,create_table_query FROM system.tables WHERE database=? AND name=? LIMIT 2";
         try (PreparedStatement statement = connection.prepareStatement(tableQuery)) {
             statement.setString(1, database);
@@ -357,7 +361,7 @@ public final class ClickHouseSchema {
                 if (resultSet.next()) {
                     throw new SQLException("ClickHouse schema table is ambiguous: " + table);
                 }
-                String normalizedSortingKey = normalizeKey(sortingKey);
+                normalizedSortingKey = normalizeKey(sortingKey);
                 boolean sortingKeyMatches = false;
                 for (String expectedSortingKey : expectedSortingKeys) {
                     if (normalizeKey(expectedSortingKey).equals(normalizedSortingKey)) {
@@ -378,6 +382,10 @@ public final class ClickHouseSchema {
             }
         }
 
+        if (normalizeKey(UPGRADED_EVENT_SORTING_KEY).equals(normalizedSortingKey)) {
+            expectedColumns = Arrays.copyOf(expectedColumns, expectedColumns.length + 1);
+            expectedColumns[expectedColumns.length - 1] = new String[] { LOOKUP_KIND_KEY_COLUMN, LOOKUP_KIND_KEY_DEFINITION };
+        }
         String columnQuery = "SELECT name,type,default_kind,default_expression FROM system.columns WHERE database=? AND table=?";
         try (PreparedStatement statement = connection.prepareStatement(columnQuery)) {
             statement.setString(1, database);
@@ -404,12 +412,14 @@ public final class ClickHouseSchema {
                 throw new SQLException("ClickHouse table has missing columns: " + table);
             }
             String definition = expectedColumn[1];
-            String expectedDefault = defaultExpression(definition);
+            boolean materialized = definition.contains(" MATERIALIZED ");
+            String expectedKind = materialized ? "MATERIALIZED" : "DEFAULT";
+            String expectedDefault = defaultExpression(definition, expectedKind);
             String defaultKind = actualColumn[1];
             String defaultExpression = actualColumn[2];
             boolean defaultMatches = expectedDefault == null
                     ? defaultKind == null || defaultKind.isEmpty()
-                    : "DEFAULT".equalsIgnoreCase(defaultKind) && normalizeSql(expectedDefault).equals(normalizeSql(defaultExpression));
+                    : expectedKind.equalsIgnoreCase(defaultKind) && normalizeSql(expectedDefault).equals(normalizeSql(defaultExpression));
             if (!normalizeSql(columnType(definition)).equals(normalizeSql(actualColumn[0])) || !defaultMatches) {
                 throw new SQLException("ClickHouse table has an incompatible column definition: " + table + "." + expectedColumn[0]);
             }
@@ -635,18 +645,23 @@ public final class ClickHouseSchema {
         int end = definition.length();
         int codec = definition.indexOf(" CODEC(");
         int defaultValue = definition.indexOf(" DEFAULT ");
+        int materialized = definition.indexOf(" MATERIALIZED ");
         if (codec >= 0) {
             end = Math.min(end, codec);
         }
         if (defaultValue >= 0) {
             end = Math.min(end, defaultValue);
         }
+        if (materialized >= 0) {
+            end = Math.min(end, materialized);
+        }
         return definition.substring(0, end);
     }
 
-    private static String defaultExpression(String definition) {
-        int start = definition.indexOf(" DEFAULT ");
-        return start < 0 ? null : definition.substring(start + " DEFAULT ".length());
+    private static String defaultExpression(String definition, String kind) {
+        String keyword = " " + kind + " ";
+        int start = definition.indexOf(keyword);
+        return start < 0 ? null : definition.substring(start + keyword.length());
     }
 
     private static String[] columnDefinitions(String[][] columns) {

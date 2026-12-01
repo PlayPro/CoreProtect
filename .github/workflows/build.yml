@@ -19,5 +19,5 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
           cache: 'maven'
-      - name: Build
-        run: mvn -B verify
+      - name: Build and run repository smoke tests
+        run: mvn -B verify -Dcoreprotect.testSourceDirectory=src/ciTest/java -DfailIfNoTests=true

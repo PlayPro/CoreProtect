@@ -1342,6 +1342,7 @@ public class CoreProtectAPI extends Queue {
         }
         ItemStack[] empty = new ItemStack[0];
         ItemStack[] items = new ItemStack[] { item };
+        InventoryChangeListener.flushCapturedHopperTransactions(location);
         return action == ItemTransactionActions.ADD
                 ? tryQueueSpecifiedContainerTransaction(user, location, containerType, null, empty, items)
                 : tryQueueSpecifiedContainerTransaction(user, location, containerType, null, items, empty);

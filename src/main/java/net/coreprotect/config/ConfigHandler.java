@@ -75,6 +75,7 @@ import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.Database;
+import net.coreprotect.database.DatabaseFilesystemWarning;
 import net.coreprotect.database.DatabaseMappingCache;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBNativeSupport;
@@ -1952,6 +1953,16 @@ public class ConfigHandler {
                     }
                     finally {
                         duckDBFallbackAllowed = false;
+                    }
+                }
+
+                String configuredFile = ConfigHandler.databaseType.isDuckDB() ? ConfigHandler.duckdb : ConfigHandler.sqlite;
+                if (configuredFile != null && !configuredFile.isBlank()) {
+                    try {
+                        DatabaseFilesystemWarning.warnIfUnsupported(ConfigHandler.databaseType, resolveDatabasePath(configuredFile));
+                    }
+                    catch (InvalidPathException ignored) {
+                        // Invalid paths are handled during connection initialization
                     }
                 }
 

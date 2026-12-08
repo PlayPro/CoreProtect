@@ -35,6 +35,7 @@ import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.database.Database;
+import net.coreprotect.listener.block.BlockFadeListener;
 import net.coreprotect.thread.CacheHandler;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.BlockUtils;
@@ -60,6 +61,11 @@ public final class EntityChangeBlockListener implements Listener {
         }
         if (type == Material.FARMLAND && newType == Material.DIRT && (entity instanceof Player || config.ENTITY_CHANGE)) {
             logTrample(EntityUtils.getBreakUser(entity, "#entity"), block, newType, config);
+            return;
+        }
+        if (type.name().equals("BRITTLE_ICE") && newType == type && (entity instanceof Player || config.ENTITY_CHANGE)) {
+            // A crack. Logged by BlockFadeListener: Paper fires a BlockFadeEvent right after, and only if the crack goes ahead.
+            BlockFadeListener.trackBrittleIce(EntityUtils.getBreakUser(entity, "#entity"), block);
             return;
         }
         if (!config.ENTITY_CHANGE) {

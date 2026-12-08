@@ -3,20 +3,94 @@ package net.coreprotect.listener.block;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockFadeEvent;
+import org.bukkit.util.BoundingBox;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.model.BlockGroup;
 import net.coreprotect.thread.CacheHandler;
+import net.coreprotect.utility.BlockUtils;
+import net.coreprotect.utility.EntityUtils;
 
 public final class BlockFadeListener extends Queue implements Listener {
 
     private static final long SCAFFOLDING_ATTRIBUTION_TTL_MS = 2500L;
+    private static final long BRITTLE_ICE_ATTRIBUTION_TTL_MS = 1000L;
+    private static final BlockFace[] BRITTLE_ICE_NEIGHBOURS = { BlockFace.EAST, BlockFace.WEST, BlockFace.SOUTH, BlockFace.NORTH, BlockFace.UP, BlockFace.DOWN };
+
+    private static String brittleIceCacheKey(Block block) {
+        return CacheHandler.locationKey(block.getWorld(), block.getX(), block.getY(), block.getZ()) + ".BRITTLE_ICE";
+    }
+
+    // Called for each crack. The cracker is also kept, until the cache cleanup drops it, for findBrittleIceWalker.
+    public static void trackBrittleIce(String user, Block block) {
+        Object[] data = new Object[] { System.currentTimeMillis(), block.getType(), user };
+        CacheHandler.interactCache.put(brittleIceCacheKey(block), data);
+        CacheHandler.interactCache.put(brittleIceCacheKey(block) + "_CRACKER", data);
+    }
+
+    // Paper names the entity only when it cracks the ice. The final break, and the cracks or breaks it spreads
+    // to neighbouring brittle ice, come without one, so take whoever is standing on it and pass them on.
+    private static void logBrittleIce(Block block, BlockState newState, Config config) {
+        Object[] data = CacheHandler.interactCache.remove(brittleIceCacheKey(block));
+        String user = data != null && System.currentTimeMillis() - (Long) data[0] <= BRITTLE_ICE_ATTRIBUTION_TTL_MS ? (String) data[2] : null;
+        boolean broken = BlockUtils.isAir(newState.getType());
+        if (user == null && broken) {
+            Object[] cracker = CacheHandler.interactCache.remove(brittleIceCacheKey(block) + "_CRACKER");
+            user = findBrittleIceWalker(block, cracker != null ? (String) cracker[2] : null, config);
+            if (user != null) {
+                for (BlockFace face : BRITTLE_ICE_NEIGHBOURS) {
+                    Block neighbour = block.getRelative(face);
+                    if (neighbour.getType() == block.getType()) {
+                        CacheHandler.interactCache.put(brittleIceCacheKey(neighbour), new Object[] { System.currentTimeMillis(), block.getType(), user });
+                    }
+                }
+            }
+        }
+        if (user == null) {
+            return; // cause unknown (e.g. another plugin): not logged
+        }
+
+        BlockState before = block.getState();
+        if (broken) {
+            if (config.BLOCK_BREAK) {
+                Queue.queueBlockBreak(user, before, before.getType(), before.getBlockData().getAsString(), 0);
+            }
+        }
+        else if (config.BLOCK_PLACE) {
+            Queue.queueBlockPlace(user, before, before.getType(), before, newState.getType(), -1, 0, newState.getBlockData().getAsString());
+        }
+    }
+
+    // A player before a mob, and among players the one who last cracked this block.
+    private static String findBrittleIceWalker(Block block, String cracker, Config config) {
+        String player = null;
+        String user = null;
+        BoundingBox top = new BoundingBox(block.getX(), block.getY() + 1, block.getZ(), block.getX() + 1, block.getY() + 1.1, block.getZ() + 1);
+        for (Entity entity : block.getWorld().getNearbyEntities(top, entity -> entity instanceof LivingEntity && entity.isOnGround())) {
+            if (entity instanceof Player) {
+                if (entity.getName().equals(cracker)) {
+                    return cracker;
+                }
+                if (player == null) {
+                    player = entity.getName();
+                }
+            }
+            else if (config.ENTITY_CHANGE) {
+                user = EntityUtils.getBreakUser(entity, "#entity");
+            }
+        }
+        return player != null ? player : user;
+    }
 
     static String scaffoldingCacheKey(World world, int x, int y, int z) {
         return (world != null ? CacheHandler.locationKey(world, x, y, z) : (x + ":" + y + ":" + z)) + ".SCAFFOLDING";
@@ -83,6 +157,9 @@ public final class BlockFadeListener extends Queue implements Listener {
 
             String user = consumeScaffoldingBreaker(world, block.getX(), block.getY(), block.getZ());
             BlockBreakListener.processBlockBreak(null, user, block, true, BlockUtil.NONE);
+        }
+        else if (type.name().equals("BRITTLE_ICE")) {
+            logBrittleIce(block, event.getNewState(), Config.getConfig(world));
         }
     }
 

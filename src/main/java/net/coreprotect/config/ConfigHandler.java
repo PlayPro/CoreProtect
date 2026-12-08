@@ -68,6 +68,7 @@ import net.coreprotect.CoreProtect;
 import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.command.CommandHandler;
 import net.coreprotect.command.CommandThrottle;
+import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.consumer.process.Process;
@@ -3530,6 +3531,7 @@ public class ConfigHandler {
             lookupEntityInteraction.remove(playerName);
         }
         CommandThrottle.forgetPlayer(playerName);
+        UiTokenStore.clearPlayer(playerName);
         entityBlockMapper.remove(playerName);
     }
 
@@ -3562,6 +3564,7 @@ public class ConfigHandler {
         }
         clearRollbackSessions();
         CommandThrottle.clear();
+        UiTokenStore.clearAll();
         entityBlockMapper.clear();
         hopperAbort.clear();
         hopperSuccess.clear();

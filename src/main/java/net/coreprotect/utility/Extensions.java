@@ -23,6 +23,17 @@ public class Extensions {
         invokeBackgroundService("stop");
     }
 
+    public static boolean hasDatabaseMigration() {
+        try {
+            Class<?> patchClass = Class.forName(DATABASE_MIGRATION_CLASS, false, Extensions.class.getClassLoader());
+            patchClass.getDeclaredMethod("runCommand", CommandSender.class, String[].class);
+            return true;
+        }
+        catch (ClassNotFoundException | NoSuchMethodException | LinkageError e) {
+            return false;
+        }
+    }
+
     public static void runDatabaseMigration(String command, CommandSender user, String[] argumentArray) {
         runDatabaseMigrationWithLabel(DATABASE_MIGRATION_CLASS, "co", command, user, argumentArray);
     }

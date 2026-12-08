@@ -219,7 +219,7 @@ public class BlockLookup {
             String name = ConfigHandler.sessionIdentity(commandSender);
             String history = x + "." + y + "." + z + "." + worldId + ".0." + limit + (entitySpawnRowId == null ? "" : "." + entitySpawnRowId);
             long updatedAt = ConfigHandler.nextSessionTimestamp();
-            InspectSessionStore.InspectSession inspectSession = new InspectSessionStore.InspectSession(2, x, y, z, worldId, x, y, z, page, limit, entitySpawnRowId, history, updatedAt);
+            InspectSessionStore.InspectSession inspectSession = new InspectSessionStore.InspectSession(2, x, y, z, worldId, x, y, z, page, limit, entitySpawnRowId, history, updatedAt, count);
             LookupThrottle.publish(name, () -> {
                 if (!ConfigHandler.inspectSessionStore().putIfCurrent(inspectGeneration, name, inspectSession)) {
                     return;

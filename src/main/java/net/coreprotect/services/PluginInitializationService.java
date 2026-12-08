@@ -11,6 +11,7 @@ import net.coreprotect.CoreProtect;
 import net.coreprotect.command.CommandHandler;
 import net.coreprotect.command.PurgeCommand;
 import net.coreprotect.command.TabHandler;
+import net.coreprotect.command.ui.UiBootstrap;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
@@ -89,7 +90,8 @@ public class PluginInitializationService {
             Consumer.initialize();
             DuckDBRecovery.install(runtime);
 
-            // Register commands
+            // Register commands and UI openers
+            UiBootstrap.registerAll();
             registerCommands(plugin);
 
             // Ensure data directory exists

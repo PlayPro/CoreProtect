@@ -81,8 +81,13 @@ public final class InspectSessionStore {
         private final Integer entitySpawnRowId;
         private final String history;
         private final long updatedAt;
+        private final long totalRows;
 
         public InspectSession(int type, int x, int y, int z, int worldId, int x2, int y2, int z2, int page, int rowsPerPage, Integer entitySpawnRowId, String history, long updatedAt) {
+            this(type, x, y, z, worldId, x2, y2, z2, page, rowsPerPage, entitySpawnRowId, history, updatedAt, -1L);
+        }
+
+        public InspectSession(int type, int x, int y, int z, int worldId, int x2, int y2, int z2, int page, int rowsPerPage, Integer entitySpawnRowId, String history, long updatedAt, long totalRows) {
             this.type = type;
             this.x = x;
             this.y = y;
@@ -96,6 +101,7 @@ public final class InspectSessionStore {
             this.entitySpawnRowId = entitySpawnRowId;
             this.history = history;
             this.updatedAt = updatedAt;
+            this.totalRows = totalRows;
         }
 
         public int type() {
@@ -150,8 +156,12 @@ public final class InspectSessionStore {
             return updatedAt;
         }
 
+        public long totalRows() {
+            return totalRows;
+        }
+
         public InspectSession withPageAndRows(int page, int rowsPerPage, String history, long updatedAt) {
-            return new InspectSession(type, x, y, z, worldId, x2, y2, z2, page, rowsPerPage, entitySpawnRowId, history, updatedAt);
+            return new InspectSession(type, x, y, z, worldId, x2, y2, z2, page, rowsPerPage, entitySpawnRowId, history, updatedAt, totalRows);
         }
 
         public StandardLookupRequest.Scope containerScope() {

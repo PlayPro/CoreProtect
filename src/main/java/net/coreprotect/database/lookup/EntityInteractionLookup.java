@@ -125,7 +125,7 @@ public final class EntityInteractionLookup {
             int scopeWorldId = displayLocation == null ? 0 : displayLocation.worldId;
             long updatedAt = ConfigHandler.nextSessionTimestamp();
             InspectSessionStore.InspectSession inspectSession = new InspectSessionStore.InspectSession(
-                    9, scopeX, scopeY, scopeZ, scopeWorldId, scopeX, scopeY, scopeZ, page, limit, entitySpawnRowId, history, updatedAt);
+                    9, scopeX, scopeY, scopeZ, scopeWorldId, scopeX, scopeY, scopeZ, page, limit, entitySpawnRowId, history, updatedAt, count);
             LookupThrottle.publish(name, () -> {
                 if (!ConfigHandler.inspectSessionStore().putIfCurrent(inspectGeneration, name, inspectSession)) {
                     return;

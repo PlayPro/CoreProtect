@@ -64,6 +64,9 @@ public class Lookup extends Queue {
 
     public static long countLookupRows(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId, boolean failOnError) {
         Long rows = 0L;
+        long oldestTime = 0L;
+        long[] oldestTimeOut = LookupRaw.currentCountOldestTimeTarget();
+        boolean captureOldest = oldestTimeOut != null && oldestTimeOut.length > 0;
         boolean paused = false;
 
         try {
@@ -79,6 +82,12 @@ public class Lookup extends Queue {
                     if (rowData != null && resultTable >= 0 && resultTable < rowData.length) {
                         rowData[resultTable] = count;
                     }
+                    if (captureOldest && count > 0L) {
+                        long rowMinTime = readOptionalLong(results, "min_time");
+                        if (rowMinTime > 0L && (oldestTime == 0L || rowMinTime < oldestTime)) {
+                            oldestTime = rowMinTime;
+                        }
+                    }
                     rows += count;
                 }
             }
@@ -92,7 +101,19 @@ public class Lookup extends Queue {
             }
         }
 
+        if (captureOldest) {
+            oldestTimeOut[0] = oldestTime;
+        }
         return rows;
+    }
+
+    private static long readOptionalLong(ResultSet results, String column) {
+        try {
+            return results.getLong(column);
+        }
+        catch (Exception ignored) {
+            return 0L;
+        }
     }
 
     public static long countSummaryRows(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, Integer entityContainerId) {
@@ -356,7 +377,7 @@ public class Lookup extends Queue {
     public static LookupPage performLookupPage(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, long knownTotalRows, LookupCursor cursor, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId, boolean failOnError) {
         LookupRaw.RawLookupPage page = LookupRaw.performLookupPage(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, knownTotalRows, cursor, restrictWorld, lookup, entityContainerId, rollbackState, explicitWorldId, failOnError);
         List<String[]> rows = LookupConverter.convertRawLookup(statement, page.getRows());
-        return new LookupPage(page.getTotalRows(), rows, page.getNextCursor());
+        return new LookupPage(page.getTotalRows(), rows, page.getNextCursor(), page.getOldestRowTime());
     }
 
     static boolean hasQueryResult(Object result, boolean failOnError) {

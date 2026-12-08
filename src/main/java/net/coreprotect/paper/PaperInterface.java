@@ -22,6 +22,9 @@ import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.MerchantRecipe;
 import org.bukkit.plugin.Plugin;
 
+import net.coreprotect.command.ui.UiForm;
+import net.coreprotect.command.ui.UiScreen;
+
 public interface PaperInterface {
 
     public InventoryHolder getHolder(Inventory holder, boolean useSnapshot);
@@ -98,6 +101,21 @@ public interface PaperInterface {
 
     default boolean sendLink(CommandSender sender, String label, String display, String suffix, String url) {
         return false;
+    }
+
+    default boolean supportsCommandUi(CommandSender sender) {
+        return false;
+    }
+
+    default boolean showUiScreen(Player player, UiScreen screen) {
+        return false;
+    }
+
+    default boolean showUiForm(Player player, UiForm form) {
+        return false;
+    }
+
+    default void closeUi(Player player) {
     }
 
 }

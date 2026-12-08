@@ -7,6 +7,7 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 
+import net.coreprotect.command.ui.UiBootstrap;
 import net.coreprotect.listener.channel.PluginChannelHandshakeListener;
 import net.coreprotect.services.UpdateCheckService;
 import net.coreprotect.thread.NetworkHandler;
@@ -16,7 +17,12 @@ public class CommandHandler implements CommandExecutor {
     private static CommandHandler instance;
     private static ConcurrentHashMap<String, Boolean> versionAlert = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Object> versionAlertTokens = new ConcurrentHashMap<>();
-    private final CommandRouter router = CommandRouter.createDefault();
+    private final CommandRouter router;
+
+    public CommandHandler() {
+        UiBootstrap.registerAll();
+        this.router = CommandRouter.createDefault();
+    }
 
     public static CommandHandler getInstance() {
         if (instance == null) {

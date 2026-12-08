@@ -3,6 +3,7 @@ package net.coreprotect.command;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import net.coreprotect.command.parser.*;
 import net.coreprotect.language.Phrase;
@@ -110,6 +111,10 @@ public class CommandParser {
         return MaterialParser.parseExcluded(player, inputArguments, argAction);
     }
 
+    public static Map<Object, Boolean> parseExcluded(CommandSender player, String[] inputArguments, List<Integer> argAction, Consumer<String> errorSink) {
+        return MaterialParser.parseExcluded(player, inputArguments, argAction, errorSink);
+    }
+
     /**
      * Parse excluded users from command arguments
      * 
@@ -152,11 +157,17 @@ public class CommandParser {
     }
 
     static boolean validateCoordinates(CommandSender player, String[] args) {
+        return validateCoordinates(player, args, defaultErrorSink(player));
+    }
+
+    public static boolean validateCoordinates(CommandSender player, String[] args, Consumer<String> errorSink) {
         String invalid = LocationParser.findInvalidCoordinateArgument(args);
         if (invalid == null) {
             return true;
         }
-        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, invalid));
+        if (errorSink != null) {
+            errorSink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, invalid));
+        }
         return false;
     }
 
@@ -224,6 +235,10 @@ public class CommandParser {
      */
     protected static List<Object> parseRestricted(CommandSender player, String[] inputArguments, List<Integer> argAction) {
         return MaterialParser.parseRestricted(player, inputArguments, argAction);
+    }
+
+    public static List<Object> parseRestricted(CommandSender player, String[] inputArguments, List<Integer> argAction, Consumer<String> errorSink) {
+        return MaterialParser.parseRestricted(player, inputArguments, argAction, errorSink);
     }
 
     /**
@@ -360,19 +375,29 @@ public class CommandParser {
     }
 
     protected static boolean validateTargetCombination(CommandSender player, Iterable<Object> restricted, Iterable<Object> excluded, List<Integer> argAction, EntityActionFilter entityActionFilter, boolean lookup) {
+        return validateTargetCombination(player, restricted, excluded, argAction, entityActionFilter, lookup, defaultErrorSink(player));
+    }
+
+    public static boolean validateTargetCombination(CommandSender player, Iterable<Object> restricted, Iterable<Object> excluded, List<Integer> argAction, EntityActionFilter entityActionFilter, boolean lookup, Consumer<String> errorSink) {
         boolean[] flags = new boolean[2];
-        if (!scanTargets(player, restricted, argAction, entityActionFilter, lookup, true, flags)
-                || !scanTargets(player, excluded, argAction, entityActionFilter, lookup, !lookup, flags)) {
+        if (!scanTargets(restricted, argAction, entityActionFilter, lookup, true, flags, errorSink)
+                || !scanTargets(excluded, argAction, entityActionFilter, lookup, !lookup, flags, errorSink)) {
             return false;
         }
         if (flags[0] && flags[1]) {
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_INCLUDE_COMBO));
+            if (errorSink != null) {
+                errorSink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_INCLUDE_COMBO));
+            }
             return false;
         }
         return true;
     }
 
-    private static boolean scanTargets(CommandSender player, Iterable<Object> targets, List<Integer> argAction, EntityActionFilter entityActionFilter, boolean allowInteraction, boolean inferEntityActions, boolean[] flags) {
+    private static Consumer<String> defaultErrorSink(CommandSender player) {
+        return player == null ? null : msg -> Chat.sendMessage(player, msg);
+    }
+
+    private static boolean scanTargets(Iterable<Object> targets, List<Integer> argAction, EntityActionFilter entityActionFilter, boolean allowInteraction, boolean inferEntityActions, boolean[] flags, Consumer<String> errorSink) {
         for (Object arg : targets) {
             if (arg instanceof Material || arg instanceof String) {
                 flags[0] = true;
@@ -386,7 +411,9 @@ public class CommandParser {
                     }
                 }
                 else if (!isAllowedEntityForAction(argAction, entityActionFilter, allowInteraction, (EntityType) arg)) {
-                    Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_INCLUDE_COMBO));
+                    if (errorSink != null) {
+                        errorSink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_INCLUDE_COMBO));
+                    }
                     return false;
                 }
             }

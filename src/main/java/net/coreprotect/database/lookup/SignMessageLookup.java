@@ -106,7 +106,7 @@ public class SignMessageLookup {
             String history = x + "." + y + "." + z + "." + worldId + ".8." + limit;
             long updatedAt = ConfigHandler.nextSessionTimestamp();
             InspectSessionStore.InspectSession inspectSession = new InspectSessionStore.InspectSession(
-                    8, x, y, z, worldId, x, y, z, page, limit, null, history, updatedAt);
+                    8, x, y, z, worldId, x, y, z, page, limit, null, history, updatedAt, count);
             LookupThrottle.publish(name, () -> {
                 if (!ConfigHandler.inspectSessionStore().putIfCurrent(inspectGeneration, name, inspectSession)) {
                     return;

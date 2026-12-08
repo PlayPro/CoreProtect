@@ -4,10 +4,8 @@ import java.util.List;
 import java.util.UUID;
 
 import org.bukkit.Location;
-import org.bukkit.World;
 import org.bukkit.entity.Player;
 
-import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.lookup.ChestTransactionLookup;
 import net.coreprotect.database.statement.EntitySpawnStatement;
@@ -29,8 +27,9 @@ public class ContainerInspector extends BaseInspector {
     }
 
     private void performLocationLookup(Player player, Location location, boolean hanging) {
-        int rows = lookupRows(player, location);
+        int rows = InspectorUiSupport.inspectorRows(player, location);
         long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
+        long requestSeq = InspectorUiSupport.acquireInspectRequestSeq(player);
         startInspection(player, () -> {
             String name = ConfigHandler.sessionIdentity(player);
             LookupThrottle.publish(name, () -> {
@@ -40,14 +39,15 @@ public class ContainerInspector extends BaseInspector {
             });
             withStatement(player, (connection, statement) -> {
                 List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, hanging, null, inspectGeneration);
-                Chat.sendLookupComponents(player, results);
+                InspectorUiSupport.deliverListResult(player, results, false, inspectGeneration, requestSeq);
             });
         });
     }
 
     public void performEntityContainerLookup(Player player, UUID entityUuid, Location location) {
-        int rows = lookupRows(player, location);
+        int rows = InspectorUiSupport.inspectorRows(player, location);
         long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
+        long requestSeq = InspectorUiSupport.acquireInspectRequestSeq(player);
         startInspection(player, () -> {
             String name = ConfigHandler.sessionIdentity(player);
             LookupThrottle.publish(name, () -> {
@@ -77,24 +77,8 @@ public class ContainerInspector extends BaseInspector {
                 }
 
                 List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, false, entitySpawnRowId, inspectGeneration);
-                Chat.sendLookupComponents(player, results);
+                InspectorUiSupport.deliverListResult(player, results, false, inspectGeneration, requestSeq);
             });
         });
-    }
-
-    private static int lookupRows(Player player, Location location) {
-        World world = null;
-        if (location != null) {
-            try {
-                world = location.getWorld();
-            }
-            catch (IllegalArgumentException ignored) {
-            }
-        }
-        if (world == null && player != null) {
-            world = player.getWorld();
-        }
-        int rows = Config.lookupRows(world);
-        return rows > 0 ? rows : Config.DEFAULT_LOOKUP_ROWS;
     }
 }

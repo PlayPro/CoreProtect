@@ -583,6 +583,11 @@ public final class CoreProtectRuntime {
     }
 
     public static boolean checkCommandReadiness(CommandSender sender, boolean requiresServer) {
+        return checkCommandReadiness(sender, requiresServer,
+                sender != null ? message -> Chat.sendMessage(sender, message) : null);
+    }
+
+    public static boolean checkCommandReadiness(CommandSender sender, boolean requiresServer, java.util.function.Consumer<String> errorSink) {
         if (!hasBoundActiveRuntime()) {
             return true;
         }
@@ -595,14 +600,14 @@ public final class CoreProtectRuntime {
             return true;
         }
         if (!runtime.isReadyForCommand()) {
-            if (sender != null) {
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.CORE_NOT_READY));
+            if (errorSink != null) {
+                errorSink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.CORE_NOT_READY));
             }
             return false;
         }
         if (requiresServer && !runtime.isServerReady()) {
-            if (sender != null) {
-                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.SERVER_NOT_READY));
+            if (errorSink != null) {
+                errorSink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.SERVER_NOT_READY));
             }
             return false;
         }

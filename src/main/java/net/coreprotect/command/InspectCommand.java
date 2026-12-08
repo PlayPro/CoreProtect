@@ -9,10 +9,14 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
+import net.coreprotect.command.ui.UiContext;
+import net.coreprotect.command.ui.UiFlag;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
+import net.coreprotect.model.lookup.InspectSessionStore;
 import net.coreprotect.model.lookup.PageRequest;
+import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 
@@ -21,7 +25,40 @@ public class InspectCommand {
         runCommand(player, null, "co", permission, args);
     }
 
+    public static boolean openInspectUi(Player player, String label) {
+        if (player == null) {
+            return false;
+        }
+        if (!player.hasPermission("coreprotect.inspect")) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+            return false;
+        }
+        String name = ConfigHandler.sessionIdentity(player);
+        InspectSessionStore.InspectSession inspectSession = ConfigHandler.resolveInspectSession(name);
+        if (inspectSession == null) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.LOOKUP_PREVIOUS_MISSING));
+            return false;
+        }
+        if (PaperAdapter.ADAPTER == null || !PaperAdapter.ADAPTER.supportsCommandUi(player)) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.ACTION_NOT_SUPPORTED));
+            return false;
+        }
+        int targetPage = inspectSession.page() > 0 ? inspectSession.page() : 1;
+        long generation = ConfigHandler.inspectSessionStore().generation();
+        return LookupCommand.resumeInspectSessionFromUi(player, label, targetPage, 0, generation, message -> Chat.sendMessage(player, message));
+    }
+
     protected static void runCommand(CommandSender player, Command command, String label, boolean permission, String[] args) {
+        if (UiContext.current() == UiFlag.DEFAULT && args != null) {
+            CommandArguments.UiFlagResult flagResult = CommandArguments.extractUiFlags(args);
+            if (flagResult.flag != UiFlag.DEFAULT) {
+                try (UiContext.Scope ignored = UiContext.push(flagResult.flag)) {
+                    runCommand(player, command, label, permission, flagResult.args);
+                }
+                return;
+            }
+            args = flagResult.args;
+        }
         if (!permission) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
             return;
@@ -37,16 +74,33 @@ public class InspectCommand {
 
         if (args != null && args.length >= 2) {
             String firstArg = args[1] == null ? "" : args[1].trim();
+            if (args.length == 2 && "ui".equalsIgnoreCase(firstArg)) {
+                Player targetPlayer = (Player) player;
+                String name = ConfigHandler.sessionIdentity(player);
+                InspectSessionStore.InspectSession inspectSession = ConfigHandler.resolveInspectSession(name);
+                if (inspectSession == null) {
+                    Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.LOOKUP_PREVIOUS_MISSING));
+                    return;
+                }
+                if (PaperAdapter.ADAPTER == null || !PaperAdapter.ADAPTER.supportsCommandUi(targetPlayer)) {
+                    Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.ACTION_NOT_SUPPORTED));
+                    return;
+                }
+                if (UiContext.current() == UiFlag.FORCE_CHAT) {
+                    Command resolvedCommand = command != null ? command : LookupCommand.commandForLabel(safeLabel);
+                    LookupCommand.runPage(player, resolvedCommand, safeLabel, false, new String[] { "1" });
+                    return;
+                }
+                int targetPage = inspectSession.page() > 0 ? inspectSession.page() : 1;
+                long generation = ConfigHandler.inspectSessionStore().generation();
+                LookupCommand.resumeInspectSessionFromUi(targetPlayer, safeLabel, targetPage, 0, generation, message -> Chat.sendMessage(player, message));
+                return;
+            }
             boolean numericEnableAlias = args.length == 2 && firstArg.equals("1");
             if (!numericEnableAlias) {
                 List<String> subArgs = Arrays.asList(args).subList(1, args.length);
                 if (PageRequest.fromArgs(subArgs).pageOnly) {
-                    Command resolvedCommand = command != null ? command : new Command(safeLabel) {
-                        @Override
-                        public boolean execute(CommandSender sender, String commandLabel, String[] commandArgs) {
-                            return false;
-                        }
-                    };
+                    Command resolvedCommand = command != null ? command : LookupCommand.commandForLabel(safeLabel);
                     LookupCommand.runPage(player, resolvedCommand, safeLabel, false, subArgs.toArray(new String[0]));
                     return;
                 }

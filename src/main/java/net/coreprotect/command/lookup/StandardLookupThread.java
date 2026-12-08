@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,9 +25,21 @@ import org.bukkit.World;
 import org.bukkit.Material;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import net.coreprotect.command.LookupCommand;
+import net.coreprotect.command.TeleportCommand;
+import net.coreprotect.command.ui.LookupBuilderUi;
+import net.coreprotect.command.ui.LookupResultUi;
+import net.coreprotect.command.ui.UiAction;
+import net.coreprotect.command.ui.UiBodyLine;
+import net.coreprotect.command.ui.UiContext;
+import net.coreprotect.command.ui.UiDeliveryMode;
+import net.coreprotect.command.ui.UiFilterDraft;
+import net.coreprotect.command.ui.UiFlag;
+import net.coreprotect.command.ui.UiInlineAction;
+import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.Lookup;
@@ -74,6 +88,8 @@ import net.coreprotect.utility.LookupThrottle;
 public class StandardLookupThread implements Runnable {
     private static final int SUMMARY_QUERY_TIMEOUT_SECONDS = 30;
     private static final AtomicBoolean SUMMARY_LOOKUP_ACTIVE = new AtomicBoolean(false);
+    private static final DecimalFormatSymbols ROOT_DECIMAL_SYMBOLS = DecimalFormatSymbols.getInstance(Locale.ROOT);
+    private static final ThreadLocal<DecimalFormat> COORDINATE_DECIMAL_FORMAT = ThreadLocal.withInitial(() -> new DecimalFormat("#.##", ROOT_DECIMAL_SYMBOLS));
 
     private final CommandSender player;
     private final Command command;
@@ -84,14 +100,30 @@ public class StandardLookupThread implements Runnable {
     private final long sessionGeneration;
     private final LookupSessionStore.Session expectedStoreEntry;
     private final Integer capturedEntityContainerId;
+    private final UiFlag uiFlag;
+    private final String commandLabel;
+    private final UiFilterDraft sourceDraft;
+    private final boolean dialogMode;
+    private final long requestSeq;
 
     public StandardLookupThread(CommandSender player, Command command, StandardLookupRequest request, LookupSession previousSession) {
+        this(player, command, request, previousSession, UiContext.current(), command != null ? command.getName() : "co", null);
+    }
+
+    public StandardLookupThread(CommandSender player, Command command, StandardLookupRequest request, LookupSession previousSession, UiFlag uiFlag, String commandLabel, UiFilterDraft sourceDraft) {
         this.player = player;
-        this.command = command;
+        this.command = command != null ? command : LookupCommand.commandForLabel(commandLabel);
         this.request = request;
         this.previousSession = previousSession;
         this.claim = LookupThrottle.acquire(player, 50);
         this.senderConnection = Util.captureSenderConnection(player);
+        this.uiFlag = uiFlag == null ? UiFlag.DEFAULT : uiFlag;
+        this.commandLabel = (commandLabel != null && !commandLabel.trim().isEmpty())
+                ? commandLabel.trim()
+                : (this.command != null && this.command.getName() != null && !this.command.getName().trim().isEmpty() ? this.command.getName().trim() : "co");
+        this.sourceDraft = sourceDraft;
+        this.dialogMode = player instanceof Player && UiDeliveryMode.resolve(player, this.uiFlag, false) == UiDeliveryMode.DIALOG;
+        this.requestSeq = this.dialogMode ? UiTokenStore.nextRequestSeq((Player) player) : 0L;
         String identity = ConfigHandler.sessionIdentity(player);
         synchronized (ConfigHandler.lookupThrottle) {
             this.sessionGeneration = ConfigHandler.lookupSessionStore().generation();
@@ -112,11 +144,13 @@ public class StandardLookupThread implements Runnable {
 
     @Override
     public void run() {
-        if (claim == null) {
-            sendLookupThrottled();
-            return;
+        try (UiContext.Scope ignored = UiContext.push(uiFlag)) {
+            if (claim == null) {
+                sendLookupThrottled();
+                return;
+            }
+            claim.runLookup(this::execute);
         }
-        claim.runLookup(this::execute);
     }
 
     public void cancel() {
@@ -190,7 +224,7 @@ public class StandardLookupThread implements Runnable {
                 }
                 if (scopedWorldId <= 0) {
                     if (senderConnection.isConnected()) {
-                        Chat.sendMessage(player, new ChatMessage(Phrase.build(Phrase.WORLD_NOT_FOUND, pendingWorldName)).build());
+                        deliverError(new ChatMessage(Phrase.build(Phrase.WORLD_NOT_FOUND, pendingWorldName)).build());
                     }
                     return;
                 }
@@ -287,6 +321,7 @@ public class StandardLookupThread implements Runnable {
                     long pageStart = rowMax - displayResults;
                     long rows = 0L;
                     long recordRows = 0L;
+                    long oldestResultTime = 0L;
                     boolean checkRows = true;
                     LookupPage lookupPage = null;
                     List<LookupSummaryRow> summaryRows = null;
@@ -305,6 +340,7 @@ public class StandardLookupThread implements Runnable {
 
                     if (cursor != null && cursor.getTotalRows() >= 0L) {
                         rowData = previousSession.rowCounts();
+                        oldestResultTime = previousSession.oldestResultTime();
                         rows = cursor.getTotalRows();
                         rowData[4] = rows;
                         if (pageStart < rows) {
@@ -313,6 +349,7 @@ public class StandardLookupThread implements Runnable {
                     }
                     else if (previousSession != null && page > 1 && previousSession.request.outputMode == outputMode) {
                         rowData = previousSession.rowCounts();
+                        oldestResultTime = previousSession.oldestResultTime();
                         rows = rowData[4];
                         if (outputMode == LookupOutputMode.SUMMARY) {
                             recordRows = rowData[0];
@@ -326,7 +363,11 @@ public class StandardLookupThread implements Runnable {
                     if (checkRows) {
                         if (outputMode == LookupOutputMode.SUMMARY) {
                             rows = 0L;
-                            recordRows = Lookup.countLookupRows(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
+                            long[] oldestTimeOut = new long[1];
+                            try (LookupRaw.CountTimeCapture ignored = LookupRaw.captureCountOldestTime(oldestTimeOut)) {
+                                recordRows = Lookup.countLookupRows(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
+                            }
+                            oldestResultTime = oldestTimeOut[0];
                             if (recordRows > 0 && pageStart == 0 && Lookup.supportsSummaryWindowFunctions(statement)) {
                                 LookupSummaryPage summaryPage = Lookup.performSummaryLookupPage(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, entityContext, finalLocation, radius, timeStart, timeEnd, (int) pageStart, displayResults, restrict_world, entityContainerId, rollbackState, scopedWorldId, true);
                                 rows = summaryPage.getTotalRows();
@@ -344,9 +385,14 @@ public class StandardLookupThread implements Runnable {
                             if (pageStart == 0 && outputMode == LookupOutputMode.DETAIL && ConfigHandler.databaseType.isDuckDB()) {
                                 lookupPage = Lookup.performDuckDBLookupPage(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, displayResults, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
                                 rows = lookupPage.getTotalRows();
+                                oldestResultTime = lookupPage.getOldestRowTime();
                             }
                             else {
-                                rows = Lookup.countLookupRows(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
+                                long[] oldestTimeOut = new long[1];
+                                try (LookupRaw.CountTimeCapture ignored = LookupRaw.captureCountOldestTime(oldestTimeOut)) {
+                                    rows = Lookup.countLookupRows(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
+                                }
+                                oldestResultTime = oldestTimeOut[0];
                             }
                         }
                         rowData[4] = rows;
@@ -359,9 +405,9 @@ public class StandardLookupThread implements Runnable {
                         return;
                     }
                     if (outputMode == LookupOutputMode.COUNT) {
-                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        LookupSessionStore.Session savedEntry = saveSession(scopedWorldId, rowData, cursor, entityContainerId, oldestResultTime);
                         claim.close();
-                        outputRowCount(rows);
+                        outputRowCount(rows, savedEntry);
                     }
                     else if (outputMode == LookupOutputMode.SUMMARY && (pageStart < rows || (pageStart == 0 && recordRows > 0))) {
                         if (summaryRows == null) {
@@ -372,15 +418,29 @@ public class StandardLookupThread implements Runnable {
                         if (!senderConnection.isConnected()) {
                             return;
                         }
-                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        LookupSessionStore.Session savedEntry = saveSession(scopedWorldId, rowData, cursor, entityContainerId, oldestResultTime);
                         SUMMARY_LOOKUP_ACTIVE.set(false);
                         claim.close();
-                        outputSummary(connection, summaryRows, rows, recordRows);
+                        outputSummary(connection, summaryRows, rows, recordRows, savedEntry);
                     }
                     else if (pageStart < rows) {
                         List<String[]> lookupList = lookupPage == null
                                 ? Lookup.performPartialLookup(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, (int) pageStart, displayResults, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true)
                                 : lookupPage.getRows();
+                        if (oldestResultTime <= 0L && lookupList != null) {
+                            for (String[] data : lookupList) {
+                                if (data != null && data.length > 0 && data[0] != null) {
+                                    try {
+                                        long rowTime = Long.parseLong(data[0]);
+                                        if (rowTime > 0L && (oldestResultTime == 0L || rowTime < oldestResultTime)) {
+                                            oldestResultTime = rowTime;
+                                        }
+                                    }
+                                    catch (NumberFormatException ignored) {
+                                    }
+                                }
+                            }
+                        }
                         Map<Integer, EntitySpawnRecord> entitySpawnRecords = Collections.emptyMap();
                         Map<UUID, Location> loadedEntityLocations = Collections.emptyMap();
                         Set<Integer> entitySpawnRowIds = new HashSet<>();
@@ -414,9 +474,19 @@ public class StandardLookupThread implements Runnable {
                         if (!senderConnection.isConnected()) {
                             return;
                         }
-                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        LookupSessionStore.Session savedEntry = saveSession(scopedWorldId, rowData, cursor, entityContainerId, oldestResultTime);
                         claim.close();
-                        Chat.sendMessage(player, Color.WHITE + "----- " + Color.DARK_AQUA + Phrase.build(Phrase.LOOKUP_HEADER, "CoreProtect" + Color.WHITE + " | " + Color.DARK_AQUA) + Color.WHITE + " -----");
+                        String headerChatLine = Color.WHITE + "----- " + Color.DARK_AQUA + Phrase.build(Phrase.LOOKUP_HEADER, "CoreProtect" + Color.WHITE + " | " + Color.DARK_AQUA) + Color.WHITE + " -----";
+                        List<LookupResultUi.ChatLine> chatLines = dialogMode ? new ArrayList<>() : null;
+                        List<LookupResultUi.DetailRowSpec> rowSpecs = dialogMode ? new ArrayList<>() : null;
+                        boolean canGive = player.hasPermission("coreprotect.give");
+                        boolean canTeleport = player.hasPermission("coreprotect.teleport");
+                        if (dialogMode) {
+                            chatLines.add(LookupResultUi.ChatLine.plain(headerChatLine));
+                        }
+                        else {
+                            Chat.sendMessage(player, headerChatLine);
+                        }
                         if (actions.contains(LookupActions.CHAT) || actions.contains(LookupActions.COMMAND)) {
                             for (String[] data : lookupList) {
                                 if (!senderConnection.isConnected()) {
@@ -426,7 +496,15 @@ public class StandardLookupThread implements Runnable {
                                 String dplayer = data[1];
                                 String message = data[2];
                                 String timeago = ChatUtils.getTimeSince(time, unixtimestamp, true);
-                                Chat.sendComponent(player, timeago + " " + Color.WHITE + "- " + Color.DARK_AQUA + dplayer + ": " + Color.WHITE, message);
+                                String chatPrefix = timeago + " " + Color.WHITE + "- " + Color.DARK_AQUA + dplayer + ": " + Color.WHITE;
+                                if (dialogMode) {
+                                    chatLines.add(LookupResultUi.ChatLine.component(chatPrefix, message));
+                                    String uiPrefix = timeago + " " + Color.WHITE + "- " + Color.DARK_AQUA + Chat.escapeComponentTags(dplayer) + ": " + Color.WHITE;
+                                    rowSpecs.add(new LookupResultUi.DetailRowSpec(uiPrefix, message, Collections.emptyList(), null));
+                                }
+                                else {
+                                    Chat.sendComponent(player, chatPrefix, message);
+                                }
                                 if (PluginChannelHandshakeListener.getInstance().isPluginChannelPlayer(player)) {
                                     int wid = Integer.parseInt(data[3]);
                                     int dataX = Integer.parseInt(data[4]);
@@ -452,9 +530,21 @@ public class StandardLookupThread implements Runnable {
                                 String leftPadding = computeLeftPadding(time, unixtimestamp);
 
                                 String tag = (action != SessionActions.LOGOUT ? Color.GREEN + "+" : Color.RED + "-");
-                                Chat.sendComponent(player, timeago + " " + tag + " " + Color.DARK_AQUA + Phrase.build(Phrase.LOOKUP_LOGIN, Color.DARK_AQUA + dplayer + Color.WHITE, (action != SessionActions.LOGOUT ? Selector.FIRST : Selector.SECOND)));
-                                Chat.sendComponent(player, Color.WHITE + leftPadding + Color.GREY + "^ " + ChatUtils.getCoordinates(command.getName(), wid, dataX, dataY, dataZ, true, true) + "");
-                                PluginChannelListener.getInstance().sendInfoData(player, time, Phrase.LOOKUP_LOGIN, (action != SessionActions.LOGOUT ? Selector.FIRST : Selector.SECOND), dplayer, -1, dataX, dataY, dataZ, wid);
+                                String sessionSelector = action != SessionActions.LOGOUT ? Selector.FIRST : Selector.SECOND;
+                                String chatRow = timeago + " " + tag + " " + Color.DARK_AQUA + Phrase.build(Phrase.LOOKUP_LOGIN, Color.DARK_AQUA + dplayer + Color.WHITE, sessionSelector);
+                                String chatCoord = Color.WHITE + leftPadding + Color.GREY + "^ " + ChatUtils.getCoordinates(command.getName(), wid, dataX, dataY, dataZ, true, true) + "";
+                                if (dialogMode) {
+                                    chatLines.add(LookupResultUi.ChatLine.component(chatRow));
+                                    chatLines.add(LookupResultUi.ChatLine.component(chatCoord));
+                                    String uiRow = timeago + " " + tag + " " + Color.DARK_AQUA + Phrase.build(Phrase.LOOKUP_LOGIN, Color.DARK_AQUA + Chat.escapeComponentTags(dplayer) + Color.WHITE, sessionSelector);
+                                    UiBodyLine coordSubline = buildCoordinateSubline(leftPadding, wid, dataX, dataY, dataZ, "", "", canTeleport);
+                                    rowSpecs.add(new LookupResultUi.DetailRowSpec(uiRow, null, Collections.emptyList(), null, coordSubline));
+                                }
+                                else {
+                                    Chat.sendComponent(player, chatRow);
+                                    Chat.sendComponent(player, chatCoord);
+                                }
+                                PluginChannelListener.getInstance().sendInfoData(player, time, Phrase.LOOKUP_LOGIN, sessionSelector, dplayer, -1, dataX, dataY, dataZ, wid);
                             }
                         }
                         else if (actions.contains(LookupActions.USERNAME)) {
@@ -471,7 +561,15 @@ public class StandardLookupThread implements Runnable {
                                 String user = namesByUuid.get(uuid);
                                 String username = data[2];
                                 String timeago = ChatUtils.getTimeSince(time, unixtimestamp, true);
-                                Chat.sendComponent(player, timeago + " " + Color.WHITE + "- " + Phrase.build(Phrase.LOOKUP_USERNAME, Color.DARK_AQUA + user + Color.WHITE, Color.DARK_AQUA + username + Color.WHITE));
+                                String chatRow = timeago + " " + Color.WHITE + "- " + Phrase.build(Phrase.LOOKUP_USERNAME, Color.DARK_AQUA + user + Color.WHITE, Color.DARK_AQUA + username + Color.WHITE);
+                                if (dialogMode) {
+                                    chatLines.add(LookupResultUi.ChatLine.component(chatRow));
+                                    String uiRow = timeago + " " + Color.WHITE + "- " + Phrase.build(Phrase.LOOKUP_USERNAME, Color.DARK_AQUA + Chat.escapeComponentTags(user) + Color.WHITE, Color.DARK_AQUA + Chat.escapeComponentTags(username) + Color.WHITE);
+                                    rowSpecs.add(new LookupResultUi.DetailRowSpec(uiRow, null, Collections.emptyList(), null));
+                                }
+                                else {
+                                    Chat.sendComponent(player, chatRow);
+                                }
                                 PluginChannelListener.getInstance().sendUsernameData(player, time, user, username);
                             }
                         }
@@ -491,8 +589,19 @@ public class StandardLookupThread implements Runnable {
                                 String timeago = ChatUtils.getTimeSince(time, unixtimestamp, true);
                                 String leftPadding = computeLeftPadding(time, unixtimestamp);
 
-                                Chat.sendComponent(player, timeago + " " + Color.WHITE + "- " + Color.DARK_AQUA + dplayer + ": " + Color.WHITE, parsedMessage);
-                                Chat.sendComponent(player, Color.WHITE + leftPadding + Color.GREY + "^ " + ChatUtils.getCoordinates(command.getName(), wid, dataX, dataY, dataZ, true, true) + "");
+                                String chatPrefix = timeago + " " + Color.WHITE + "- " + Color.DARK_AQUA + dplayer + ": " + Color.WHITE;
+                                String chatCoord = Color.WHITE + leftPadding + Color.GREY + "^ " + ChatUtils.getCoordinates(command.getName(), wid, dataX, dataY, dataZ, true, true) + "";
+                                if (dialogMode) {
+                                    chatLines.add(LookupResultUi.ChatLine.component(chatPrefix, parsedMessage));
+                                    chatLines.add(LookupResultUi.ChatLine.component(chatCoord));
+                                    String uiPrefix = timeago + " " + Color.WHITE + "- " + Color.DARK_AQUA + Chat.escapeComponentTags(dplayer) + ": " + Color.WHITE;
+                                    UiBodyLine coordSubline = buildCoordinateSubline(leftPadding, wid, dataX, dataY, dataZ, "", "", canTeleport);
+                                    rowSpecs.add(new LookupResultUi.DetailRowSpec(uiPrefix, parsedMessage, Collections.emptyList(), null, coordSubline));
+                                }
+                                else {
+                                    Chat.sendComponent(player, chatPrefix, parsedMessage);
+                                    Chat.sendComponent(player, chatCoord);
+                                }
                                 PluginChannelListener.getInstance().sendMessageData(player, time, dplayer, message, true, dataX, dataY, dataZ, wid);
                             }
                         }
@@ -540,7 +649,16 @@ public class StandardLookupThread implements Runnable {
                                 tag = added ? Color.GREEN + "+" : Color.RED + "-";
 
                                 String coordinateInfo = entityLocation == null ? "" : entityLocation.getOriginTooltip();
-                                Chat.sendComponent(player, timeago + " " + tag + " " + Phrase.build(Phrase.LOOKUP_CONTAINER, Color.DARK_AQUA + rbd + dplayer + Color.WHITE + rbd, "x" + amount, ChatUtils.createTooltip(Color.DARK_AQUA + rbd + dname, tooltip) + coordinateInfo + ChatUtils.filterComponent(player.hasPermission("coreprotect.give"), ChatUtils.createGiveItemComponent(Color.GREY + "(↓)", command.getName(), itemId)) + Color.WHITE, selector));
+                                String chatRow = timeago + " " + tag + " " + Phrase.build(Phrase.LOOKUP_CONTAINER, Color.DARK_AQUA + rbd + dplayer + Color.WHITE + rbd, "x" + amount, ChatUtils.createTooltip(Color.DARK_AQUA + rbd + dname, tooltip) + coordinateInfo + ChatUtils.filterComponent(canGive, ChatUtils.createGiveItemComponent(Color.GREY + "(↓)", command.getName(), itemId)) + Color.WHITE, selector);
+                                if (dialogMode) {
+                                    chatLines.add(LookupResultUi.ChatLine.component(chatRow));
+                                    String uiRow = timeago + " " + tag + " " + Phrase.build(Phrase.LOOKUP_CONTAINER, Color.DARK_AQUA + rbd + Chat.escapeComponentTags(dplayer) + Color.WHITE + rbd, "x" + amount, ChatUtils.createTooltip(Color.DARK_AQUA + rbd + dname, tooltip) + coordinateInfo + Color.WHITE, selector);
+                                    LookupResultUi.GiveItemSpec giveSpec = (canGive && itemId != null) ? new LookupResultUi.GiveItemSpec(itemId.intValue(), dname) : null;
+                                    rowSpecs.add(new LookupResultUi.DetailRowSpec(uiRow, null, Collections.emptyList(), giveSpec));
+                                }
+                                else {
+                                    Chat.sendComponent(player, chatRow);
+                                }
                                 PluginChannelListener.getInstance().sendData(player, time, Phrase.LOOKUP_CONTAINER, selector, dplayer, dname, amount, dataX, dataY, dataZ, wid, rbd, true, tag.contains("+"));
                             }
                         }
@@ -644,7 +762,16 @@ public class StandardLookupThread implements Runnable {
                                         action = "a:container";
                                     }
 
-                                    Chat.sendComponent(player, timeago + " " + tag + " " + Phrase.build(phrase, Color.DARK_AQUA + rbd + dplayer + Color.WHITE + rbd, "x" + amount, ChatUtils.createTooltip(Color.DARK_AQUA + rbd + dname, tooltip) + ChatUtils.filterComponent(player.hasPermission("coreprotect.give"), ChatUtils.createGiveItemComponent(Color.GREY + "(↓)", command.getName(), itemId)) + Color.WHITE, selector));
+                                    String chatRow = timeago + " " + tag + " " + Phrase.build(phrase, Color.DARK_AQUA + rbd + dplayer + Color.WHITE + rbd, "x" + amount, ChatUtils.createTooltip(Color.DARK_AQUA + rbd + dname, tooltip) + ChatUtils.filterComponent(canGive, ChatUtils.createGiveItemComponent(Color.GREY + "(↓)", command.getName(), itemId)) + Color.WHITE, selector);
+                                    if (dialogMode) {
+                                        chatLines.add(LookupResultUi.ChatLine.component(chatRow));
+                                        String uiRow = timeago + " " + tag + " " + Phrase.build(phrase, Color.DARK_AQUA + rbd + Chat.escapeComponentTags(dplayer) + Color.WHITE + rbd, "x" + amount, ChatUtils.createTooltip(Color.DARK_AQUA + rbd + dname, tooltip) + Color.WHITE, selector);
+                                        LookupResultUi.GiveItemSpec giveSpec = (canGive && itemId != null) ? new LookupResultUi.GiveItemSpec(itemId.intValue(), dname) : null;
+                                        rowSpecs.add(new LookupResultUi.DetailRowSpec(uiRow, null, Collections.emptyList(), giveSpec));
+                                    }
+                                    else {
+                                        Chat.sendComponent(player, chatRow);
+                                    }
                                 }
                                 else {
                                     if (entityInteraction) {
@@ -693,7 +820,15 @@ public class StandardLookupThread implements Runnable {
                                     boolean nonEntityBlock = !entityInteraction && daction != LookupActions.ENTITY_KILL && daction != LookupActions.ENTITY_SPAWN;
                                     String dataText = blockData != null ? blockData : (nonEntityBlock && ddata > 0 ? Integer.toString(ddata) : null);
                                     String tooltip = ChatUtils.buildDetailsTooltip(null, tooltipType, null, dataText, !rbd.isEmpty());
-                                    Chat.sendComponent(player, timeago + " " + tag + " " + Phrase.build(phrase, Color.DARK_AQUA + rbd + dplayer + Color.WHITE + rbd, ChatUtils.createTooltip(Color.DARK_AQUA + rbd + dname, tooltip) + Color.WHITE, selector));
+                                    String chatRow = timeago + " " + tag + " " + Phrase.build(phrase, Color.DARK_AQUA + rbd + dplayer + Color.WHITE + rbd, ChatUtils.createTooltip(Color.DARK_AQUA + rbd + dname, tooltip) + Color.WHITE, selector);
+                                    if (dialogMode) {
+                                        chatLines.add(LookupResultUi.ChatLine.component(chatRow));
+                                        String uiRow = timeago + " " + tag + " " + Phrase.build(phrase, Color.DARK_AQUA + rbd + Chat.escapeComponentTags(dplayer) + Color.WHITE + rbd, ChatUtils.createTooltip(Color.DARK_AQUA + rbd + dname, tooltip) + Color.WHITE, selector);
+                                        rowSpecs.add(new LookupResultUi.DetailRowSpec(uiRow, null, Collections.emptyList(), null));
+                                    }
+                                    else {
+                                        Chat.sendComponent(player, chatRow);
+                                    }
                                 }
 
                                 boolean added = tag.contains("+");
@@ -702,38 +837,85 @@ public class StandardLookupThread implements Runnable {
                                 action = (actions.size() == 0 ? " (" + action + ")" : "");
                                 String coordinates = ChatUtils.getCoordinates(command.getName(), wid, dataX, dataY, dataZ, true, true);
                                 String coordinateInfo = entityLocation == null ? "" : entityLocation.getOriginTooltip();
-                                Chat.sendComponent(player, Color.WHITE + leftPadding + Color.GREY + "^ " + coordinates + Color.GREY + Color.ITALIC + action + coordinateInfo);
+                                String chatCoord = Color.WHITE + leftPadding + Color.GREY + "^ " + coordinates + Color.GREY + Color.ITALIC + action + coordinateInfo;
+                                if (dialogMode) {
+                                    chatLines.add(LookupResultUi.ChatLine.component(chatCoord));
+                                    int lastIndex = rowSpecs.size() - 1;
+                                    if (lastIndex >= 0) {
+                                        UiBodyLine coordSubline = buildCoordinateSubline(leftPadding, wid, dataX, dataY, dataZ, action, coordinateInfo, canTeleport);
+                                        rowSpecs.set(lastIndex, rowSpecs.get(lastIndex).withSubline(coordSubline));
+                                    }
+                                }
+                                else {
+                                    Chat.sendComponent(player, chatCoord);
+                                }
                             }
                         }
+                        int total_pages = (int) Math.ceil(rows / (displayResults + 0.0));
                         if (rows > displayResults && senderConnection.isConnected()) {
-                            int total_pages = (int) Math.ceil(rows / (displayResults + 0.0));
                             if (actions.contains(LookupActions.CHAT) || actions.contains(LookupActions.COMMAND) || actions.contains(LookupActions.USERNAME) || LookupActions.isInventoryLookup(actions)) {
-                                Chat.sendMessage(player, "-----");
+                                if (dialogMode) {
+                                    chatLines.add(LookupResultUi.ChatLine.plain("-----"));
+                                }
+                                else {
+                                    Chat.sendMessage(player, "-----");
+                                }
                             }
-                            Chat.sendComponent(player, ChatUtils.getPageNavigation(command.getName(), page, total_pages));
+                            String pageNav = ChatUtils.getPageNavigation(command.getName(), page, total_pages);
+                            if (dialogMode) {
+                                chatLines.add(LookupResultUi.ChatLine.component(pageNav));
+                            }
+                            else {
+                                Chat.sendComponent(player, pageNav);
+                            }
+                        }
+                        if (dialogMode && senderConnection.isConnected()) {
+                            Player targetPlayer = (Player) player;
+                            StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
+                            LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
+                                    LookupResultUi.showStandardResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, requestSeq, null, page, displayResults, Math.max(1, total_pages), rowSpecs, chatLines, sourceDraft),
+                                    null);
                         }
                     }
                     else if (rows > 0 || (outputMode == LookupOutputMode.SUMMARY && recordRows > 0)) {
                         if (!senderConnection.isConnected()) {
                             return;
                         }
-                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        LookupSessionStore.Session savedEntry = saveSession(scopedWorldId, rowData, cursor, entityContainerId, oldestResultTime);
                         claim.close();
-                        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS_PAGE, Selector.FIRST));
+                        if (dialogMode) {
+                            Player targetPlayer = (Player) player;
+                            StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
+                            LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
+                                    LookupResultUi.showNoResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, true, sourceDraft),
+                                    null);
+                        }
+                        else {
+                            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS_PAGE, Selector.FIRST));
+                        }
                     }
                     else {
                         if (!senderConnection.isConnected()) {
                             return;
                         }
-                        saveSession(scopedWorldId, rowData, cursor, entityContainerId);
+                        LookupSessionStore.Session savedEntry = saveSession(scopedWorldId, rowData, cursor, entityContainerId, oldestResultTime);
                         claim.close();
-                        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS));
+                        if (dialogMode) {
+                            Player targetPlayer = (Player) player;
+                            StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
+                            LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
+                                    LookupResultUi.showNoResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, false, sourceDraft),
+                                    null);
+                        }
+                        else {
+                            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS));
+                        }
                     }
                 }
                 else {
                     if (senderConnection.isConnected()) {
                         claim.close();
-                        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.USER_NOT_FOUND, baduser));
+                        deliverError(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.USER_NOT_FOUND, baduser));
                     }
                 }
             }
@@ -762,14 +944,54 @@ public class StandardLookupThread implements Runnable {
 
     private void sendLookupBusy() {
         if (senderConnection.isConnected()) {
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
+            deliverError(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
         }
     }
 
     private void sendLookupThrottled() {
         if (senderConnection.isConnected()) {
-            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
+            deliverError(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
         }
+    }
+
+    private void deliverError(String message) {
+        if (dialogMode) {
+            Player targetPlayer = (Player) player;
+            UiFilterDraft fallbackDraft = sourceDraft != null ? sourceDraft : LookupBuilderUi.draftFromRequest(request);
+            LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () -> {
+                if (sourceDraft != null) {
+                    LookupBuilderUi.open(targetPlayer, commandLabel, sourceDraft, message);
+                }
+                else {
+                    LookupResultUi.showErrorCard(targetPlayer, commandLabel, message, fallbackDraft);
+                }
+            }, null);
+        }
+        else {
+            Chat.sendMessage(player, message);
+        }
+    }
+
+    private UiBodyLine buildCoordinateSubline(String leftPadding, int wid, int dataX, int dataY, int dataZ, String actionSuffix, String coordinateInfo, boolean canTeleport) {
+        String safePad = leftPadding == null ? "  " : leftPadding;
+        String worldName = WorldUtils.getWorldName(wid);
+        String coordsDisplay = "(x" + dataX + "/y" + dataY + "/z" + dataZ + "/" + worldName + ")";
+        String safeAction = actionSuffix == null ? "" : actionSuffix;
+        String safeCoordInfo = coordinateInfo == null ? "" : coordinateInfo;
+        String trailing = safeAction + safeCoordInfo;
+        if (!canTeleport) {
+            return UiBodyLine.of(Color.WHITE + safePad + Color.GREY + "^ " + Color.ITALIC + coordsDisplay + trailing);
+        }
+        DecimalFormat decimalFormat = COORDINATE_DECIMAL_FORMAT.get();
+        double tx = dataX + 0.50;
+        double tz = dataZ + 0.50;
+        String teleportCmd = "/" + commandLabel + " teleport wid:" + wid + " " + decimalFormat.format(tx) + " " + dataY + " " + decimalFormat.format(tz);
+        UiInlineAction coordAction = UiInlineAction.of(
+                Color.GREY + Color.ITALIC + coordsDisplay,
+                Color.GREY + StringUtils.hoverCommandFilter(teleportCmd),
+                UiAction.callback((clicker, ignored) -> TeleportCommand.teleportFromUi(clicker, commandLabel, wid, tx, dataY, tz)));
+        String suffixMarkup = trailing.isEmpty() ? null : Color.GREY + Color.ITALIC + trailing;
+        return UiBodyLine.of(Color.WHITE + safePad + Color.GREY + "^ ", null, Collections.singletonList(coordAction), suffixMarkup);
     }
 
     static Integer makeGivableLookupItem(byte[] metadata, int dtype, int amount, Material fallbackMaterial) {
@@ -780,13 +1002,15 @@ public class StandardLookupThread implements Runnable {
         return ItemUtils.makeGivableItem(item);
     }
 
-    private void saveSession(int scopedWorldId, Long[] rowData, LookupCursor cursor, Integer entityContainerId) {
+    private LookupSessionStore.Session saveSession(int scopedWorldId, Long[] rowData, LookupCursor cursor, Integer entityContainerId, long oldestResultTime) {
         if (!senderConnection.isConnected()) {
-            return;
+            return null;
         }
         String name = ConfigHandler.sessionIdentity(player);
         long updatedAt = ConfigHandler.nextSessionTimestamp();
-        LookupSession session = new LookupSession(request.forSession(scopedWorldId), rowData, cursor, updatedAt, entityContainerId);
+        StandardLookupRequest sessionRequest = request.forSession(scopedWorldId);
+        LookupCommand.rememberExplicitCoordinates(sessionRequest, request);
+        LookupSession session = new LookupSession(sessionRequest, rowData, cursor, updatedAt, entityContainerId, oldestResultTime);
         LookupThrottle.publish(name, () -> {
             if (previousSession == null) {
                 if (!ConfigHandler.lookupSessionStore().putIfCurrent(sessionGeneration, name, session, entityContainerId, updatedAt)) {
@@ -813,17 +1037,33 @@ public class StandardLookupThread implements Runnable {
                 }
             }
         });
+        return ConfigHandler.lookupSessionStore().get(name);
     }
 
-    private void outputRowCount(long rows) {
+    private void outputRowCount(long rows, LookupSessionStore.Session savedEntry) {
+        if (dialogMode) {
+            Player targetPlayer = (Player) player;
+            StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
+            LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
+                    LookupResultUi.showCount(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, requestSeq, rows, sourceDraft),
+                    null);
+            return;
+        }
         String formattedRows = NumberFormat.getInstance().format(rows);
         Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.LOOKUP_ROWS_FOUND, formattedRows, rows == 1 ? Selector.FIRST : Selector.SECOND));
     }
 
-    private void outputSummary(Connection connection, List<LookupSummaryRow> summaryRows, long totalRows, long recordRows) {
+    private void outputSummary(Connection connection, List<LookupSummaryRow> summaryRows, long totalRows, long recordRows, LookupSessionStore.Session savedEntry) {
         if (summaryRows.isEmpty()) {
             if (request.page == 1 && recordRows > 0) {
-                outputRowCount(recordRows);
+                outputRowCount(recordRows, savedEntry);
+            }
+            else if (dialogMode) {
+                Player targetPlayer = (Player) player;
+                StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
+                LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
+                        LookupResultUi.showNoResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, true, sourceDraft),
+                        null);
             }
             else {
                 Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS_PAGE, Selector.FIRST));
@@ -833,7 +1073,15 @@ public class StandardLookupThread implements Runnable {
 
         NumberFormat numberFormat = NumberFormat.getInstance();
         String rowsFound = Phrase.build(Phrase.LOOKUP_ROWS_FOUND, numberFormat.format(recordRows), recordRows == 1 ? Selector.FIRST : Selector.SECOND);
-        Chat.sendMessage(player, Color.WHITE + "----- " + Color.DARK_AQUA + "CoreProtect" + Color.WHITE + " | " + Color.DARK_AQUA + rowsFound + Color.WHITE + " -----");
+        String headerChat = Color.WHITE + "----- " + Color.DARK_AQUA + "CoreProtect" + Color.WHITE + " | " + Color.DARK_AQUA + rowsFound + Color.WHITE + " -----";
+        List<LookupResultUi.ChatLine> chatLines = dialogMode ? new ArrayList<>() : null;
+        List<LookupResultUi.DetailRowSpec> rowSpecs = dialogMode ? new ArrayList<>() : null;
+        if (dialogMode) {
+            chatLines.add(LookupResultUi.ChatLine.plain(headerChat));
+        }
+        else {
+            Chat.sendMessage(player, headerChat);
+        }
         for (LookupSummaryRow row : summaryRows) {
             if (!senderConnection.isConnected()) {
                 return;
@@ -856,14 +1104,37 @@ public class StandardLookupThread implements Runnable {
             long placedAmount = row.getPlacedAmount();
             long netAmount = row.getAmount();
             String formattedNetAmount = (netAmount >= 0 ? "+" : "") + numberFormat.format(netAmount);
-            Chat.sendComponent(player, Color.DARK_AQUA + userName + Color.WHITE + ": " + Color.RED + "-" + numberFormat.format(removedAmount)
+            String chatRow = Color.DARK_AQUA + userName + Color.WHITE + ": " + Color.RED + "-" + numberFormat.format(removedAmount)
                     + Color.GREY + " / " + Color.GREEN + "+" + numberFormat.format(placedAmount) + Color.WHITE + " = " + formattedNetAmount
-                    + Color.WHITE + " " + Color.DARK_AQUA + materialName + Color.WHITE);
+                    + Color.WHITE + " " + Color.DARK_AQUA + materialName + Color.WHITE;
+            if (dialogMode) {
+                chatLines.add(LookupResultUi.ChatLine.component(chatRow));
+                String uiRow = Color.DARK_AQUA + Chat.escapeComponentTags(userName) + Color.WHITE + ": " + Color.RED + "-" + numberFormat.format(removedAmount)
+                        + Color.GREY + " / " + Color.GREEN + "+" + numberFormat.format(placedAmount) + Color.WHITE + " = " + formattedNetAmount
+                        + Color.WHITE + " " + Color.DARK_AQUA + Chat.escapeComponentTags(materialName) + Color.WHITE;
+                rowSpecs.add(new LookupResultUi.DetailRowSpec(uiRow, null, Collections.emptyList(), null));
+            }
+            else {
+                Chat.sendComponent(player, chatRow);
+            }
         }
 
+        int totalPages = totalRows > request.pageSize ? (int) Math.ceil(totalRows / (request.pageSize + 0.0)) : 1;
         if (totalRows > request.pageSize && senderConnection.isConnected()) {
-            int totalPages = (int) Math.ceil(totalRows / (request.pageSize + 0.0));
-            Chat.sendComponent(player, ChatUtils.getPageNavigation(command.getName(), request.page, totalPages));
+            String pageNav = ChatUtils.getPageNavigation(command.getName(), request.page, totalPages);
+            if (dialogMode) {
+                chatLines.add(LookupResultUi.ChatLine.component(pageNav));
+            }
+            else {
+                Chat.sendComponent(player, pageNav);
+            }
+        }
+        if (dialogMode && senderConnection.isConnected()) {
+            Player targetPlayer = (Player) player;
+            StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
+            LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
+                    LookupResultUi.showStandardResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, requestSeq, null, request.page, request.pageSize, Math.max(1, totalPages), rowSpecs, chatLines, sourceDraft),
+                    null);
         }
     }
 

@@ -13,10 +13,17 @@ import java.util.Set;
 
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 
 import net.coreprotect.command.parser.LocationParser;
+import net.coreprotect.command.ui.MenuUi;
+import net.coreprotect.command.ui.UiContext;
+import net.coreprotect.command.ui.UiDeliveryMode;
+import net.coreprotect.command.ui.UiFlag;
+import net.coreprotect.command.ui.UiNavigation;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.model.lookup.PageRequest;
+import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ChatUtils;
 import net.coreprotect.utility.Color;
@@ -27,9 +34,11 @@ public final class CommandRouter {
     private final Map<String, Subcommand> byName = new HashMap<>();
 
     public static CommandRouter createDefault() {
+        UiNavigation.ensureRegistered();
         CommandRouter router = new CommandRouter();
         router.register(new SimpleSubcommand("help", Collections.emptySet(), "coreprotect.help",
                 (sender, command, label, fullArgs) -> HelpCommand.runCommand(sender, sender.hasPermission("coreprotect.help"), label, fullArgs)));
+        router.register(router.new MenuSubcommand());
         router.register(new SimpleSubcommand("rollback", Set.of("rb", "ro"), "coreprotect.rollback",
                 (sender, command, label, fullArgs) -> RollbackRestoreCommand.runCommand(sender, command, sender.hasPermission("coreprotect.rollback"), fullArgs, null, 0, 0)));
         router.register(new SimpleSubcommand("restore", Set.of("rs", "re"), "coreprotect.restore",
@@ -106,11 +115,18 @@ public final class CommandRouter {
         Objects.requireNonNull(sender, "sender");
         String safeLabel = resolveLabel(label, command);
         if (fullArgs == null || fullArgs.length == 0) {
-            return executeDefault(sender, command, safeLabel);
+            return executeDefault(sender, command, safeLabel, UiFlag.DEFAULT);
         }
 
         String[] safeArgs = sanitizeArgs(fullArgs);
-        String rawKey = safeArgs[0];
+        CommandArguments.UiFlagResult flagResult = CommandArguments.extractUiFlags(safeArgs);
+        String[] effectiveArgs = flagResult.args;
+        UiFlag flag = flagResult.flag;
+        if (effectiveArgs.length == 0) {
+            return executeDefault(sender, command, safeLabel, flag);
+        }
+
+        String rawKey = effectiveArgs[0];
         String key = rawKey.toLowerCase(Locale.ROOT);
         Subcommand subcommand = byName.get(key);
         if (subcommand == null) {
@@ -119,7 +135,9 @@ public final class CommandRouter {
             return true;
         }
 
-        subcommand.execute(sender, command, safeLabel, safeArgs);
+        try (UiContext.Scope ignored = UiContext.push(flag)) {
+            subcommand.execute(sender, command, safeLabel, effectiveArgs);
+        }
         return true;
     }
 
@@ -136,13 +154,32 @@ public final class CommandRouter {
         return args;
     }
 
-    private boolean executeDefault(CommandSender sender, Command command, String label) {
-        Subcommand help = byName.get("help");
-        if (help != null && help.canUse(sender)) {
-            help.execute(sender, command, label, new String[0]);
-            return true;
+    private boolean executeDefault(CommandSender sender, Command command, String label, UiFlag flag) {
+        try (UiContext.Scope ignored = UiContext.push(flag)) {
+            Subcommand help = byName.get("help");
+            if (help != null && help.canUse(sender)) {
+                help.execute(sender, command, label, new String[0]);
+                return true;
+            }
+            if (sender instanceof Player && UiDeliveryMode.resolve(sender, flag, false) == UiDeliveryMode.DIALOG) {
+                boolean hasAnyPermitted = false;
+                for (String name : subcommandNames()) {
+                    Subcommand cmd = byName.get(name);
+                    if (cmd != null && cmd.canUse(sender)) {
+                        hasAnyPermitted = true;
+                        break;
+                    }
+                }
+                if (!hasAnyPermitted) {
+                    Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+                    return true;
+                }
+                if (UiNavigation.openMenu((Player) sender, label)) {
+                    return true;
+                }
+            }
+            return executeGenericHelp(sender, label);
         }
-        return executeGenericHelp(sender, label);
     }
 
     private boolean executeGenericHelp(CommandSender sender, String label) {
@@ -186,6 +223,52 @@ public final class CommandRouter {
     @FunctionalInterface
     private interface Executor {
         void execute(CommandSender sender, Command command, String label, String[] fullArgs);
+    }
+
+    private final class MenuSubcommand implements Subcommand {
+        @Override
+        public String name() {
+            return "menu";
+        }
+
+        @Override
+        public boolean canUse(CommandSender sender) {
+            return sender instanceof Player
+                    && PaperAdapter.ADAPTER != null
+                    && PaperAdapter.ADAPTER.supportsCommandUi(sender)
+                    && MenuUi.hasAnyLauncherPermission(sender);
+        }
+
+        @Override
+        public void execute(CommandSender sender, Command command, String label, String[] fullArgs) {
+            if (!MenuUi.hasAnyLauncherPermission(sender)) {
+                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+                return;
+            }
+            if (fullArgs != null && fullArgs.length > 1) {
+                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, fullArgs[1]));
+                return;
+            }
+            if (!(sender instanceof Player)) {
+                Chat.sendMessage(sender, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_PLAYERS));
+                return;
+            }
+            UiFlag currentFlag = UiContext.current();
+            if (currentFlag == UiFlag.FORCE_CHAT) {
+                executeDefault(sender, command, label, UiFlag.FORCE_CHAT);
+                return;
+            }
+            Player player = (Player) sender;
+            if (PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.supportsCommandUi(player)) {
+                UiFlag openFlag = currentFlag == UiFlag.DEFAULT ? UiFlag.FORCE_UI : currentFlag;
+                try (UiContext.Scope ignored = UiContext.push(openFlag)) {
+                    if (UiNavigation.openMenu(player, label)) {
+                        return;
+                    }
+                }
+            }
+            executeDefault(sender, command, label, UiFlag.FORCE_CHAT);
+        }
     }
 
     private static final class SimpleSubcommand implements Subcommand {

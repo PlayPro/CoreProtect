@@ -9,6 +9,7 @@ import java.util.Set;
 import net.coreprotect.command.parser.ActionParser;
 import net.coreprotect.command.parser.MessageFilterParser;
 import net.coreprotect.command.parser.RollbackStateParser;
+import net.coreprotect.command.ui.UiFlag;
 
 public final class CommandArguments {
     private static final Set<String> USER_KEYS = Set.of("u:", "user:", "users:", "p:");
@@ -62,6 +63,53 @@ public final class CommandArguments {
     private CommandArguments() {
     }
 
+    public static final class UiFlagResult {
+        public final String[] args;
+        public final UiFlag flag;
+
+        public UiFlagResult(String[] args, UiFlag flag) {
+            this.args = args == null ? new String[0] : args;
+            this.flag = flag == null ? UiFlag.DEFAULT : flag;
+        }
+    }
+
+    public static UiFlagResult extractUiFlags(String[] rawArgs) {
+        if (rawArgs == null || rawArgs.length == 0) {
+            return new UiFlagResult(new String[0], UiFlag.DEFAULT);
+        }
+        UiFlag flag = UiFlag.DEFAULT;
+        List<String> filtered = null;
+        for (int i = 0; i < rawArgs.length; i++) {
+            String arg = rawArgs[i];
+            String trimmed = arg == null ? "" : arg.trim();
+            if ("#chat".equalsIgnoreCase(trimmed)) {
+                flag = UiFlag.FORCE_CHAT;
+                if (filtered == null) {
+                    filtered = new ArrayList<>(rawArgs.length);
+                    for (int j = 0; j < i; j++) {
+                        filtered.add(rawArgs[j]);
+                    }
+                }
+                continue;
+            }
+            if ("#ui".equalsIgnoreCase(trimmed)) {
+                flag = UiFlag.FORCE_UI;
+                if (filtered == null) {
+                    filtered = new ArrayList<>(rawArgs.length);
+                    for (int j = 0; j < i; j++) {
+                        filtered.add(rawArgs[j]);
+                    }
+                }
+                continue;
+            }
+            if (filtered != null) {
+                filtered.add(arg);
+            }
+        }
+        String[] resultArgs = filtered == null ? rawArgs : filtered.toArray(new String[0]);
+        return new UiFlagResult(resultArgs, flag);
+    }
+
     public static List<String> mergeSeparatedValues(List<String> args) {
         if (args == null || args.isEmpty()) {
             return Collections.emptyList();
@@ -101,6 +149,9 @@ public final class CommandArguments {
 
     public static boolean isLookupTerminator(String raw) {
         String normalized = normalize(raw);
+        if ("#chat".equals(normalized) || "#ui".equals(normalized)) {
+            return true;
+        }
         if (!normalized.isEmpty() && isReservedUserToken(normalized)) {
             return true;
         }

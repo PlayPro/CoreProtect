@@ -52,6 +52,36 @@ import net.coreprotect.utility.WorldUtils;
 
 public class LookupRaw extends Queue {
 
+    private static final ThreadLocal<long[]> COUNT_OLDEST_TIME_SINK = new ThreadLocal<>();
+
+    @FunctionalInterface
+    public interface CountTimeCapture extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    public static CountTimeCapture captureCountOldestTime(long[] target) {
+        long[] previous = COUNT_OLDEST_TIME_SINK.get();
+        if (target == null) {
+            COUNT_OLDEST_TIME_SINK.remove();
+        }
+        else {
+            COUNT_OLDEST_TIME_SINK.set(target);
+        }
+        return () -> {
+            if (previous == null) {
+                COUNT_OLDEST_TIME_SINK.remove();
+            }
+            else {
+                COUNT_OLDEST_TIME_SINK.set(previous);
+            }
+        };
+    }
+
+    static long[] currentCountOldestTimeTarget() {
+        return COUNT_OLDEST_TIME_SINK.get();
+    }
+
     protected static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup) {
         return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, Collections.emptyList(), location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup);
     }
@@ -118,6 +148,7 @@ public class LookupRaw extends Queue {
 
             Map<Integer, List<PageRow>> pageRows = new HashMap<>();
             long totalRows = Math.max(knownTotalRows, 0L);
+            long oldestRowTime = 0L;
             long cursorTime = 0L;
             long cursorRowId = 0L;
             int cursorSource = 0;
@@ -126,16 +157,21 @@ public class LookupRaw extends Queue {
             try (ResultSet results = queryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime,
                     QueryOptions.page(limitOffset, limitCount, knownTotalRows, cursor, restrictWorld, lookup, entityContainerId, rollbackState, explicitWorldId))) {
                 if (!Lookup.hasQueryResult(results, failOnError)) {
-                    return new RawLookupPage(totalRows, Collections.emptyList(), null);
+                    return new RawLookupPage(totalRows, Collections.emptyList(), null, 0L);
                 }
                 boolean first = true;
                 while (results.next()) {
                     if (first) {
                         if (ConfigHandler.databaseType.isDuckDB()) {
                             totalRows = results.getLong("total_count");
-                            if (knownTotalRows < 0L && rowData != null) {
-                                for (int source = 0; source < rowData.length && source <= InventorySources.ENTITY_INTERACTION; source++) {
-                                    rowData[source] = results.getLong("count_" + source);
+                            if (knownTotalRows < 0L) {
+                                if (totalRows > 0L) {
+                                    oldestRowTime = Math.max(0L, results.getLong("min_time"));
+                                }
+                                if (rowData != null) {
+                                    for (int source = 0; source < rowData.length && source <= InventorySources.ENTITY_INTERACTION; source++) {
+                                        rowData[source] = results.getLong("count_" + source);
+                                    }
                                 }
                             }
                         }
@@ -157,15 +193,15 @@ public class LookupRaw extends Queue {
             }
 
             if (totalRows == 0L || pageRows.isEmpty()) {
-                return new RawLookupPage(totalRows, Collections.emptyList(), null);
+                return new RawLookupPage(totalRows, Collections.emptyList(), null, oldestRowTime);
             }
             List<Object[]> rows = performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, -1, -1, restrictWorld, lookup, entityContainerId, rollbackState, pageRows, false, explicitWorldId);
             if (!Lookup.hasQueryResult(rows, failOnError) || rows.isEmpty()) {
-                return new RawLookupPage(totalRows, Collections.emptyList(), null);
+                return new RawLookupPage(totalRows, Collections.emptyList(), null, oldestRowTime);
             }
             LookupCursor nextCursor = foundPageRow && currentPage < Integer.MAX_VALUE
                     ? new LookupCursor((int) currentPage, limitCount, cursorTime, cursorSource, cursorRowId, orderByTime, totalRows, branch) : null;
-            return new RawLookupPage(totalRows, rows, nextCursor);
+            return new RawLookupPage(totalRows, rows, nextCursor, oldestRowTime);
         }
         catch (Exception exception) {
             if (exception instanceof Lookup.QueryFailure) {
@@ -175,7 +211,7 @@ public class LookupRaw extends Queue {
                 throw new Lookup.QueryFailure(exception);
             }
             Database.reportDatabaseFailure(exception);
-            return new RawLookupPage(knownTotalRows > 0L ? knownTotalRows : 0L, Collections.emptyList(), null);
+            return new RawLookupPage(knownTotalRows > 0L ? knownTotalRows : 0L, Collections.emptyList(), null, 0L);
         }
         finally {
             if (paused) {
@@ -683,11 +719,13 @@ public class LookupRaw extends Queue {
         private final long totalRows;
         private final List<Object[]> rows;
         private final LookupCursor nextCursor;
+        private final long oldestRowTime;
 
-        private RawLookupPage(long totalRows, List<Object[]> rows, LookupCursor nextCursor) {
+        private RawLookupPage(long totalRows, List<Object[]> rows, LookupCursor nextCursor, long oldestRowTime) {
             this.totalRows = totalRows;
             this.rows = rows;
             this.nextCursor = nextCursor;
+            this.oldestRowTime = Math.max(0L, oldestRowTime);
         }
 
         long getTotalRows() {
@@ -700,6 +738,10 @@ public class LookupRaw extends Queue {
 
         LookupCursor getNextCursor() {
             return nextCursor;
+        }
+
+        long getOldestRowTime() {
+            return oldestRowTime;
         }
     }
 
@@ -1249,7 +1291,7 @@ public class LookupRaw extends Queue {
                 unionLimit = "";
             }
             if (count) {
-                rows = "COUNT(*) as count";
+                rows = "COUNT(*) as count,MIN(time) as min_time";
                 queryLimit = " LIMIT 5 OFFSET 0";
                 queryOrder = "";
                 unionLimit = "";
@@ -1599,7 +1641,7 @@ public class LookupRaw extends Queue {
         String originalQuery = select + index + "WHERE" + predicate.replace(entityLocation, originalLocation);
         String currentIndex = ConfigHandler.databaseType.isMySQL() ? "USE INDEX(PRIMARY) " : "NOT INDEXED ";
         String currentQuery = select + currentIndex + "WHERE" + predicate.replace(entityLocation, currentLocation);
-        return (count ? "SELECT 0 as tbl,SUM(count) as count" : "SELECT *")
+        return (count ? "SELECT 0 as tbl,SUM(count) as count,MIN(min_time) as min_time" : "SELECT *")
                 + " FROM (" + originalQuery + " UNION ALL " + currentQuery + ") AS coreprotect_block";
     }
 
@@ -1764,7 +1806,7 @@ public class LookupRaw extends Queue {
         String aggregateSource = cursor == null ? "candidate_rows" : "page_candidates";
         query.append("page_aggregate AS (SELECT ");
         if (countRows) {
-            query.append("COUNT(*) AS total_count");
+            query.append("COUNT(*) AS total_count,MIN(time) AS min_time");
             for (int source = 0; source <= InventorySources.ENTITY_INTERACTION; source++) {
                 query.append(",COUNT_IF(tbl=").append(source).append(") AS count_").append(source);
             }
@@ -1782,7 +1824,8 @@ public class LookupRaw extends Queue {
             throw new IllegalArgumentException("DuckDB lookup page is too deep");
         }
         query.append(',').append(requestedRows).append(") AS newest FROM ").append(aggregateSource).append(") ")
-                .append("SELECT ").append(countRows ? "total_count" : Long.toString(knownTotalRows)).append(" AS total_count");
+                .append("SELECT ").append(countRows ? "total_count" : Long.toString(knownTotalRows)).append(" AS total_count,")
+                .append(countRows ? "min_time" : "0").append(" AS min_time");
         for (int source = 0; source <= InventorySources.ENTITY_INTERACTION; source++) {
             query.append(',').append(countRows ? "count_" + source : "0").append(" AS count_").append(source);
         }

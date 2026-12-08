@@ -1,19 +1,32 @@
 package net.coreprotect.paper;
 
 import java.net.URI;
+import java.time.Duration;
+import java.util.List;
+import java.util.regex.Matcher;
 
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Player;
 
+import net.coreprotect.CoreProtect;
+import net.coreprotect.command.ui.UiAction;
+import net.coreprotect.command.ui.UiCallback;
+import net.coreprotect.command.ui.UiContext;
+import net.coreprotect.command.ui.UiFlag;
+import net.coreprotect.command.ui.UiInlineAction;
+import net.coreprotect.command.ui.UiResponse;
 import net.coreprotect.config.Config;
+import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ChatComponentParser;
 import net.coreprotect.utility.ChatComponentParser.LegacyStyle;
 import net.coreprotect.utility.StringUtils;
+import net.coreprotect.utility.Util;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.event.ClickCallback;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -21,6 +34,16 @@ import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 
 final class PaperComponentChat {
+
+    private static final ChatComponentParser.SegmentSink NOOP_SEGMENT_SINK = new ChatComponentParser.SegmentSink() {
+        @Override
+        public void appendText(String text, LegacyStyle style) {
+        }
+
+        @Override
+        public void appendUrl(String displayText, String url, LegacyStyle style) {
+        }
+    };
 
     private PaperComponentChat() {
     }
@@ -35,8 +58,18 @@ final class PaperComponentChat {
         String resolvedMessage = isConsole ? Chat.downsampleDarkAqua(string) : string;
         String resolvedBypass = isConsole ? Chat.downsampleDarkAqua(bypass) : bypass;
 
+        ((Audience) sender).sendMessage(toComponent(resolvedMessage, resolvedBypass, linkUrls));
+        return true;
+    }
+
+    static Component toComponent(String message, String bypass, boolean linkUrls) {
+        if ((message == null || message.isEmpty()) && bypass == null) {
+            return Component.empty();
+        }
+        String safeMessage = message == null ? "" : message;
+        LegacyStyle bypassStyle = bypass != null ? trailingLegacyStyle(safeMessage) : LegacyStyle.EMPTY;
         TextComponent.Builder root = Component.text();
-        ChatComponentParser.parseComponentMessage(resolvedMessage, resolvedBypass, linkUrls, new ChatComponentParser.ComponentSink() {
+        ChatComponentParser.parseComponentMessage(safeMessage, bypass, linkUrls, new ChatComponentParser.ComponentSink() {
             @Override
             public void appendText(String text, LegacyStyle style) {
                 root.append(applyStyle(Component.text(text), style));
@@ -72,12 +105,116 @@ final class PaperComponentChat {
 
             @Override
             public void appendBypass(String bypassText) {
-                root.append(Component.text(bypassText));
+                root.append(applyStyle(Component.text(bypassText), bypassStyle));
             }
         });
+        return root.build();
+    }
 
-        ((Audience) sender).sendMessage(root.build());
-        return true;
+    private static LegacyStyle trailingLegacyStyle(String message) {
+        if (message == null || message.isEmpty()) {
+            return LegacyStyle.EMPTY;
+        }
+        StringBuilder trailing = new StringBuilder();
+        Matcher matcher = Util.tagParser.matcher(message);
+        while (matcher.find()) {
+            String value = matcher.group(1);
+            if (value != null) {
+                String[] data = value.split("\\|", 3);
+                if (data.length >= 3 && (data[0].equals(Chat.COMPONENT_COMMAND) || data[0].equals(Chat.COMPONENT_POPUP))) {
+                    trailing.setLength(0);
+                }
+                else {
+                    trailing.append(Chat.COMPONENT_TAG_OPEN).append(value).append(Chat.COMPONENT_TAG_CLOSE);
+                }
+            }
+            else {
+                trailing.append(matcher.group(2));
+            }
+        }
+        if (trailing.length() == 0) {
+            return LegacyStyle.EMPTY;
+        }
+        return ChatComponentParser.appendLegacyText(Chat.unescapeComponentTags(trailing.toString()), false, null, true, NOOP_SEGMENT_SINK);
+    }
+
+    static Component toLegacyComponent(String text) {
+        if (text == null || text.isEmpty()) {
+            return Component.empty();
+        }
+        return buildLegacyComponent(text, null, true);
+    }
+
+    static Component appendInlineActions(Component base, List<UiInlineAction> actions, Player expectedPlayer, Util.SenderConnection connection) {
+        return appendInlineActions(base, actions, expectedPlayer, connection, UiContext.current());
+    }
+
+    static Component appendInlineActions(Component base, List<UiInlineAction> actions, Player expectedPlayer, Util.SenderConnection connection, UiFlag capturedFlag) {
+        Component safeBase = base == null ? Component.empty() : base;
+        if (actions == null || actions.isEmpty()) {
+            return safeBase;
+        }
+
+        TextComponent.Builder builder = Component.text().append(safeBase);
+        UiFlag flagToBind = capturedFlag == null ? UiFlag.DEFAULT : capturedFlag;
+        for (UiInlineAction inlineAction : actions) {
+            if (inlineAction == null) {
+                continue;
+            }
+            UiAction action = inlineAction.action();
+            Component actionComponent = toLegacyComponent(inlineAction.displayMarkup());
+            if (inlineAction.tooltip() != null && !inlineAction.tooltip().isEmpty()) {
+                actionComponent = actionComponent.hoverEvent(HoverEvent.showText(buildLegacyComponent(inlineAction.tooltip(), null, false)));
+            }
+            if (action != null) {
+                switch (action.type()) {
+                    case RUN_COMMAND:
+                        if (action.value() != null) {
+                            actionComponent = actionComponent.clickEvent(ClickEvent.runCommand(action.value()));
+                        }
+                        break;
+                    case SUGGEST_OR_COPY:
+                        if (action.value() != null) {
+                            actionComponent = actionComponent.clickEvent(ClickEvent.copyToClipboard(action.value()));
+                        }
+                        break;
+                    case OPEN_URL: {
+                        URI uri = ChatComponentParser.parseHttpUri(action.value());
+                        if (uri != null) {
+                            actionComponent = actionComponent.clickEvent(ClickEvent.openUrl(uri.toString()));
+                        }
+                        break;
+                    }
+                    case BOUND_CALLBACK: {
+                        UiCallback callback = action.callback();
+                        if (callback != null && expectedPlayer != null && connection != null) {
+                            ClickCallback.Options options = ClickCallback.Options.builder()
+                                    .uses(1)
+                                    .lifetime(Duration.ofMinutes(5))
+                                    .build();
+                            actionComponent = actionComponent.clickEvent(ClickEvent.callback(audience -> {
+                                if (audience != expectedPlayer || !connection.isConnected()) {
+                                    return;
+                                }
+                                Scheduler.executeEntityTask(CoreProtect.getInstance(), expectedPlayer, () -> {
+                                    if (!connection.isConnected()) {
+                                        return;
+                                    }
+                                    try (UiContext.Scope ignored = UiContext.push(flagToBind)) {
+                                        callback.accept(expectedPlayer, UiResponse.EMPTY);
+                                    }
+                                }, null);
+                            }, options));
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            }
+            builder.append(actionComponent);
+        }
+        return builder.build();
     }
 
     static boolean sendMessage(CommandSender sender, String message) {

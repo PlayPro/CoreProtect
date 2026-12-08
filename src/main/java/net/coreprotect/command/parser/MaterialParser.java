@@ -294,7 +294,8 @@ public class MaterialParser {
 
     private static Object resolveTarget(String token, List<Integer> argAction) {
         token = normalizeDefaultNamespace(token);
-        boolean containerAction = argAction != null && argAction.contains(LookupActions.CONTAINER);
+        boolean materialAction = argAction != null
+                && (argAction.contains(LookupActions.CONTAINER) || argAction.contains(LookupActions.ITEM));
         boolean entityAction = argAction != null && !argAction.isEmpty()
                 && argAction.stream().allMatch(action -> action == LookupActions.ENTITY_KILL || action == LookupActions.ENTITY_SPAWN);
         if (entityAction) {
@@ -304,10 +305,10 @@ public class MaterialParser {
             }
         }
         Material material = MaterialUtils.getType(token);
-        if (material != null && (material.isBlock() || containerAction)) {
+        if (material != null && (materialAction || isBlockLoggedMaterial(material) || material.isBlock())) {
             return material;
         }
-        if (!containerAction && !entityAction && BlockTypeUtils.hasBlockType(token)) {
+        if (!materialAction && !entityAction && BlockTypeUtils.hasBlockType(token)) {
             return BlockTypeUtils.normalizeKey(token);
         }
         EntityType entityType = EntityUtils.getEntityType(token);
@@ -315,6 +316,14 @@ public class MaterialParser {
             return entityType;
         }
         return material;
+    }
+
+    private static boolean isBlockLoggedMaterial(Material material) {
+        return material == Material.ARMOR_STAND
+                || material == Material.END_CRYSTAL
+                || material == Material.PAINTING
+                || material == Material.ITEM_FRAME
+                || material == Material.GLOW_ITEM_FRAME;
     }
 
     /**

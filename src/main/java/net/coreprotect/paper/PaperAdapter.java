@@ -50,6 +50,7 @@ public class PaperAdapter implements PaperInterface {
     public static final int PAPER_V26_1 = BukkitAdapter.BUKKIT_V26_1;
     public static final int PAPER_V26_2 = BukkitAdapter.BUKKIT_V26_2;
     public static final int PAPER_V26_3 = BukkitAdapter.BUKKIT_V26_3;
+    public static final int PAPER_V26_4 = BukkitAdapter.BUKKIT_V26_4;
 
     public static void loadAdapter() {
         PaperAdapter.ADAPTER = resolveAdapter(ConfigHandler.isPaper, ConfigHandler.SERVER_VERSION);

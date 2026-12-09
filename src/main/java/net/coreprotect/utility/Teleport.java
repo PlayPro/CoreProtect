@@ -50,6 +50,8 @@ public class Teleport {
         unsafe.addAll(BlockGroup.FIRE);
         addMaterialIfPresent(unsafe, "POWDER_SNOW");
         addMaterialIfPresent(unsafe, "POINTED_DRIPSTONE");
+        addMaterialIfPresent(unsafe, "SULFUR_SPIKE");
+        addMaterialIfPresent(unsafe, "ICICLE");
         return Collections.unmodifiableSet(unsafe);
     }
 

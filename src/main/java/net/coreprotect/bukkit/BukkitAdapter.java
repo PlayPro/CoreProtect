@@ -88,6 +88,7 @@ public class BukkitAdapter implements BukkitInterface {
     public static final int BUKKIT_V26_1 = 260100;
     public static final int BUKKIT_V26_2 = 260200;
     public static final int BUKKIT_V26_3 = 260300;
+    public static final int BUKKIT_V26_4 = 260400;
 
     public static int getAdapterVersion(int major, int minor) {
         return getAdapterVersion(major, minor, 0);
@@ -107,6 +108,7 @@ public class BukkitAdapter implements BukkitInterface {
 
     private static final class Registry {
         private static final AdapterRegistry<BukkitInterface> ADAPTERS = AdapterRegistry.<BukkitInterface>builder(BukkitAdapter::new)
+                .register(MinecraftVersion.of(26, 4), Bukkit_v26_4::new)
                 .register(MinecraftVersion.of(26, 3), Bukkit_v26_3::new)
                 .register(MinecraftVersion.of(26, 2), Bukkit_v26_2::new)
                 .register(MinecraftVersion.of(1, 21, 11), Bukkit_v1_21_11::new)

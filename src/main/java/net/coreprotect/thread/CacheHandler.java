@@ -14,6 +14,7 @@ import org.bukkit.World;
 import net.coreprotect.command.CommandThrottle;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.listener.block.BlockExplodeListener;
+import net.coreprotect.listener.block.BlockFadeListener;
 import net.coreprotect.listener.player.PlayerDropItemListener;
 import net.coreprotect.listener.player.PlayerInteractListener;
 import net.coreprotect.utility.ErrorReporter;
@@ -199,6 +200,7 @@ public class CacheHandler implements Runnable {
                             PlayerDropItemListener.clearExpiredAttributions(now);
                             PlayerInteractListener.clearExpiredInspectorEvents(now);
                             BlockExplodeListener.clearExpiredRespawnAnchorInteractions(now);
+                            BlockFadeListener.clearExpiredBrittleIceCache(now);
                             continue;
                         }
 

@@ -145,6 +145,8 @@ public class EntityUtils {
                 return Material.EGG;
             case "SNOWBALL":
                 return Material.SNOWBALL;
+            case "ICE_BALL":
+                return Material.getMaterial("ICE_BALL");
             case "WIND_CHARGE":
                 return Material.valueOf("WIND_CHARGE");
             default:

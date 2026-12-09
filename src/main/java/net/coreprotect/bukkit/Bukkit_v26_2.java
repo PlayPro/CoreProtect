@@ -17,7 +17,7 @@ import net.coreprotect.model.BlockGroup;
  */
 public class Bukkit_v26_2 extends Bukkit_v1_21_11 {
 
-    private static final Pattern SULFUR_DIRECTION = Pattern.compile("(?:\\[|,)vertical_direction=(up|down)(?=,|\\])");
+    private static final Pattern VERTICAL_DIRECTION = Pattern.compile("(?:\\[|,)vertical_direction=(up|down)(?=,|\\])");
 
     public Bukkit_v26_2() {
         initializeBlockGroups();
@@ -34,15 +34,23 @@ public class Bukkit_v26_2 extends Bukkit_v1_21_11 {
     }
 
     boolean isAttached(Block block, Block scanBlock, BlockData blockData, int scanMin, boolean paper) {
-        if (paper || blockData instanceof PointedDripstone || blockData == null || blockData.getMaterial() != Material.SULFUR_SPIKE) {
+        if (paper || blockData instanceof PointedDripstone || blockData == null || !isNonPaperSpeleothem(blockData.getMaterial())) {
             return super.isAttached(block, scanBlock, blockData, scanMin);
         }
 
+        return isVerticalDirectionAttached(block, scanBlock, blockData);
+    }
+
+    protected boolean isNonPaperSpeleothem(Material material) {
+        return material == Material.SULFUR_SPIKE;
+    }
+
+    protected static boolean isVerticalDirectionAttached(Block block, Block scanBlock, BlockData blockData) {
         String state = blockData.getAsString();
         if (state == null) {
             return false;
         }
-        Matcher direction = SULFUR_DIRECTION.matcher(state);
+        Matcher direction = VERTICAL_DIRECTION.matcher(state);
         if (!direction.find()) {
             return false;
         }

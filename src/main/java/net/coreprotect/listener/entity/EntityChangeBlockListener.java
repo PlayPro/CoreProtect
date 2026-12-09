@@ -35,6 +35,7 @@ import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.database.Database;
+import net.coreprotect.listener.block.BlockFadeListener;
 import net.coreprotect.thread.CacheHandler;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.BlockUtils;
@@ -61,6 +62,24 @@ public final class EntityChangeBlockListener implements Listener {
         if (type == Material.FARMLAND && newType == Material.DIRT && (entity instanceof Player || config.ENTITY_CHANGE)) {
             logTrample(EntityUtils.getBreakUser(entity, "#entity"), block, newType, config);
             return;
+        }
+        if (BlockFadeListener.isBrittleIce(type)) {
+            if (newType == type) {
+                BlockFadeListener.recordBrittleIceActor(block, EntityUtils.getBreakUser(entity, "#entity"), entity instanceof Player);
+                return;
+            }
+            if (BlockUtils.isAir(newType)) {
+                String directActor = config.ENTITY_CHANGE ? getBlockChangeActor(entity, type) : null;
+                if (directActor == null) {
+                    BlockFadeListener.recordBrittleIceActor(block, EntityUtils.getBreakUser(entity, "#entity"), entity instanceof Player);
+                    return;
+                }
+                if (config.BLOCK_BREAK) {
+                    Queue.queueBlockBreak(directActor, block.getState(), type, block.getBlockData().getAsString(), 0);
+                    BlockFadeListener.markBrittleIceBreakLogged(block);
+                }
+                return;
+            }
         }
         if (!config.ENTITY_CHANGE) {
             return;
@@ -225,7 +244,7 @@ public final class EntityChangeBlockListener implements Listener {
 
     private static boolean isTrackedFallingAttachment(Material type) {
         String name = type.name();
-        return name.equals("POINTED_DRIPSTONE") || name.equals("SULFUR_SPIKE");
+        return name.equals("POINTED_DRIPSTONE") || name.equals("SULFUR_SPIKE") || name.equals("ICICLE");
     }
 
 }

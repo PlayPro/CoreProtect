@@ -9,8 +9,10 @@ import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
 
@@ -139,10 +141,19 @@ final class ClickHouseRetention {
                 try {
                     createTargets(connection, targetTable);
                     long removed;
-                    if (directTimePurge && !hasProtectedBlockRows(connection, startTime, endTime)) {
-                        removed = countPrimaryRows(connection, startTime, endTime);
-                        dropCoveredPartitions(connection, startTime, endTime);
-                        deletePrimaryRows(connection, startTime, endTime);
+                    if (directTimePurge) {
+                        ProtectedPartitions protectedPartitions = findProtectedPartitions(connection, startTime, endTime);
+                        if (!protectedPartitions.hasProtectedRows()) {
+                            removed = countPrimaryRows(connection, startTime, endTime);
+                            dropCoveredPartitions(connection, startTime, endTime);
+                            deletePrimaryRows(connection, startTime, endTime);
+                        }
+                        else {
+                            removed = dropUnprotectedCoveredPartitions(connection, startTime, endTime, protectedPartitions);
+                            selectPrimaryTargets(connection, targetTable, startTime, endTime, worldId, restrictedBlockTypes);
+                            removed += countTargets(connection, targetTable);
+                            deleteTargets(connection, targetTable);
+                        }
                     }
                     else {
                         selectPrimaryTargets(connection, targetTable, startTime, endTime, worldId, restrictedBlockTypes);
@@ -365,46 +376,60 @@ final class ClickHouseRetention {
                 + " WHERE removed=0 AND kill_rowid IS NOT NULL)");
     }
 
-    private boolean hasProtectedBlockRows(Connection connection, long startTime, long endTime) throws SQLException {
+    private ProtectedPartitions findProtectedPartitions(Connection connection, long startTime, long endTime) throws SQLException {
         String entitySpawnTable = table("entity_spawn");
-        String blockSql = "SELECT 1 FROM " + table("block")
+        ProtectedPartitions protectedPartitions = new ProtectedPartitions();
+        String blockSql = "SELECT DISTINCT toString(toYYYYMM(toDateTime(time,'UTC'))) FROM " + table("block")
                 + " WHERE time>=? AND time<?"
                 + " AND (rowid IN(SELECT assumeNotNull(block_rowid) FROM " + entitySpawnTable
                 + " WHERE removed=0 AND block_rowid IS NOT NULL)"
                 + " OR (action=" + LookupActions.ENTITY_KILL
                 + " AND ifNull(type,0)>0 AND ifNull(data,0)>0 AND ifNull(data,0) IN(SELECT assumeNotNull(kill_rowid) FROM "
-                + entitySpawnTable + " WHERE removed=0 AND kill_rowid IS NOT NULL)))"
-                + " LIMIT 1";
-        try (PreparedStatement statement = connection.prepareStatement(blockSql)) {
-            statement.setLong(1, startTime);
-            statement.setLong(2, endTime);
-            try (ResultSet resultSet = statement.executeQuery()) {
-                if (resultSet.next()) {
-                    return true;
-                }
-            }
+                + entitySpawnTable + " WHERE removed=0 AND kill_rowid IS NOT NULL)))";
+        collectProtectedPartitions(connection, blockSql, startTime, endTime, protectedPartitions);
+        if (!protectedPartitions.unknownPartition) {
+            String entitySql = "SELECT DISTINCT toString(toYYYYMM(toDateTime(time,'UTC'))) FROM " + table("entity")
+                    + " WHERE time>=? AND time<?"
+                    + " AND rowid IN(SELECT assumeNotNull(kill_rowid) FROM " + entitySpawnTable
+                    + " WHERE removed=0 AND kill_rowid IS NOT NULL)";
+            collectProtectedPartitions(connection, entitySql, startTime, endTime, protectedPartitions);
         }
-        String entitySql = "SELECT 1 FROM " + table("entity")
-                + " WHERE time>=? AND time<?"
-                + " AND rowid IN(SELECT assumeNotNull(kill_rowid) FROM " + entitySpawnTable
-                + " WHERE removed=0 AND kill_rowid IS NOT NULL)"
-                + " LIMIT 1";
-        try (PreparedStatement statement = connection.prepareStatement(entitySql)) {
+        return protectedPartitions;
+    }
+
+    private void collectProtectedPartitions(Connection connection, String sql, long startTime, long endTime,
+            ProtectedPartitions protectedPartitions) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setLong(1, startTime);
             statement.setLong(2, endTime);
             try (ResultSet resultSet = statement.executeQuery()) {
-                return resultSet.next();
+                while (resultSet.next()) {
+                    protectedPartitions.add(resultSet.getString(1));
+                }
             }
         }
     }
 
     private long countPrimaryRows(Connection connection, long startTime, long endTime) throws SQLException {
+        return countPrimaryRows(connection, startTime, endTime, "");
+    }
+
+    private long countPrimaryRowsInPartitions(Connection connection, long startTime, long endTime, List<String> partitions) throws SQLException {
+        StringJoiner partitionList = new StringJoiner(",");
+        for (String partition : partitions) {
+            partitionList.add(partition);
+        }
+        return countPrimaryRows(connection, startTime, endTime, " AND toYYYYMM(toDateTime(time,'UTC')) IN(" + partitionList + ")");
+    }
+
+    private long countPrimaryRows(Connection connection, long startTime, long endTime, String extraPredicate) throws SQLException {
         long count = 0;
         for (ClickHouseFamily family : ClickHouseFamily.values()) {
+            requirePurgeNotCancelled();
             if (!family.isPurgeable()) {
                 continue;
             }
-            String sql = "SELECT count() FROM " + table(family.getTableName()) + " WHERE time>=? AND time<?";
+            String sql = "SELECT count() FROM " + table(family.getTableName()) + " WHERE time>=? AND time<?" + extraPredicate;
             try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 statement.setLong(1, startTime);
                 statement.setLong(2, endTime);
@@ -470,7 +495,7 @@ final class ClickHouseRetention {
         execute(connection, sql);
     }
 
-    private void dropCoveredPartitions(Connection connection, long startTime, long endTime) throws SQLException {
+    private List<String> findCoveredPartitions(Connection connection, long startTime, long endTime) throws SQLException {
         String sql = "SELECT DISTINCT _partition_id FROM " + eventTable
                 + " WHERE family IN(" + ClickHouseSchema.PURGEABLE_FAMILIES + ") AND time>=? AND time<? AND " + ownedEventDataPredicate();
         List<String> partitions = new ArrayList<>();
@@ -486,10 +511,59 @@ final class ClickHouseRetention {
                 }
             }
         }
-        for (String partition : partitions) {
+        return partitions;
+    }
+
+    private void dropCoveredPartitions(Connection connection, long startTime, long endTime) throws SQLException {
+        for (String partition : findCoveredPartitions(connection, startTime, endTime)) {
             if (!hasForeignPartitionRows(connection, partition)) {
                 execute(connection, "ALTER TABLE " + eventTable + " DROP PARTITION ID '" + partition + "'");
             }
+        }
+    }
+
+    private long dropUnprotectedCoveredPartitions(Connection connection, long startTime, long endTime,
+            ProtectedPartitions protectedPartitions) throws SQLException {
+        if (protectedPartitions.unknownPartition) {
+            return 0L;
+        }
+        List<String> droppable = new ArrayList<>();
+        for (String partition : findCoveredPartitions(connection, startTime, endTime)) {
+            if (!protectedPartitions.blocks(partition) && !hasForeignPartitionRows(connection, partition)) {
+                droppable.add(partition);
+            }
+        }
+        if (droppable.isEmpty()) {
+            return 0L;
+        }
+        long droppedRows = countPrimaryRowsInPartitions(connection, startTime, endTime, droppable);
+        for (String partition : droppable) {
+            execute(connection, "ALTER TABLE " + eventTable + " DROP PARTITION ID '" + partition + "'");
+        }
+        return droppedRows;
+    }
+
+    private static final class ProtectedPartitions {
+        private final Set<String> partitionIds = new HashSet<>();
+        private boolean anyProtected;
+        private boolean unknownPartition;
+
+        private void add(String partitionId) {
+            anyProtected = true;
+            if (partitionId != null && partitionId.matches("[0-9]{6}")) {
+                partitionIds.add(partitionId);
+            }
+            else {
+                unknownPartition = true;
+            }
+        }
+
+        private boolean hasProtectedRows() {
+            return anyProtected;
+        }
+
+        private boolean blocks(String partitionId) {
+            return unknownPartition || partitionIds.contains(partitionId);
         }
     }
 

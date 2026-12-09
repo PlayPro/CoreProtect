@@ -1,5 +1,8 @@
 package net.coreprotect.listener.block;
 
+import java.util.Collection;
+import java.util.stream.Collectors;
+
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -42,17 +45,19 @@ public final class BlockFadeListener extends Queue implements Listener {
     // to neighbouring brittle ice, come without one, so take whoever is standing on it and pass them on.
     private static void logBrittleIce(Block block, BlockState newState, Config config) {
         Object[] data = CacheHandler.interactCache.remove(brittleIceCacheKey(block));
-        String user = data != null && System.currentTimeMillis() - (Long) data[0] <= BRITTLE_ICE_ATTRIBUTION_TTL_MS ? (String) data[2] : null;
         boolean broken = BlockUtils.isAir(newState.getType());
-        if (user == null && broken) {
+        String user = null;
+        if (data != null && System.currentTimeMillis() - (Long) data[0] <= BRITTLE_ICE_ATTRIBUTION_TTL_MS) {
+            user = (String) data[2];
+        }
+        else if (broken) {
             Object[] cracker = CacheHandler.interactCache.remove(brittleIceCacheKey(block) + "_CRACKER");
             user = findBrittleIceWalker(block, cracker != null ? (String) cracker[2] : null, config);
-            if (user != null) {
-                for (BlockFace face : BRITTLE_ICE_NEIGHBOURS) {
-                    Block neighbour = block.getRelative(face);
-                    if (neighbour.getType() == block.getType()) {
-                        CacheHandler.interactCache.put(brittleIceCacheKey(neighbour), new Object[] { System.currentTimeMillis(), block.getType(), user });
-                    }
+            // Passed on even when unknown, so the blocks a break spreads to are never searched on their own.
+            for (BlockFace face : BRITTLE_ICE_NEIGHBOURS) {
+                Block neighbour = block.getRelative(face);
+                if (neighbour.getType() == block.getType()) {
+                    CacheHandler.interactCache.put(brittleIceCacheKey(neighbour), new Object[] { System.currentTimeMillis(), block.getType(), user });
                 }
             }
         }
@@ -75,8 +80,12 @@ public final class BlockFadeListener extends Queue implements Listener {
     private static String findBrittleIceWalker(Block block, String cracker, Config config) {
         String player = null;
         String user = null;
-        BoundingBox top = new BoundingBox(block.getX(), block.getY() + 1, block.getZ(), block.getX() + 1, block.getY() + 1.1, block.getZ() + 1);
-        for (Entity entity : block.getWorld().getNearbyEntities(top, entity -> entity instanceof LivingEntity && entity.isOnGround())) {
+        // Vanilla steps on the block under the feet down to 0.2 below them (getOnPos(0.2F)), so whoever broke it is always in this box.
+        BoundingBox top = new BoundingBox(block.getX(), block.getY() + 1, block.getZ(), block.getX() + 1, block.getY() + 1.2, block.getZ() + 1);
+        Collection<Entity> walkers = block.getWorld().getNearbyEntities(top, entity -> entity instanceof LivingEntity && entity.isOnGround());
+        Collection<Entity> overBlock = walkers.stream().filter(entity -> entity.getLocation().getBlockX() == block.getX() && entity.getLocation().getBlockZ() == block.getZ()).collect(Collectors.toList());
+        // Only an entity standing on this block can break it, so a lone toucher is the breaker; with several, only those whose feet are over it count.
+        for (Entity entity : walkers.size() == 1 ? walkers : overBlock) {
             if (entity instanceof Player) {
                 if (entity.getName().equals(cracker)) {
                     return cracker;

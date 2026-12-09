@@ -1582,7 +1582,7 @@ public class Database extends Queue {
         statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + "entity(rowid int NOT NULL AUTO_INCREMENT,PRIMARY KEY(rowid), time int, data mediumblob) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4");
 
         // Entity spawn tracking
-        index = ", UNIQUE INDEX(uuid), UNIQUE INDEX entity_spawn_kill_rowid_index(kill_rowid), INDEX(time), INDEX(wid), INDEX(current_wid,x,z)";
+        index = ", UNIQUE INDEX(uuid), UNIQUE INDEX entity_spawn_kill_rowid_index(kill_rowid), INDEX entity_spawn_block_rowid_index(block_rowid,removed), INDEX(time), INDEX(wid), INDEX(current_wid,x,z)";
         statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + "entity_spawn(rowid int NOT NULL AUTO_INCREMENT,PRIMARY KEY(rowid),time int,block_rowid bigint,kill_rowid int,uuid varchar(36),wid int,current_wid int,origin_x double,origin_y double,origin_z double,x double,y double,z double,yaw float,pitch float,data mediumblob NULL,removed tinyint" + index + ") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4");
 
         // Entity map
@@ -1646,6 +1646,7 @@ public class Database extends Queue {
             ensureMySQLIndex(statement, prefix + "entity_interaction", "user", "time");
             ensureMySQLIndex(statement, prefix + "entity_interaction", "type", "time");
             ensureMySQLIndex(statement, prefix + "entity_interaction", "action", "time");
+            ensureMySQLIndex(statement, prefix + "entity_spawn", "block_rowid", "removed");
             ensureMySQLSpatialIndex(statement, prefix + "item");
             ensureMySQLIndex(statement, prefix + "item", "user", "time");
             ensureMySQLIndex(statement, prefix + "item", "type", "time");
@@ -2027,6 +2028,7 @@ public class Database extends Queue {
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "entity_spawn_wid_index", prefix + "entity_spawn(wid)");
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "entity_spawn_current_location_index", prefix + "entity_spawn(current_wid,x,z)");
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "entity_spawn_kill_rowid_index", prefix + "entity_spawn(kill_rowid)", true);
+            createSQLiteIndex(statement, indexData, attachDatabase, prefix, "entity_spawn_block_rowid_index", prefix + "entity_spawn(block_rowid,removed)");
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "material_map_id_index", prefix + "material_map(id)");
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "session_index", prefix + "session(wid,x,z,time)");
             createSQLiteIndex(statement, indexData, attachDatabase, prefix, "session_action_index", prefix + "session(action,time)");

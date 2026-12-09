@@ -129,6 +129,39 @@ public final class PurgeFilter {
         return timeCondition("") + " AND wid = " + worldId;
     }
 
+    /**
+     * Builds the SQLite rebuild copy condition that keeps rows not removed by this purge while guarding NULL column
+     * values and avoiding subquery evaluation on rows outside the purge time range.
+     *
+     * @param table
+     *            the table name without prefix
+     * @param prefix
+     *            the table prefix for entity_spawn active-tracking retention
+     * @return the SQL retention condition, or null when the purge keeps every row of the table
+     */
+    public String retainCondition(String table, String prefix) {
+        String safePrefix = safePrefix(prefix);
+        if (table.equals("block")) {
+            return "CASE WHEN " + timeCondition("") + " THEN NOT COALESCE((" + blockExtraConditions("", safePrefix) + "), 0) ELSE 1 END";
+        }
+        if (table.equals("entity")) {
+            if (!purgesEntitiesByTime()) {
+                return null;
+            }
+            return "CASE WHEN " + timeCondition("") + " THEN NOT COALESCE((" + activeEntityNotExists(safePrefix, safePrefix + "entity.rowid") + "), 0) ELSE 1 END";
+        }
+        if (!PurgePolicy.isPurgeable(table) || restrictsTables()) {
+            return null;
+        }
+        if (worldId <= 0) {
+            return "NOT COALESCE((" + timeCondition("") + "), 0)";
+        }
+        if (!PurgePolicy.isWorldScoped(table)) {
+            return null;
+        }
+        return "CASE WHEN " + timeCondition("") + " THEN NOT COALESCE((wid = " + worldId + "), 0) ELSE 1 END";
+    }
+
     public String unreferencedSpawnCondition(String prefix) {
         String safePrefix = safePrefix(prefix);
         String spawn = safePrefix + "entity_spawn";
@@ -149,17 +182,21 @@ public final class PurgeFilter {
      */
     private String blockCondition(String qualifier, String prefix) {
         String safePrefix = safePrefix(prefix);
+        return timeCondition(qualifier) + " AND " + blockExtraConditions(qualifier, safePrefix);
+    }
+
+    private String blockExtraConditions(String qualifier, String safePrefix) {
         String blockRef = qualifier.isEmpty() ? safePrefix + "block." : qualifier;
-        StringBuilder condition = new StringBuilder(timeCondition(qualifier));
+        StringBuilder condition = new StringBuilder();
         if (worldId > 0) {
-            condition.append(" AND ").append(qualifier).append("wid = ").append(worldId);
+            appendAnd(condition, qualifier + "wid = " + worldId);
         }
         if (radius != null) {
-            condition.append(" AND ").append(qualifier).append("x >= ").append(radius[1]).append(" AND ").append(qualifier).append("x <= ").append(radius[2]);
+            appendAnd(condition, qualifier + "x >= " + radius[1] + " AND " + qualifier + "x <= " + radius[2]);
             if (radius[3] != null) {
-                condition.append(" AND ").append(qualifier).append("y >= ").append(radius[3]).append(" AND ").append(qualifier).append("y <= ").append(radius[4]);
+                appendAnd(condition, qualifier + "y >= " + radius[3] + " AND " + qualifier + "y <= " + radius[4]);
             }
-            condition.append(" AND ").append(qualifier).append("z >= ").append(radius[5]).append(" AND ").append(qualifier).append("z <= ").append(radius[6]);
+            appendAnd(condition, qualifier + "z >= " + radius[5] + " AND " + qualifier + "z <= " + radius[6]);
         }
 
         List<String> restrictions = new ArrayList<>();
@@ -173,14 +210,21 @@ public final class PurgeFilter {
             restrictions.add(qualifier + "action = " + LookupActions.ENTITY_KILL);
         }
         if (!restrictions.isEmpty()) {
-            condition.append(" AND (").append(String.join(" OR ", restrictions)).append(")");
+            appendAnd(condition, "(" + String.join(" OR ", restrictions) + ")");
         }
 
         if (!excludedEntityTypes.isEmpty()) {
-            condition.append(" AND NOT (").append(qualifier).append("action = ").append(LookupActions.ENTITY_KILL).append(" AND ").append(qualifier).append("type IN(").append(joinIds(excludedEntityTypes)).append("))");
+            appendAnd(condition, "NOT (" + qualifier + "action = " + LookupActions.ENTITY_KILL + " AND " + qualifier + "type IN(" + joinIds(excludedEntityTypes) + "))");
         }
-        condition.append(" AND ").append(activeBlockNotExists(safePrefix, blockRef));
+        appendAnd(condition, activeBlockNotExists(safePrefix, blockRef));
         return condition.toString();
+    }
+
+    private static void appendAnd(StringBuilder condition, String clause) {
+        if (condition.length() > 0) {
+            condition.append(" AND ");
+        }
+        condition.append(clause);
     }
 
     /**
@@ -317,9 +361,10 @@ public final class PurgeFilter {
     }
 
     private static String activeBlockNotExists(String prefix, String blockRef) {
-        return "NOT EXISTS (SELECT 1 FROM " + prefix + "entity_spawn AS es WHERE es.removed = 0 AND (es.block_rowid = "
-                + blockRef + "rowid OR (" + blockRef + "action = " + LookupActions.ENTITY_KILL
-                + " AND " + blockRef + "type <> 0 AND es.kill_rowid = " + blockRef + "data)))";
+        return "NOT EXISTS (SELECT 1 FROM " + prefix + "entity_spawn AS es WHERE es.removed = 0 AND es.block_rowid = "
+                + blockRef + "rowid) AND NOT EXISTS (SELECT 1 FROM " + prefix + "entity_spawn AS es WHERE es.removed = 0 AND "
+                + blockRef + "action = " + LookupActions.ENTITY_KILL + " AND " + blockRef
+                + "type <> 0 AND es.kill_rowid = " + blockRef + "data)";
     }
 
     private static String activeEntityNotExists(String prefix, String entityRowIdRef) {

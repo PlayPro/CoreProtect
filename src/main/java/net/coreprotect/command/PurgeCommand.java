@@ -1087,9 +1087,9 @@ public class PurgeCommand {
                         timeLimit = " WHERE " + purgeFilter.entityRetainCondition(purgePrefix + "block", ConfigHandler.prefix);
                     }
                     else {
-                        String purgeCondition = purgeFilter.deleteCondition(table, ConfigHandler.prefix);
-                        if (purgeCondition != null) {
-                            timeLimit = " WHERE NOT COALESCE((" + purgeCondition + "), 0)";
+                        String retainCondition = purgeFilter.retainCondition(table, ConfigHandler.prefix);
+                        if (retainCondition != null) {
+                            timeLimit = " WHERE " + retainCondition;
                         }
                     }
                     query = "INSERT INTO " + purgePrefix + table + insertColumns + " SELECT " + selectColumns + " FROM " + ConfigHandler.prefix + table + timeLimit;

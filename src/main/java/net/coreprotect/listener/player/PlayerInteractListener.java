@@ -24,6 +24,7 @@ import org.bukkit.block.data.Waterlogged;
 import org.bukkit.block.data.type.Bed;
 import org.bukkit.block.data.type.Bed.Part;
 import org.bukkit.block.data.type.Cake;
+import org.bukkit.block.data.type.RespawnAnchor;
 import org.bukkit.block.data.type.Scaffolding;
 import org.bukkit.block.data.type.SeaPickle;
 import org.bukkit.block.data.type.Slab;
@@ -42,6 +43,7 @@ import org.bukkit.inventory.BlockInventoryHolder;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.util.Vector;
 
 import net.coreprotect.CoreProtect;
@@ -50,6 +52,7 @@ import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.listener.block.BlockExplodeListener;
 import net.coreprotect.listener.block.CampfireStartListener;
 import net.coreprotect.listener.player.inspector.BlockInspector;
 import net.coreprotect.listener.player.inspector.ContainerInspector;
@@ -152,6 +155,60 @@ public final class PlayerInteractListener implements Listener {
         }
 
         return null;
+    }
+
+    private static boolean isSuppressingBlockUse(Player player) {
+        if (!player.isSneaking()) {
+            return false;
+        }
+        PlayerInventory inventory = player.getInventory();
+        if (inventory == null) {
+            return false;
+        }
+        return containsItem(inventory.getItemInMainHand()) || containsItem(inventory.getItemInOffHand());
+    }
+
+    private static boolean isHoldingMaterial(Player player, Material material) {
+        PlayerInventory inventory = player.getInventory();
+        if (inventory == null) {
+            return false;
+        }
+        ItemStack mainHand = inventory.getItemInMainHand();
+        if (containsItem(mainHand) && mainHand.getType() == material) {
+            return true;
+        }
+        ItemStack offHand = inventory.getItemInOffHand();
+        return containsItem(offHand) && offHand.getType() == material;
+    }
+
+    private static void handleRespawnAnchorInteract(Player player, World world, Block interactBlock) {
+        if (isSuppressingBlockUse(player)) {
+            return;
+        }
+        Config config = Config.getConfig(world);
+        BlockData blockData = interactBlock.getBlockData();
+        if (config.PLAYER_INTERACTIONS) {
+            Queue.queuePlayerInteraction(player.getName(), interactBlock.getLocation(), Material.RESPAWN_ANCHOR, blockData.getAsString());
+        }
+        if (config.EXPLOSIONS && (!(blockData instanceof RespawnAnchor) || ((RespawnAnchor) blockData).getCharges() > 0)) {
+            BlockExplodeListener.recordRespawnAnchorInteraction(interactBlock, player.getName());
+        }
+        if (config.BLOCK_PLACE && blockData instanceof RespawnAnchor) {
+            RespawnAnchor anchor = (RespawnAnchor) blockData;
+            int beforeCharges = anchor.getCharges();
+            if (beforeCharges < anchor.getMaximumCharges() && isHoldingMaterial(player, Material.GLOWSTONE)) {
+                BlockState before = interactBlock.getState();
+                String user = player.getName();
+                Scheduler.runTask(CoreProtect.getInstance(), () -> {
+                    BlockState after = interactBlock.getState();
+                    BlockData afterData = after.getBlockData();
+                    if (after.getType() == Material.RESPAWN_ANCHOR && afterData instanceof RespawnAnchor
+                            && ((RespawnAnchor) afterData).getCharges() != beforeCharges) {
+                        Queue.queueBlockPlace(user, before, Material.RESPAWN_ANCHOR, before, Material.RESPAWN_ANCHOR, -1, 0, afterData.getAsString());
+                    }
+                }, before.getLocation());
+            }
+        }
     }
 
     private static boolean isLecternBook(ItemStack itemStack) {
@@ -537,18 +594,23 @@ public final class PlayerInteractListener implements Listener {
                         }
                     }
                     else if (BlockGroup.INTERACT_BLOCKS.contains(type)) {
-                        if (event.getHand() == EquipmentSlot.HAND && Config.getConfig(world).PLAYER_INTERACTIONS) {
+                        if (event.getHand() == EquipmentSlot.HAND) {
                             Block interactBlock = event.getClickedBlock();
-                            if (BlockGroup.DOORS.contains(type)) {
-                                int y = interactBlock.getY() - 1;
-                                Block blockUnder = interactBlock.getWorld().getBlockAt(interactBlock.getX(), y, interactBlock.getZ());
-
-                                if (blockUnder.getType().equals(type)) {
-                                    interactBlock = blockUnder;
-                                }
+                            if (type == Material.RESPAWN_ANCHOR) {
+                                handleRespawnAnchorInteract(player, world, interactBlock);
                             }
+                            else if (Config.getConfig(world).PLAYER_INTERACTIONS) {
+                                if (BlockGroup.DOORS.contains(type)) {
+                                    int y = interactBlock.getY() - 1;
+                                    Block blockUnder = interactBlock.getWorld().getBlockAt(interactBlock.getX(), y, interactBlock.getZ());
 
-                            Queue.queuePlayerInteraction(player.getName(), interactBlock.getLocation(), type, interactBlock.getBlockData().getAsString());
+                                    if (blockUnder.getType().equals(type)) {
+                                        interactBlock = blockUnder;
+                                    }
+                                }
+
+                                Queue.queuePlayerInteraction(player.getName(), interactBlock.getLocation(), type, interactBlock.getBlockData().getAsString());
+                            }
                         }
                     }
                     else if (BlockGroup.LIGHTABLES.contains(type)) {

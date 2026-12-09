@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -35,6 +36,70 @@ public final class BlockExplodeListener extends Queue implements Listener {
 
     // (dx, dy, dz) in BlockBreakListener's scan order.
     private static final int[] SCAN_OFFSETS = { 1, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, -1, 0 };
+    private static final long RESPAWN_ANCHOR_INTERACTION_TTL_MILLIS = 2_000L;
+    private static final ConcurrentHashMap<String, RespawnAnchorInteraction> RESPAWN_ANCHOR_INTERACTIONS = new ConcurrentHashMap<>();
+
+    public static void recordRespawnAnchorInteraction(Block block, String user) {
+        if (block == null || block.getWorld() == null || user == null || user.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (RESPAWN_ANCHOR_INTERACTIONS.size() >= 64) {
+            clearExpiredRespawnAnchorInteractions(now);
+        }
+        RESPAWN_ANCHOR_INTERACTIONS.put(anchorKey(block), new RespawnAnchorInteraction(user, block.getState(), now));
+    }
+
+    public static void clearExpiredRespawnAnchorInteractions(long now) {
+        RESPAWN_ANCHOR_INTERACTIONS.values().removeIf(interaction -> now - interaction.timestamp > RESPAWN_ANCHOR_INTERACTION_TTL_MILLIS);
+    }
+
+    public static void clearRespawnAnchorInteractions() {
+        RESPAWN_ANCHOR_INTERACTIONS.clear();
+    }
+
+    private static RespawnAnchorInteraction consumeRespawnAnchorInteraction(Block block) {
+        if (block == null || block.getWorld() == null) {
+            return null;
+        }
+        RespawnAnchorInteraction interaction = RESPAWN_ANCHOR_INTERACTIONS.remove(anchorKey(block));
+        if (interaction == null) {
+            return null;
+        }
+        long age = System.currentTimeMillis() - interaction.timestamp;
+        return age >= 0L && age <= RESPAWN_ANCHOR_INTERACTION_TTL_MILLIS ? interaction : null;
+    }
+
+    private static String anchorKey(Block block) {
+        return block.getWorld().getName() + ":" + block.getX() + ":" + block.getY() + ":" + block.getZ();
+    }
+
+    private static boolean containsBlock(List<Block> blockList, Block target) {
+        if (blockList == null || target == null) {
+            return false;
+        }
+        int x = target.getX();
+        int y = target.getY();
+        int z = target.getZ();
+        for (Block block : blockList) {
+            if (block != null && block.getX() == x && block.getY() == y && block.getZ() == z) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static final class RespawnAnchorInteraction {
+        private final String user;
+        private final BlockState blockState;
+        private final long timestamp;
+
+        private RespawnAnchorInteraction(String user, BlockState blockState, long timestamp) {
+            this.user = user;
+            this.blockState = blockState;
+            this.timestamp = timestamp;
+        }
+    }
 
     // Packs block coordinates into one long, so the scan keys its map without a Location per block
     private static long positionKey(int x, int y, int z) {
@@ -192,11 +257,20 @@ public final class BlockExplodeListener extends Queue implements Listener {
         if (event.isCancelled()) {
             return;
         }
-        World world = event.getBlock().getWorld();
+        Block eventBlock = event.getBlock();
+        World world = eventBlock.getWorld();
         if (!Config.getConfig(world).EXPLOSIONS || !BukkitAdapter.ADAPTER.shouldLogExplosion(event)) {
             return;
         }
-        Material eventMaterial = BukkitAdapter.ADAPTER.getExplodedBlock(event);
+        RespawnAnchorInteraction anchorInteraction = consumeRespawnAnchorInteraction(eventBlock);
+        BlockState explodedState = BukkitAdapter.ADAPTER.getExplodedBlockState(event);
+        Material eventMaterial = (explodedState != null && !BlockUtils.isAir(explodedState.getType()))
+                ? explodedState.getType()
+                : BukkitAdapter.ADAPTER.getExplodedBlock(event);
+        if ((eventMaterial == null || BlockUtils.isAir(eventMaterial)) && anchorInteraction != null) {
+            eventMaterial = Material.RESPAWN_ANCHOR;
+            explodedState = anchorInteraction.blockState;
+        }
         String user = "#explosion";
         if (eventMaterial != null && !BlockUtils.isAir(eventMaterial)) {
             String name = eventMaterial.name().toLowerCase(Locale.ROOT);
@@ -205,6 +279,16 @@ public final class BlockExplodeListener extends Queue implements Listener {
             }
             else if (name.endsWith("_bed")) {
                 user = "#bed";
+            }
+        }
+        if (eventMaterial == Material.RESPAWN_ANCHOR) {
+            BlockState anchorState = (explodedState != null && explodedState.getType() == Material.RESPAWN_ANCHOR)
+                    ? explodedState
+                    : (anchorInteraction != null ? anchorInteraction.blockState : null);
+            if (anchorState != null && !containsBlock(event.blockList(), eventBlock)) {
+                String breakUser = anchorInteraction != null ? anchorInteraction.user : user;
+                BlockData anchorData = anchorState.getBlockData();
+                Queue.queueBlockBreak(breakUser, anchorState, Material.RESPAWN_ANCHOR, anchorData != null ? anchorData.getAsString() : null, 0);
             }
         }
         processBlockExplode(user, world, event.blockList());

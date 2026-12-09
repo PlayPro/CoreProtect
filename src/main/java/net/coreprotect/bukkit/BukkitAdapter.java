@@ -712,6 +712,11 @@ public class BukkitAdapter implements BukkitInterface {
     }
 
     @Override
+    public BlockState getExplodedBlockState(BlockExplodeEvent event) {
+        return event.getBlock().getState();
+    }
+
+    @Override
     public void setGlowing(Sign sign, boolean isFront, boolean isGlowing) {
         // Base implementation does nothing
     }

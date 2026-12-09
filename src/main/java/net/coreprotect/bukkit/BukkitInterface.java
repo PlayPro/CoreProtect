@@ -569,6 +569,15 @@ public interface BukkitInterface {
      */
     Material getExplodedBlock(BlockExplodeEvent event);
 
+    /**
+     * Gets the pre-explosion block state of the block that exploded
+     *
+     * @param event
+     *            The block explosion event
+     * @return the state of the block that caused the explosion
+     */
+    BlockState getExplodedBlockState(BlockExplodeEvent event);
+
     // --------------------------------------------------------------------------
     // Registry methods
     // --------------------------------------------------------------------------

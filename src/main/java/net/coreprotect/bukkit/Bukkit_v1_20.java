@@ -394,8 +394,14 @@ public class Bukkit_v1_20 extends Bukkit_v1_19 {
 
     @Override
     public Material getExplodedBlock(BlockExplodeEvent event){
-        // accoding to the Bukkit docs this will always return air
-        return event.getExplodedBlockState().getType();
+        BlockState state = getExplodedBlockState(event);
+        return state != null ? state.getType() : null;
+    }
+
+    @Override
+    public BlockState getExplodedBlockState(BlockExplodeEvent event) {
+        BlockState state = event.getExplodedBlockState();
+        return state != null ? state : event.getBlock().getState();
     }
 
     @Override

@@ -13,6 +13,7 @@ import net.coreprotect.utility.EntityUtils;
 public class EntityResult implements CoreProtectResult {
     private final long time;
     private final String username;
+    private final String victim;
     private final String world;
     private final int x;
     private final int y;
@@ -23,12 +24,17 @@ public class EntityResult implements CoreProtectResult {
     private final UUID entityId;
 
     public EntityResult(long time, String username, String world, int x, int y, int z, int type, int actionId, int rolledBack) {
-        this(time, username, world, x, y, z, type, actionId, rolledBack, null);
+        this(time, username, world, x, y, z, type, actionId, rolledBack, null, null);
     }
 
     public EntityResult(long time, String username, String world, int x, int y, int z, int type, int actionId, int rolledBack, UUID entityId) {
+        this(time, username, world, x, y, z, type, actionId, rolledBack, entityId, null);
+    }
+
+    public EntityResult(long time, String username, String world, int x, int y, int z, int type, int actionId, int rolledBack, UUID entityId, String victim) {
         this.time = time;
         this.username = username == null ? "" : username;
+        this.victim = actionId == LookupActions.ENTITY_KILL && type == 0 && victim != null && !victim.isEmpty() ? victim : null;
         this.world = world == null ? "" : world;
         this.x = x;
         this.y = y;
@@ -49,6 +55,14 @@ public class EntityResult implements CoreProtectResult {
 
     public String getPlayer() {
         return username;
+    }
+
+    /**
+     * Returns the recorded name of the killed player, or null for other events
+     * and player kills whose victim cannot be resolved.
+     */
+    public String getVictim() {
+        return victim;
     }
 
     public long getTimestamp() {

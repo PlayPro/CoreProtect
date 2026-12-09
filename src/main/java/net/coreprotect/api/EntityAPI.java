@@ -1,7 +1,9 @@
 package net.coreprotect.api;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -62,6 +64,7 @@ public class EntityAPI {
                 if (!selected.getExcludeEntities().isEmpty()) {
                     query.append(" AND NOT ").append(entityPredicate(selected.getExcludeEntities()));
                 }
+                appendVictimFilters(connection, query, selected);
                 query.append(" ORDER BY ").append(ConfigHandler.getDescendingEventOrder().replace("time", "entity_rows.time").replace("rowid", "entity_rows.rowid"));
                 filter.appendLimit(query);
 
@@ -73,11 +76,10 @@ public class EntityAPI {
                     try (ResultSet results = statement.executeQuery()) {
                         while (results.next()) {
                             int type = results.getInt("type");
+                            boolean typeNull = results.wasNull();
                             int action = results.getInt("action");
-                            int dataId = results.getInt("data");
-                            if (results.wasNull()) {
-                                dataId = 0;
-                            }
+                            long rawData = results.getLong("data");
+                            int dataId = !results.wasNull() && rawData > 0 && rawData <= Integer.MAX_VALUE ? (int) rawData : 0;
                             rows.add(new EntityRow(
                                     results.getLong("time"),
                                     UserStatement.getName(connection, results.getInt("user")),
@@ -86,6 +88,7 @@ public class EntityAPI {
                                     results.getInt("y"),
                                     results.getInt("z"),
                                     type,
+                                    typeNull,
                                     action,
                                     results.getInt("rolled_back"),
                                     dataId
@@ -94,7 +97,7 @@ public class EntityAPI {
                                 if (action == LookupActions.ENTITY_SPAWN) {
                                     spawnRowIds.add(dataId);
                                 }
-                                else if (action == LookupActions.ENTITY_KILL && type > 0) {
+                                else if (action == LookupActions.ENTITY_KILL && !typeNull && type > 0) {
                                     killRowIds.add(dataId);
                                 }
                             }
@@ -120,9 +123,10 @@ public class EntityAPI {
 
                 for (EntityRow row : rows) {
                     UUID entityId = resolveEntityId(row, spawnIdentities, killRecords, killData);
+                    String victim = resolveVictim(connection, row);
                     result.add(new EntityResult(
                             row.time, row.username, row.worldName, row.x, row.y, row.z,
-                            row.type, row.action, row.rolledBack, entityId
+                            row.type, row.action, row.rolledBack, entityId, victim
                     ));
                 }
             }
@@ -130,6 +134,49 @@ public class EntityAPI {
                 filter.endDuckDBSnapshot(connection, snapshot);
             }
         });
+    }
+
+    private static String resolveVictim(Connection connection, EntityRow row) {
+        if (row.action != LookupActions.ENTITY_KILL || row.typeNull || row.type != 0 || row.dataId <= 0) {
+            return null;
+        }
+        String name = UserStatement.getName(connection, row.dataId);
+        return name == null || name.isEmpty() ? null : name;
+    }
+
+    private static void appendVictimFilters(Connection connection, StringBuilder query, LookupOptions options) throws SQLException {
+        if (!options.getVictims().isEmpty()) {
+            String ids = victimIds(connection, options.getVictims());
+            if (ids.isEmpty()) {
+                query.append(" AND 1 = 0");
+            }
+            else {
+                query.append(" AND entity_rows.action=").append(LookupActions.ENTITY_KILL)
+                        .append(" AND entity_rows.type=0 AND entity_rows.data IN (").append(ids).append(')');
+            }
+        }
+        if (!options.getExcludeVictims().isEmpty()) {
+            String ids = victimIds(connection, options.getExcludeVictims());
+            if (!ids.isEmpty()) {
+                query.append(" AND NOT (COALESCE(entity_rows.action,0)=").append(LookupActions.ENTITY_KILL)
+                        .append(" AND COALESCE(entity_rows.type,1)=0 AND COALESCE(entity_rows.data,0) IN (").append(ids).append("))");
+            }
+        }
+    }
+
+    private static String victimIds(Connection connection, List<String> names) throws SQLException {
+        Set<Integer> resolved = new LinkedHashSet<>();
+        for (String name : names) {
+            int id = UserStatement.findId(connection, name);
+            if (id > 0) {
+                resolved.add(id);
+            }
+        }
+        StringJoiner ids = new StringJoiner(",");
+        for (Integer id : resolved) {
+            ids.add(Integer.toString(id));
+        }
+        return ids.toString();
     }
 
     private static UUID resolveEntityId(EntityRow row, Map<Integer, EntitySpawnIdentity> spawnIdentities,
@@ -141,7 +188,7 @@ public class EntityAPI {
             EntitySpawnIdentity identity = spawnIdentities.get(row.dataId);
             return identity == null ? null : identity.getUuid();
         }
-        if (row.action == LookupActions.ENTITY_KILL && row.type > 0) {
+        if (row.action == LookupActions.ENTITY_KILL && !row.typeNull && row.type > 0) {
             EntitySpawnRecord record = killRecords.get(row.dataId);
             if (record != null) {
                 return record.getUuid();
@@ -171,11 +218,12 @@ public class EntityAPI {
         private final int y;
         private final int z;
         private final int type;
+        private final boolean typeNull;
         private final int action;
         private final int rolledBack;
         private final int dataId;
 
-        private EntityRow(long time, String username, String worldName, int x, int y, int z, int type, int action, int rolledBack, int dataId) {
+        private EntityRow(long time, String username, String worldName, int x, int y, int z, int type, boolean typeNull, int action, int rolledBack, int dataId) {
             this.time = time;
             this.username = username;
             this.worldName = worldName;
@@ -183,6 +231,7 @@ public class EntityAPI {
             this.y = y;
             this.z = z;
             this.type = type;
+            this.typeNull = typeNull;
             this.action = action;
             this.rolledBack = rolledBack;
             this.dataId = dataId;

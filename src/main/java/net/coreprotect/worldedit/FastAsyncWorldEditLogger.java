@@ -50,6 +50,7 @@ final class FastAsyncWorldEditLogger implements IBatchProcessor {
 
         BlockStateConversion[] cached = conversions();
         Map<BlockVector3, CompoundTag> tiles = set.getTiles();
+        boolean hasTiles = tiles != null && !tiles.isEmpty();
         int chunkX = chunk.getX() << 4;
         int chunkZ = chunk.getZ() << 4;
         for (int layer = get.getMinSectionPosition(); layer <= get.getMaxSectionPosition(); layer++) {
@@ -73,27 +74,29 @@ final class FastAsyncWorldEditLogger implements IBatchProcessor {
                 int x = index & 15;
                 int y = (layer << 4) + (index >> 8);
                 int z = (index >> 4) & 15;
-                // FAWE's tile map adapts values without a null check, so get() on a missing key throws an NPE; check containsKey first.
-                BlockVector3 tilePosition = BlockVector3.at(x, y, z);
-                CompoundTag tile = tiles.isEmpty() || !tiles.containsKey(tilePosition) ? null : tiles.get(tilePosition);
+                CompoundTag tile = hasTiles ? set.getTile(x, y, z) : null;
                 logChange(get, set, cached, chunkX, chunkZ, x, y, z, oldOrdinal, newOrdinal, tile, config);
             }
         }
-        for (Map.Entry<BlockVector3, CompoundTag> entry : tiles.entrySet()) {
-            BlockVector3 position = entry.getKey();
-            int x = position.getBlockX();
-            int y = position.getBlockY();
-            int z = position.getBlockZ();
-            int layer = y >> 4;
-            if (layer < get.getMinSectionPosition() || layer > get.getMaxSectionPosition() || entry.getValue() == null) {
-                continue;
-            }
-            int index = ((y & 15) << 8) | (z << 4) | x;
-            int oldOrdinal = originalOrdinal(get.load(layer), index);
-            char[] changed = set.loadIfPresent(layer);
-            if ((changed == null || changed[index] == BlockTypesCache.ReservedIDs.__RESERVED__ || changed[index] == oldOrdinal)
-                    && WorldEditLogger.needsBaseBlock(conversion(cached, oldOrdinal).getMaterial(), config)) {
-                logChange(get, set, cached, chunkX, chunkZ, x, y, z, oldOrdinal, oldOrdinal, entry.getValue(), config);
+        if (hasTiles) {
+            for (BlockVector3 position : tiles.keySet()) {
+                int x = position.getBlockX();
+                int y = position.getBlockY();
+                int z = position.getBlockZ();
+                int layer = y >> 4;
+                if (layer < get.getMinSectionPosition() || layer > get.getMaxSectionPosition()) {
+                    continue;
+                }
+                int index = ((y & 15) << 8) | (z << 4) | x;
+                int oldOrdinal = originalOrdinal(get.load(layer), index);
+                char[] changed = set.loadIfPresent(layer);
+                if ((changed == null || changed[index] == BlockTypesCache.ReservedIDs.__RESERVED__ || changed[index] == oldOrdinal)
+                        && WorldEditLogger.needsBaseBlock(conversion(cached, oldOrdinal).getMaterial(), config)) {
+                    CompoundTag tile = set.getTile(x, y, z);
+                    if (tile != null) {
+                        logChange(get, set, cached, chunkX, chunkZ, x, y, z, oldOrdinal, oldOrdinal, tile, config);
+                    }
+                }
             }
         }
         return set;

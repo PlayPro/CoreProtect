@@ -116,6 +116,10 @@ public final class BlockFadeListener extends Queue implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     protected void onBlockFade(BlockFadeEvent event) {
         if (event.isCancelled()) {
+            if (event.getBlock().getType().name().equals("BRITTLE_ICE")) {
+                // The change did not happen; drop its pending user so a later, unrelated change is not credited to them.
+                CacheHandler.interactCache.remove(brittleIceCacheKey(event.getBlock()));
+            }
             return;
         }
 

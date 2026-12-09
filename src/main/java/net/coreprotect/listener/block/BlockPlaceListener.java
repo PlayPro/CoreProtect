@@ -1,8 +1,12 @@
 package net.coreprotect.listener.block;
 
+import java.util.Collections;
+import java.util.List;
+
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Sign;
 import org.bukkit.block.data.Bisected;
@@ -129,6 +133,19 @@ public final class BlockPlaceListener extends Queue implements Listener {
                     }
                     catch (Exception e) {
                         ErrorReporter.report(e);
+                    }
+                }
+            }
+
+            if (blockType.isSolid()) {
+                // A solid block turns farmland or a dirt path below it into dirt on the next tick
+                List<BlockState> placedStates = event instanceof BlockMultiPlaceEvent ? ((BlockMultiPlaceEvent) event).getReplacedBlockStates() : Collections.singletonList(event.getBlockReplacedState());
+                for (BlockState placedState : placedStates) {
+                    Block below = placedState.getBlock().getRelative(BlockFace.DOWN);
+                    Material belowType = below.getType();
+                    if (belowType == Material.FARMLAND || belowType.name().endsWith("_PATH")) {
+                        BlockState belowState = below.getState();
+                        Queue.queueBlockPlaceValidate(player.getName(), belowState, below, belowState, Material.DIRT, -1, 0, null, 2);
                     }
                 }
             }

@@ -1,6 +1,8 @@
 package net.coreprotect.listener.block;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.bukkit.Bukkit;
@@ -27,6 +29,7 @@ import net.coreprotect.config.Config;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.model.BlockGroup;
 import net.coreprotect.thread.CacheHandler;
+import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.EntityUtils;
 
 public final class BlockFadeListener extends Queue implements Listener {
@@ -76,7 +79,9 @@ public final class BlockFadeListener extends Queue implements Listener {
         if (BRITTLE_ICE_PENDING_ACTORS.size() >= 64) {
             clearExpiredBrittleIceCache(now);
         }
-        BRITTLE_ICE_PENDING_ACTORS.put(brittleIceKey(block), new BrittleIceActor(user, isPlayer, now));
+        String key = brittleIceKey(block);
+        BRITTLE_ICE_PROPAGATIONS.remove(key);
+        BRITTLE_ICE_PENDING_ACTORS.put(key, new BrittleIceActor(user, isPlayer, now));
     }
 
     public static void markBrittleIceBreakLogged(Block block) {
@@ -126,28 +131,23 @@ public final class BlockFadeListener extends Queue implements Listener {
         return age >= 0L && age <= BRITTLE_ICE_LOGGED_BREAK_TTL_MS;
     }
 
-    private static BrittleIceActor findPropagatedBrittleIceActor(Block block, long now) {
+    private static void recordBrittleIcePropagation(Block block, Material brittleIceType, BrittleIceActor actor, long now) {
         World world = block.getWorld();
+        if (world == null) {
+            return;
+        }
+        if (BRITTLE_ICE_PROPAGATIONS.size() >= 64) {
+            clearExpiredBrittleIceCache(now);
+        }
         int x = block.getX();
         int y = block.getY();
         int z = block.getZ();
-        BrittleIceActor newest = null;
         for (int i = 0; i < ORTHOGONAL_OFFSETS.length; i += 3) {
-            String key = brittleIceKey(world, x + ORTHOGONAL_OFFSETS[i], y + ORTHOGONAL_OFFSETS[i + 1], z + ORTHOGONAL_OFFSETS[i + 2]);
-            BrittleIceActor candidate = BRITTLE_ICE_PROPAGATIONS.get(key);
-            if (candidate == null) {
-                continue;
-            }
-            long age = now - candidate.timestamp;
-            if (age < 0L || age > BRITTLE_ICE_PROPAGATION_TTL_MS) {
-                BRITTLE_ICE_PROPAGATIONS.remove(key, candidate);
-                continue;
-            }
-            if (newest == null || candidate.timestamp > newest.timestamp) {
-                newest = candidate;
+            Block neighbour = world.getBlockAt(x + ORTHOGONAL_OFFSETS[i], y + ORTHOGONAL_OFFSETS[i + 1], z + ORTHOGONAL_OFFSETS[i + 2]);
+            if (neighbour != null && neighbour.getType() == brittleIceType) {
+                BRITTLE_ICE_PROPAGATIONS.put(brittleIceKey(neighbour), new BrittleIceActor(actor.user, actor.isPlayer, now));
             }
         }
-        return newest;
     }
 
     private static BrittleIceActor findStandingBrittleIceActor(Block block, long now, BrittleIceActor preferred) {
@@ -159,25 +159,21 @@ public final class BlockFadeListener extends Queue implements Listener {
         int x = block.getX();
         int y = block.getY();
         int z = block.getZ();
-        BoundingBox supportBox = new BoundingBox(x, y + 0.9D, z, x + 1.0D, y + 1.35D, z + 1.0D);
+        BoundingBox supportBox = new BoundingBox(x, y + 1.0D, z, x + 1.0D, y + 1.2D, z + 1.0D);
         Collection<Entity> nearby = world.getNearbyEntities(supportBox);
         if (nearby == null || nearby.isEmpty()) {
             return null;
         }
 
         Tag<EntityType> immuneTag = getDoesNotBreakBrittleIceTag();
-        double centerX = x + 0.5D;
-        double centerZ = z + 0.5D;
-        BrittleIceActor bestActor = null;
-        int bestPriority = -1;
-        double bestDistanceSq = Double.MAX_VALUE;
+        List<Entity> candidates = new ArrayList<>();
+        List<Entity> overBlock = new ArrayList<>();
 
         for (Entity entity : nearby) {
-            if (!(entity instanceof LivingEntity)) {
+            if (!(entity instanceof LivingEntity) || !entity.isOnGround()) {
                 continue;
             }
-            boolean isPlayer = entity instanceof Player;
-            if (isPlayer && ((Player) entity).getGameMode() == GameMode.SPECTATOR) {
+            if (entity instanceof Player && ((Player) entity).getGameMode() == GameMode.SPECTATOR) {
                 continue;
             }
             EntityType entityType = entity.getType();
@@ -185,18 +181,53 @@ public final class BlockFadeListener extends Queue implements Listener {
                 continue;
             }
             BoundingBox entityBox = entity.getBoundingBox();
-            if (entityBox != null && (entityBox.getMinY() < y + 0.5D || entityBox.getMinY() > y + 1.35D)) {
+            if (entityBox != null && (entityBox.getMinY() < y + 0.99D || entityBox.getMinY() > y + 1.21D)) {
                 continue;
             }
 
+            candidates.add(entity);
+            Location location = entity.getLocation();
+            if (location != null && location.getBlockX() == x && location.getBlockZ() == z) {
+                overBlock.add(entity);
+            }
+        }
+
+        List<Entity> eligible;
+        if (!overBlock.isEmpty()) {
+            eligible = overBlock;
+        }
+        else if (candidates.size() == 1) {
+            eligible = candidates;
+        }
+        else {
+            eligible = new ArrayList<>();
+            for (Entity entity : candidates) {
+                Location location = entity.getLocation();
+                if (location != null && BlockUtils.isAir(world.getBlockAt(location.getBlockX(), y, location.getBlockZ()).getType())) {
+                    eligible.add(entity);
+                }
+            }
+            if (eligible.isEmpty()) {
+                return null;
+            }
+        }
+
+        double centerX = x + 0.5D;
+        double centerZ = z + 0.5D;
+        BrittleIceActor bestActor = null;
+        int bestPriority = -1;
+        double bestDistanceSq = Double.MAX_VALUE;
+
+        for (Entity entity : eligible) {
             String user = EntityUtils.getBreakUser(entity, "#entity");
             if (user == null || user.isEmpty()) {
                 continue;
             }
 
-            int priority = isPlayer ? 1 : 0;
+            boolean isPlayer = entity instanceof Player;
+            int priority = isPlayer ? 2 : 0;
             if (preferred != null && user.equals(preferred.user)) {
-                priority = 2;
+                priority += 1;
             }
 
             Location location = entity.getLocation();
@@ -241,11 +272,12 @@ public final class BlockFadeListener extends Queue implements Listener {
         if (cracking) {
             BrittleIceActor pending = consumeActor(BRITTLE_ICE_PENDING_ACTORS, block, now, BRITTLE_ICE_PENDING_TTL_MS);
             if (pending != null) {
+                BRITTLE_ICE_PROPAGATIONS.remove(brittleIceKey(block));
                 actor = pending;
                 BRITTLE_ICE_LAST_ACTORS.put(brittleIceKey(block), new BrittleIceActor(actor.user, actor.isPlayer, now));
             }
             else {
-                BrittleIceActor propagated = findPropagatedBrittleIceActor(block, now);
+                BrittleIceActor propagated = consumeActor(BRITTLE_ICE_PROPAGATIONS, block, now, BRITTLE_ICE_PROPAGATION_TTL_MS);
                 if (propagated != null) {
                     actor = propagated;
                 }
@@ -264,35 +296,27 @@ public final class BlockFadeListener extends Queue implements Listener {
         else {
             BrittleIceActor pending = consumeActor(BRITTLE_ICE_PENDING_ACTORS, block, now, BRITTLE_ICE_PENDING_TTL_MS);
             BrittleIceActor last = consumeActor(BRITTLE_ICE_LAST_ACTORS, block, now, BRITTLE_ICE_LAST_ACTOR_TTL_MS);
+            BrittleIceActor propagated = consumeActor(BRITTLE_ICE_PROPAGATIONS, block, now, BRITTLE_ICE_PROPAGATION_TTL_MS);
             if (pending != null) {
                 actor = pending;
                 directBreak = true;
             }
+            else if (propagated != null) {
+                actor = propagated;
+            }
             else {
-                BrittleIceActor propagated = findPropagatedBrittleIceActor(block, now);
-                if (propagated != null) {
-                    actor = propagated;
+                BrittleIceActor standing = findStandingBrittleIceActor(block, now, last);
+                if (standing != null) {
+                    actor = standing;
                 }
                 else {
-                    BrittleIceActor standing = findStandingBrittleIceActor(block, now, last);
-                    if (standing != null) {
-                        actor = standing;
-                    }
-                    else if (last != null) {
-                        actor = last;
-                    }
-                    else {
-                        actor = new BrittleIceActor("#brittle_ice", false, now);
-                    }
-                    directBreak = true;
+                    actor = new BrittleIceActor("#brittle_ice", false, now);
                 }
+                directBreak = true;
             }
 
             if (directBreak) {
-                if (BRITTLE_ICE_PROPAGATIONS.size() >= 64) {
-                    clearExpiredBrittleIceCache(now);
-                }
-                BRITTLE_ICE_PROPAGATIONS.put(brittleIceKey(block), new BrittleIceActor(actor.user, actor.isPlayer, now));
+                recordBrittleIcePropagation(block, type, actor, now);
             }
         }
 
@@ -319,7 +343,9 @@ public final class BlockFadeListener extends Queue implements Listener {
         Material type = block.getType();
         if (event.isCancelled()) {
             if (isBrittleIce(type)) {
-                BRITTLE_ICE_PENDING_ACTORS.remove(brittleIceKey(block));
+                String key = brittleIceKey(block);
+                BRITTLE_ICE_PENDING_ACTORS.remove(key);
+                BRITTLE_ICE_PROPAGATIONS.remove(key);
             }
             return;
         }

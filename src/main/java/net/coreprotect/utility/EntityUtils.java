@@ -7,8 +7,11 @@ import java.util.Locale;
 import java.util.Map;
 
 import org.bukkit.Material;
+import org.bukkit.entity.AreaEffectCloud;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.EvokerFangs;
+import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
@@ -16,6 +19,7 @@ import org.bukkit.entity.ThrowableProjectile;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.projectiles.BlockProjectileSource;
 import org.bukkit.projectiles.ProjectileSource;
 
 import net.coreprotect.bukkit.BukkitAdapter;
@@ -31,7 +35,11 @@ public class EntityUtils {
     }
 
     public static String getEntityUser(Entity entity) {
-        return getDirectEntityUser(getEntitySource(entity));
+        Entity source = getEntitySource(entity);
+        if (isBlockProjectileSource(source)) {
+            return "#dispenser";
+        }
+        return getDirectEntityUser(source);
     }
 
     public static String getDirectEntityUser(Entity entity) {
@@ -60,13 +68,44 @@ public class EntityUtils {
     }
 
     public static Entity getEntitySource(Entity entity) {
-        if (entity instanceof Projectile) {
-            ProjectileSource shooter = ((Projectile) entity).getShooter();
-            if (shooter instanceof Entity) {
-                return (Entity) shooter;
+        Entity current = entity;
+        for (int depth = 0; depth < 4 && current != null; depth++) {
+            Entity next = null;
+            if (current instanceof Projectile) {
+                ProjectileSource shooter = ((Projectile) current).getShooter();
+                if (shooter instanceof Entity) {
+                    next = (Entity) shooter;
+                }
             }
+            else if (current instanceof AreaEffectCloud) {
+                ProjectileSource source = ((AreaEffectCloud) current).getSource();
+                if (source instanceof Entity) {
+                    next = (Entity) source;
+                }
+            }
+            else if (current instanceof EvokerFangs) {
+                next = ((EvokerFangs) current).getOwner();
+            }
+            else if (current instanceof LightningStrike) {
+                next = BukkitAdapter.ADAPTER != null ? BukkitAdapter.ADAPTER.getLightningCausingPlayer((LightningStrike) current) : null;
+            }
+
+            if (next == null || next == current) {
+                break;
+            }
+            current = next;
         }
-        return entity;
+        return current;
+    }
+
+    private static boolean isBlockProjectileSource(Entity entity) {
+        if (entity instanceof Projectile) {
+            return ((Projectile) entity).getShooter() instanceof BlockProjectileSource;
+        }
+        if (entity instanceof AreaEffectCloud) {
+            return ((AreaEffectCloud) entity).getSource() instanceof BlockProjectileSource;
+        }
+        return false;
     }
 
     public static String getBreakUser(Entity entity, String fallback) {
@@ -88,6 +127,8 @@ public class EntityUtils {
                 return "#windcharge";
             case "#breeze_wind_charge":
                 return "#breezewindcharge";
+            case "#lightning_bolt":
+                return "#lightning";
             default:
                 return user;
         }

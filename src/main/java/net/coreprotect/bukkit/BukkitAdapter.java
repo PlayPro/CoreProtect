@@ -98,6 +98,16 @@ public class BukkitAdapter implements BukkitInterface {
         return MinecraftVersion.toAdapterVersion(major, minor, patch);
     }
 
+    protected static boolean hasPublicMethod(Class<?> type, String name, Class<?>... parameters) {
+        try {
+            type.getMethod(name, parameters);
+            return true;
+        }
+        catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
+
     /**
      * Initializes the appropriate Bukkit adapter based on the server version.
      * This method should be called during plugin initialization.

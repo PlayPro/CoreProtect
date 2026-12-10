@@ -461,7 +461,7 @@ public final class EntityDeathListener implements Listener {
     private static String getDamageUser(LivingEntity entity, EntityDamageEvent damage, Config config) {
         String user = EntityUtils.getBreakUser(EntityUtils.getDamager(damage), null);
         if (user != null) {
-            return "#lightning_bolt".equals(user) ? "#lightning" : user;
+            return user;
         }
 
         DamageCause cause = damage == null ? null : damage.getCause();

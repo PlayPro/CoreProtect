@@ -23,6 +23,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.ItemFrame;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Firework;
+import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Painting;
 import org.bukkit.entity.Player;
@@ -314,6 +315,10 @@ public interface BukkitInterface {
     ItemStack getArrowItem(AbstractArrow arrow);
 
     LivingEntity getFireworkRider(Firework firework);
+
+    default Player getLightningCausingPlayer(LightningStrike lightning) {
+        return null;
+    }
 
     // --------------------------------------------------------------------------
     // Entity methods

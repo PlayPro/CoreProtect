@@ -28,16 +28,6 @@ public class Bukkit_v1_18 extends Bukkit_v1_17 {
     private static final boolean HAS_RECIPE_ADJUST = hasPublicMethod(MerchantRecipe.class, "adjust", ItemStack.class);
     private static final boolean HAS_SKULL_PROFILES = hasPublicMethod(Skull.class, "getOwnerProfile");
 
-    protected static boolean hasPublicMethod(Class<?> type, String name, Class<?>... parameters) {
-        try {
-            type.getMethod(name, parameters);
-            return true;
-        }
-        catch (NoSuchMethodException e) {
-            return false;
-        }
-    }
-
     /**
      * Adjusts an ingredient in a merchant recipe for version 1.18+.
      * This handles changes to the MerchantRecipe API introduced in Bukkit 1.18.1.

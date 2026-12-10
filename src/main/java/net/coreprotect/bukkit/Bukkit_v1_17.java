@@ -22,6 +22,7 @@ import org.bukkit.entity.EntityType;
 import org.bukkit.entity.GlowItemFrame;
 import org.bukkit.entity.Goat;
 import org.bukkit.entity.ItemFrame;
+import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -40,7 +41,8 @@ import net.coreprotect.utility.MaterialUtils;
  */
 public class Bukkit_v1_17 extends BukkitAdapter {
 
-    private static final boolean HAS_GLOWING_SIGN_UPDATE = hasGlowingSignUpdate();
+    private static final boolean HAS_GLOWING_SIGN_UPDATE = hasPublicMethod(Player.class, "sendSignChange", Location.class, String[].class, DyeColor.class, boolean.class);
+    private static final boolean HAS_LIGHTNING_CAUSING_PLAYER = hasPublicMethod(LightningStrike.class, "getCausingPlayer");
 
     /**
      * Initializes the Bukkit_v1_17 adapter with 1.17-specific block groups.
@@ -264,14 +266,9 @@ public class Bukkit_v1_17 extends BukkitAdapter {
         }
     }
 
-    private static boolean hasGlowingSignUpdate() {
-        try {
-            Player.class.getMethod("sendSignChange", Location.class, String[].class, DyeColor.class, boolean.class);
-            return true;
-        }
-        catch (NoSuchMethodException e) {
-            return false;
-        }
+    @Override
+    public Player getLightningCausingPlayer(LightningStrike lightning) {
+        return HAS_LIGHTNING_CAUSING_PLAYER && lightning != null ? lightning.getCausingPlayer() : null;
     }
 
     @Override

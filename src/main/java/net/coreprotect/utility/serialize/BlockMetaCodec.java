@@ -290,7 +290,7 @@ public final class BlockMetaCodec {
     }
 
     private static boolean isBanner(List<Object> metadata) {
-        if (!(metadata.get(0) instanceof DyeColor)) {
+        if (!(metadata.get(0) instanceof DyeColor) || colorIdentifier(((DyeColor) metadata.get(0)).name()) < 0) {
             return false;
         }
         for (int index = 1; index < metadata.size(); index++) {
@@ -324,11 +324,11 @@ public final class BlockMetaCodec {
     }
 
     private static void encodeBanner(BinaryOutput output, List<Object> metadata) {
-        output.write(colorIdentifier(((DyeColor) metadata.get(0)).name()));
+        output.write(requireColorIdentifier(((DyeColor) metadata.get(0)).name()));
         output.writeLength(metadata.size() - 1);
         for (int index = 1; index < metadata.size(); index++) {
             Map<?, ?> pattern = (Map<?, ?>) metadata.get(index);
-            output.write(colorIdentifier((String) pattern.get("color")));
+            output.write(requireColorIdentifier((String) pattern.get("color")));
             output.writeString((String) pattern.get("pattern"));
             Map<Object, Object> extensions = withoutKeys(pattern, "color", "pattern");
             output.write(extensions.isEmpty() ? 0 : 1);
@@ -410,11 +410,11 @@ public final class BlockMetaCodec {
         }
         else if (value instanceof DyeColor) {
             output.write(DYE_COLOR);
-            output.write(colorIdentifier(((DyeColor) value).name()));
+            output.write(requireColorIdentifier(((DyeColor) value).name()));
         }
         else if (value instanceof FireworkEffect.Type) {
             output.write(FIREWORK_TYPE);
-            output.write(fireworkIdentifier(((FireworkEffect.Type) value).name()));
+            output.write(requireFireworkIdentifier(((FireworkEffect.Type) value).name()));
         }
         else if (value instanceof NamespacedKey) {
             output.write(STRING);
@@ -645,6 +645,22 @@ public final class BlockMetaCodec {
             }
         }
         return result;
+    }
+
+    static int requireColorIdentifier(String value) {
+        int identifier = colorIdentifier(value);
+        if (identifier < 0) {
+            throw new IllegalArgumentException("Unsupported block metadata dye color " + value);
+        }
+        return identifier;
+    }
+
+    static int requireFireworkIdentifier(String value) {
+        int identifier = fireworkIdentifier(value);
+        if (identifier < 0) {
+            throw new IllegalArgumentException("Unsupported block metadata firework type " + value);
+        }
+        return identifier;
     }
 
     private static int colorIdentifier(String value) {

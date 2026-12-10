@@ -203,6 +203,7 @@ public class TeleportCommand {
             return false;
         }
 
+        Teleport.PlayerTeleportState playerState = Teleport.capturePlayerState(executor);
         int chunkX = location.getBlockX() >> 4;
         int chunkZ = location.getBlockZ() >> 4;
         try {
@@ -214,7 +215,7 @@ public class TeleportCommand {
                     location.getWorld().getChunkAt(location);
                 }
 
-                Teleport.performSafeTeleport(executor, location, true);
+                Teleport.performSafeTeleport(executor, location, true, playerState);
             }, location);
         }
         catch (RuntimeException | Error e) {

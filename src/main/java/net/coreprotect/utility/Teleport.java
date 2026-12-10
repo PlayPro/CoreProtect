@@ -30,6 +30,24 @@ public class Teleport {
         throw new IllegalStateException("Utility class");
     }
 
+    public static final class PlayerTeleportState {
+        private final boolean vulnerable;
+        private final boolean spectator;
+
+        public PlayerTeleportState(boolean vulnerable, boolean spectator) {
+            this.vulnerable = vulnerable;
+            this.spectator = spectator;
+        }
+
+        public boolean isVulnerable() {
+            return vulnerable;
+        }
+
+        public boolean isSpectator() {
+            return spectator;
+        }
+    }
+
     public static ConcurrentHashMap<Location, BlockData> revertBlocks = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Location, Long> REVERT_TOKENS = new ConcurrentHashMap<>();
     private static final AtomicLong REVERT_SEQUENCE = new AtomicLong(0L);
@@ -70,16 +88,29 @@ public class Teleport {
         return type == Material.WATER || type == Material.BUBBLE_COLUMN;
     }
 
-    private static boolean isVulnerablePlayer(Player player) {
+    public static PlayerTeleportState capturePlayerState(Player player) {
+        if (player == null) {
+            return new PlayerTeleportState(true, false);
+        }
         GameMode gameMode = player.getGameMode();
-        return gameMode != GameMode.CREATIVE && gameMode != GameMode.SPECTATOR && !player.isFlying();
+        boolean spectator = gameMode == GameMode.SPECTATOR;
+        boolean vulnerable = gameMode != GameMode.CREATIVE && !spectator && !player.isFlying();
+        return new PlayerTeleportState(vulnerable, spectator);
     }
 
     public static void performSafeTeleport(Player player, Location location, boolean enforceTeleport) {
-        performSafeTeleport(player, location, enforceTeleport, ConfigHandler.isFolia);
+        performSafeTeleport(player, location, enforceTeleport, ConfigHandler.isFolia, null);
+    }
+
+    public static void performSafeTeleport(Player player, Location location, boolean enforceTeleport, PlayerTeleportState playerState) {
+        performSafeTeleport(player, location, enforceTeleport, ConfigHandler.isFolia, playerState);
     }
 
     static void performSafeTeleport(Player player, Location location, boolean enforceTeleport, boolean folia) {
+        performSafeTeleport(player, location, enforceTeleport, folia, null);
+    }
+
+    static void performSafeTeleport(Player player, Location location, boolean enforceTeleport, boolean folia, PlayerTeleportState preCapturedState) {
         try {
             if (player == null || location == null || location.getWorld() == null) {
                 return;
@@ -104,6 +135,16 @@ public class Teleport {
                 return;
             }
 
+            PlayerTeleportState playerState = preCapturedState;
+            if (playerState == null) {
+                if (folia && PaperAdapter.ADAPTER != null && !PaperAdapter.ADAPTER.isOwnedByCurrentRegion(player)) {
+                    playerState = new PlayerTeleportState(true, false);
+                }
+                else {
+                    playerState = capturePlayerState(player);
+                }
+            }
+
             int targetY = Math.min(playerY, maxFeetY);
             int checkY = targetY > minHeight ? targetY - 1 : minHeight;
             boolean safeBlock = false;
@@ -122,7 +163,7 @@ public class Teleport {
                             || isUnsafeBlock(blockBelow.getType())
                             || (needsSupport && BlockUtils.passableBlock(blockBelow) && !isSafeLiquid(blockBelow.getType()));
 
-                    if (belowHazardous && isVulnerablePlayer(player)) {
+                    if (belowHazardous && playerState.isVulnerable()) {
                         // Folia stops region ticks before plugins can restore temporary blocks.
                         if (!folia && checkY < maxFeetY) {
                             Block blockAboveHead = world.getBlockAt(playerX, checkY + 2, playerZ);
@@ -148,7 +189,7 @@ public class Teleport {
                     }
                 }
 
-                if (!safeBlock && player.getGameMode() == GameMode.SPECTATOR) {
+                if (!safeBlock && playerState.isSpectator()) {
                     checkY = Math.min(checkY + 1, maxFeetY);
                     safeBlock = true;
                 }

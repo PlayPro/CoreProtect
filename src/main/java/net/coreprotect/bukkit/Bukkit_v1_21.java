@@ -246,13 +246,18 @@ public class Bukkit_v1_21 extends Bukkit_v1_20 {
 
     @Override
     public String getPaintingArtKey(Painting painting) {
+        Art art = painting == null ? null : painting.getArt();
+        if (art == null) {
+            return "";
+        }
+
         try {
-            NamespacedKey key = Registry.ART.getKey(painting.getArt());
+            NamespacedKey key = Registry.ART.getKey(art);
             if (key != null) {
                 return normalizePaintingArtKey(key.toString());
             }
         }
-        catch (Exception e) {
+        catch (Exception | LinkageError e) {
         }
 
         return normalizePaintingArtKey(super.getPaintingArtKey(painting));
@@ -260,11 +265,19 @@ public class Bukkit_v1_21 extends Bukkit_v1_20 {
 
     @Override
     public Art getPaintingArt(String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+
         NamespacedKey key = NamespacedKey.fromString(normalizePaintingArtLookupKey(name));
         if (key != null) {
-            Art art = Registry.ART.get(key);
-            if (art != null) {
-                return art;
+            try {
+                Art art = Registry.ART.get(key);
+                if (art != null) {
+                    return art;
+                }
+            }
+            catch (Exception | LinkageError e) {
             }
         }
 

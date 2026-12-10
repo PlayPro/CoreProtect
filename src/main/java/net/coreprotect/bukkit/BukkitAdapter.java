@@ -760,11 +760,16 @@ public class BukkitAdapter implements BukkitInterface {
 
     @Override
     public String getPaintingArtKey(Painting painting) {
+        Art art = painting == null ? null : painting.getArt();
+        if (art == null) {
+            return "";
+        }
+
         try {
-            return painting.getArt().name();
+            return art.name();
         }
         catch (IncompatibleClassChangeError e) {
-            return painting.getArt().toString();
+            return art.toString();
         }
     }
 
@@ -774,7 +779,16 @@ public class BukkitAdapter implements BukkitInterface {
             return null;
         }
 
-        return Art.getByName(name.toUpperCase(Locale.ROOT));
+        try {
+            Method getByName = AdapterMethods.find(Art.class, "getByName", String.class);
+            if (getByName == null) {
+                return null;
+            }
+            return (Art) getByName.invoke(null, name.toUpperCase(Locale.ROOT));
+        }
+        catch (ReflectiveOperationException | LinkageError e) {
+            return null;
+        }
     }
 
     @Override

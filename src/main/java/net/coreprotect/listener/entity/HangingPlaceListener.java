@@ -12,6 +12,7 @@ import org.bukkit.event.hanging.HangingPlaceEvent;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
+import net.coreprotect.listener.player.PlayerInteractListener;
 import net.coreprotect.utility.MaterialUtils;
 import net.coreprotect.utility.entity.HangingUtil;
 
@@ -21,7 +22,8 @@ public final class HangingPlaceListener implements Listener {
     protected void onInspectHangingPlace(HangingPlaceEvent event) {
         Player player = event.getPlayer();
         if (player != null && HangingUtil.isSupportedDecoration(event.getEntity())
-                && Boolean.TRUE.equals(ConfigHandler.inspecting.get(player.getName()))) {
+                && Boolean.TRUE.equals(ConfigHandler.inspecting.get(player.getName()))
+                && PlayerInteractListener.hasInspectPermission(player)) {
             event.setCancelled(true);
         }
     }

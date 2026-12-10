@@ -20,7 +20,8 @@ public final class PlayerBucketFillListener implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     protected void inspectBucketFill(PlayerBucketFillEvent event) {
-        if (Boolean.TRUE.equals(ConfigHandler.inspecting.get(event.getPlayer().getName()))) {
+        if (Boolean.TRUE.equals(ConfigHandler.inspecting.get(event.getPlayer().getName()))
+                && PlayerInteractListener.hasInspectPermission(event.getPlayer())) {
             event.setCancelled(true);
         }
     }

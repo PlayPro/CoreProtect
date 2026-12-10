@@ -19,21 +19,29 @@ public final class ArmorStandManipulateListener implements Listener {
 
     private final ContainerInspector inspector = new ContainerInspector();
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    protected void onPlayerArmorStandManipulateEvent(PlayerArmorStandManipulateEvent event) {
+    @EventHandler(priority = EventPriority.LOWEST)
+    protected void onInspectArmorStandManipulate(PlayerArmorStandManipulateEvent event) {
         Player player = event.getPlayer();
-        final ArmorStand armorStand = event.getRightClicked();
-
-        if (Boolean.TRUE.equals(ConfigHandler.inspecting.get(player.getName()))) {
-            event.setCancelled(true);
-            if (BlockGroup.CONTAINERS.contains(Material.ARMOR_STAND) && PlayerInteractListener.hasInspectPermission(player)) {
-                inspector.performHangingLookup(player, armorStand.getLocation());
-            }
+        if (!Boolean.TRUE.equals(ConfigHandler.inspecting.get(player.getName()))) {
+            return;
         }
+        if (!PlayerInteractListener.hasInspectPermission(player)) {
+            return;
+        }
+        event.setCancelled(true);
+        if (BlockGroup.CONTAINERS.contains(Material.ARMOR_STAND)) {
+            inspector.performHangingLookup(player, event.getRightClicked().getLocation());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    protected void onPlayerArmorStandManipulateEvent(PlayerArmorStandManipulateEvent event) {
         if (event.isCancelled()) {
             return;
         }
 
+        Player player = event.getPlayer();
+        final ArmorStand armorStand = event.getRightClicked();
         if (!Config.getConfig(player.getWorld()).ITEM_TRANSACTIONS) {
             return;
         }

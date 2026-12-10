@@ -103,7 +103,7 @@ public final class PlayerInteractListener implements Listener {
         lastInspectorEvent.values().removeIf(event -> now - (long) event[0] > 1000L);
     }
 
-    static boolean hasInspectPermission(Player player) {
+    public static boolean hasInspectPermission(Player player) {
         if (player.hasPermission("coreprotect.inspect")) {
             return true;
         }
@@ -112,7 +112,7 @@ public final class PlayerInteractListener implements Listener {
         return false;
     }
 
-    static boolean beginEntityInspection(Player player, EquipmentSlot hand) {
+    static boolean shouldInspectEntity(Player player, EquipmentSlot hand) {
         String id = player.getUniqueId().toString();
         long now = System.currentTimeMillis();
         Object[] previous = lastInspectorEvent.get(id);
@@ -120,7 +120,7 @@ public final class PlayerInteractListener implements Listener {
             return false;
         }
         lastInspectorEvent.put(id, new Object[] { now, hand });
-        return hasInspectPermission(player);
+        return true;
     }
 
     private static boolean shouldInspect(PlayerInteractEvent event) {

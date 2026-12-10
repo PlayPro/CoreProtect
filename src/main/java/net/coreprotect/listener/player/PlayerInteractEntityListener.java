@@ -34,31 +34,43 @@ public final class PlayerInteractEntityListener implements Listener {
     private final ContainerInspector containerInspector = new ContainerInspector();
     private final EntityInteractionInspector entityInteractionInspector = new EntityInteractionInspector();
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    protected void onPlayerInteractEntity(PlayerInteractEntityEvent event) {
+    @EventHandler(priority = EventPriority.LOWEST)
+    protected void onInspectInteractEntity(PlayerInteractEntityEvent event) {
         if (event instanceof PlayerArmorStandManipulateEvent) {
             return;
         }
 
         Player player = event.getPlayer();
+        if (!Boolean.TRUE.equals(ConfigHandler.inspecting.get(player.getName()))) {
+            return;
+        }
+        if (!PlayerInteractListener.hasInspectPermission(player)) {
+            return;
+        }
+
+        event.setCancelled(true);
+        if (!PlayerInteractListener.shouldInspectEntity(player, event.getHand())) {
+            return;
+        }
+
         Entity entity = event.getRightClicked();
         Config config = Config.getConfig(player.getWorld());
-        if (Boolean.TRUE.equals(ConfigHandler.inspecting.get(player.getName()))) {
-            event.setCancelled(true);
-            if (!PlayerInteractListener.beginEntityInspection(player, event.getHand())) {
-                return;
+        if (entity instanceof ItemFrame) {
+            if (BlockGroup.CONTAINERS.contains(Material.ARMOR_STAND)) {
+                containerInspector.performHangingLookup(player, entity.getLocation());
             }
-            if (entity instanceof ItemFrame) {
-                if (BlockGroup.CONTAINERS.contains(Material.ARMOR_STAND)) {
-                    containerInspector.performHangingLookup(player, entity.getLocation());
-                }
-            }
-            else if (entity instanceof InventoryHolder && config.CONTAINER_TRANSACTIONS && EntitySpawnTracking.isPlacedEntity(entity)) {
-                containerInspector.performEntityContainerLookup(player, entity.getUniqueId(), entity.getLocation());
-            }
-            else {
-                entityInteractionInspector.performLookup(player, entity.getUniqueId(), entity.getLocation());
-            }
+        }
+        else if (entity instanceof InventoryHolder && config.CONTAINER_TRANSACTIONS && EntitySpawnTracking.isPlacedEntity(entity)) {
+            containerInspector.performEntityContainerLookup(player, entity.getUniqueId(), entity.getLocation());
+        }
+        else {
+            entityInteractionInspector.performLookup(player, entity.getUniqueId(), entity.getLocation());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    protected void onPlayerInteractEntity(PlayerInteractEntityEvent event) {
+        if (event instanceof PlayerArmorStandManipulateEvent) {
             return;
         }
 
@@ -66,6 +78,10 @@ public final class PlayerInteractEntityListener implements Listener {
         if (event.isCancelled() || (hand != EquipmentSlot.HAND && hand != EquipmentSlot.OFF_HAND)) {
             return;
         }
+
+        Player player = event.getPlayer();
+        Entity entity = event.getRightClicked();
+        Config config = Config.getConfig(player.getWorld());
 
         ItemStack handItem = PlayerInteractListener.getHandItem(player, hand);
         boolean holdingItem = PlayerInteractListener.containsItem(handItem);

@@ -1859,6 +1859,9 @@ public class ConfigHandler {
         properties.setProperty("characterEncoding", "UTF-8");
         properties.setProperty("connectionCollation", "utf8mb4_unicode_ci");
         properties.setProperty("connectTimeout", "10000");
+        properties.setProperty("allowLoadLocalInfile", "false");
+        properties.setProperty("allowUrlInLocalInfile", "false");
+        properties.setProperty("autoDeserialize", "false");
         properties.setProperty("allowPublicKeyRetrieval",
                 Boolean.toString(global != null && global.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL));
         if (global != null && global.ENABLE_SSL) {

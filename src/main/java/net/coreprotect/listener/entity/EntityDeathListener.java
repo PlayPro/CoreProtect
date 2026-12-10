@@ -142,7 +142,7 @@ public final class EntityDeathListener implements Listener {
         Queue.queueBlockBreak(user, block.getState(), Material.ARMOR_STAND, null, (int) entityLocation.getYaw());
     }
 
-    protected static void logEntityDeath(LivingEntity entity, String user) {
+    public static void logEntityDeath(LivingEntity entity, String user) {
         Config config = Config.getConfig(entity.getWorld());
         if (entity instanceof ArmorStand) {
             logArmorStandBreak((ArmorStand) entity, user, config);

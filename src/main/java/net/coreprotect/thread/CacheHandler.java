@@ -146,6 +146,12 @@ public class CacheHandler implements Runnable {
         return source != null && source[1] instanceof String ? (String) source[1] : "";
     }
 
+    public static void clearBlockSource(World world, int x, int y, int z) {
+        if (world != null) {
+            blockSources.remove(locationKey(world, x, y, z));
+        }
+    }
+
     public static void clearBlockSources() {
         blockSources.clear();
     }

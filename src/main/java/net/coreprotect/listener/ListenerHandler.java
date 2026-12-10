@@ -18,8 +18,10 @@ import net.coreprotect.listener.block.BlockPistonListener;
 import net.coreprotect.listener.block.BlockPlaceListener;
 import net.coreprotect.listener.block.BlockSpreadListener;
 import net.coreprotect.listener.block.CampfireStartListener;
+import net.coreprotect.listener.block.CauldronLevelChangeListener;
 import net.coreprotect.listener.block.CrafterCraftListener;
 import net.coreprotect.listener.block.FurnaceListener;
+import net.coreprotect.listener.block.SpongeAbsorbListener;
 import net.coreprotect.listener.block.TNTPrimeListener;
 import net.coreprotect.listener.block.TNTPrimeUtil;
 import net.coreprotect.listener.channel.PluginChannelHandshakeListener;
@@ -54,11 +56,13 @@ import net.coreprotect.listener.player.FoodLevelChangeListener;
 import net.coreprotect.listener.player.InventoryChangeListener;
 import net.coreprotect.listener.player.InventoryClickListener;
 import net.coreprotect.listener.player.PlayerBucketEmptyListener;
+import net.coreprotect.listener.player.PlayerBucketEntityListener;
 import net.coreprotect.listener.player.PlayerBucketFillListener;
 import net.coreprotect.listener.player.PlayerChatListener;
 import net.coreprotect.listener.player.PlayerCommandListener;
 import net.coreprotect.listener.player.PlayerDeathListener;
 import net.coreprotect.listener.player.PlayerDropItemListener;
+import net.coreprotect.listener.player.PlayerHarvestBlockListener;
 import net.coreprotect.listener.player.PlayerInteractEntityListener;
 import net.coreprotect.listener.player.PlayerInteractListener;
 import net.coreprotect.listener.player.PlayerItemBreakListener;
@@ -83,6 +87,7 @@ import net.coreprotect.listener.player.FlowerPotListener;
 import net.coreprotect.paper.listener.LegacyTNTPrimeListener;
 import net.coreprotect.paper.listener.PaperChatListener;
 import net.coreprotect.paper.listener.LegacyVehicleRemoveListener;
+import net.coreprotect.paper.listener.PlayerShearBlockListener;
 import net.coreprotect.spigot.listener.CushionPlaceListener;
 
 public final class ListenerHandler {
@@ -143,6 +148,21 @@ public final class ListenerHandler {
         pluginManager.registerEvents(new BlockPlaceListener(), plugin);
         pluginManager.registerEvents(new BlockSpreadListener(), plugin);
         pluginManager.registerEvents(new FurnaceListener(), plugin);
+        pluginManager.registerEvents(new SpongeAbsorbListener(), plugin);
+        try {
+            Class.forName("org.bukkit.event.block.CauldronLevelChangeEvent").getMethod("getNewState"); // Bukkit 1.17+
+            pluginManager.registerEvents(new CauldronLevelChangeListener(), plugin);
+        }
+        catch (Exception | LinkageError ignored) {
+            // CauldronLevelChangeEvent#getNewState is unavailable before Bukkit 1.17.
+        }
+        try {
+            Class.forName("io.papermc.paper.event.block.PlayerShearBlockEvent"); // Paper 1.21.4+
+            pluginManager.registerEvents(new PlayerShearBlockListener(), plugin);
+        }
+        catch (Exception | LinkageError ignored) {
+            // PlayerShearBlockEvent is unavailable on non-Paper or older Paper servers.
+        }
         try {
             Class.forName("org.bukkit.event.block.CrafterCraftEvent"); // Bukkit 1.21+
             pluginManager.registerEvents(new CrafterCraftListener(), plugin);
@@ -240,9 +260,17 @@ public final class ListenerHandler {
         pluginManager.registerEvents(new InventoryClickListener(), plugin);
         pluginManager.registerEvents(new PlayerBucketEmptyListener(), plugin);
         pluginManager.registerEvents(new PlayerBucketFillListener(), plugin);
+        try {
+            Class.forName("org.bukkit.event.player.PlayerBucketEntityEvent"); // Bukkit 1.17.1+
+            pluginManager.registerEvents(new PlayerBucketEntityListener(), plugin);
+        }
+        catch (Exception | LinkageError ignored) {
+            // PlayerBucketEntityEvent is unavailable before Bukkit 1.17.1.
+        }
         pluginManager.registerEvents(new PlayerCommandListener(), plugin);
         pluginManager.registerEvents(new PlayerDeathListener(), plugin);
         pluginManager.registerEvents(new PlayerDropItemListener(), plugin);
+        pluginManager.registerEvents(new PlayerHarvestBlockListener(), plugin);
         pluginManager.registerEvents(new PlayerPickupArrowListener(), plugin);
         pluginManager.registerEvents(new PlayerInteractEntityListener(), plugin);
         pluginManager.registerEvents(new PlayerInteractListener(), plugin);

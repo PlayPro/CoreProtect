@@ -14,6 +14,7 @@ import org.bukkit.event.world.PortalCreateEvent;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.consumer.Queue;
+import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.thread.CacheHandler;
 import net.coreprotect.utility.BlockUtils;
 
@@ -28,6 +29,9 @@ public final class PortalCreateListener extends Queue implements Listener {
 
         String user = resolveActor(event);
         for (BlockState blockState : event.getBlocks()) {
+            if (PaperAdapter.ADAPTER != null && !PaperAdapter.ADAPTER.isOwnedByCurrentRegion(world, blockState.getX() >> 4, blockState.getZ() >> 4)) {
+                continue;
+            }
             Material type = blockState.getType();
             BlockState oldBlock = blockState.getBlock().getState();
             if (oldBlock.getType() == type && oldBlock.getBlockData().equals(blockState.getBlockData())) {

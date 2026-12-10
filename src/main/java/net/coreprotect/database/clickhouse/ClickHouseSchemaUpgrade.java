@@ -5,7 +5,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -16,6 +18,11 @@ public final class ClickHouseSchemaUpgrade {
     }
 
     public static void upgrade(Connection connection, String database, String prefix,
+            ClickHouseWriterRegistration writerRegistration) throws SQLException {
+        upgradeAndReport(connection, database, prefix, writerRegistration);
+    }
+
+    static boolean upgradeAndReport(Connection connection, String database, String prefix,
             ClickHouseWriterRegistration writerRegistration) throws SQLException {
         Objects.requireNonNull(connection, "connection");
         String validDatabase = ClickHouseIdentifiers.requireIdentifier(database, "ClickHouse database");
@@ -29,7 +36,7 @@ public final class ClickHouseSchemaUpgrade {
                 "SELECT dataset_id,schema_version FROM " + storageMetadataTable + " GROUP BY dataset_id,schema_version LIMIT 2");
                 ResultSet result = statement.executeQuery()) {
             if (!result.next()) {
-                return;
+                return false;
             }
             String rawDatasetId = result.getString(1);
             version = result.getInt(2);
@@ -59,8 +66,12 @@ public final class ClickHouseSchemaUpgrade {
         if (!legacySortingKey && !upgradedSortingKey && !ClickHouseSchema.normalizeKey(ClickHouseSchema.EVENT_SORTING_KEY).equals(sortingKey)) {
             throw new SQLException("ClickHouse event table has an incompatible sorting key: " + eventDataRaw);
         }
-        if (version == ClickHouseSchema.VERSION && !needsSortingKeyUpgrade) {
-            return;
+        StartupIndexStatus startupIndexes = version == ClickHouseSchema.VERSION
+                ? readStartupIndexStatus(connection, validDatabase, eventDataRaw)
+                : null;
+        boolean needsStartupIndexes = startupIndexes != null && startupIndexes.needsUpgrade();
+        if (version == ClickHouseSchema.VERSION && !needsSortingKeyUpgrade && !needsStartupIndexes) {
+            return false;
         }
         if (writerRegistration == null || !writerRegistration.hasExclusiveCatalogLock()) {
             throw new SQLException("ClickHouse event schema upgrade requires exclusive catalog ownership");
@@ -86,13 +97,19 @@ public final class ClickHouseSchemaUpgrade {
             writerRegistration.verifyWriteOwnership(connection);
         }
         if (version == ClickHouseSchema.VERSION) {
-            return;
+            boolean upgradedIndexes = false;
+            if (needsStartupIndexes) {
+                upgradedIndexes = ensureStartupIndexes(connection, eventDataTable, startupIndexes);
+                writerRegistration.verifyWriteOwnership(connection);
+            }
+            return upgradedIndexes;
         }
 
         upgradeStorageMetadata(connection, storageMetadataTable, datasetId, producerId);
         upgradeRetentionHighWater(connection, retentionHighWaterTable, datasetId, producerId);
         upgradePublicationReceipt(connection, validDatabase, publicationReceiptRaw, publicationReceiptTable, tmpReceiptTable, datasetId, producerId);
         upgradeEventData(connection, validDatabase, eventDataRaw, eventDataTable);
+        boolean upgradedIndexes = ensureStartupIndexes(connection, eventDataTable, readStartupIndexStatus(connection, validDatabase, eventDataRaw));
 
         writerRegistration.verifyWriteOwnership(connection);
         for (String ddl : ClickHouseSchema.compatibilityViewStatements(validDatabase, validPrefix)) {
@@ -117,6 +134,7 @@ public final class ClickHouseSchemaUpgrade {
             throw new SQLException("ClickHouse v5-to-v6 schema upgrade did not preserve and advance the storage identity");
         }
         writerRegistration.verifyWriteOwnership(connection);
+        return upgradedIndexes;
     }
 
     private static void repairUnmaterializedLookupKeys(Connection connection, String database, String rawTable, String table, int version) throws SQLException {
@@ -397,6 +415,96 @@ public final class ClickHouseSchemaUpgrade {
             try (ResultSet result = statement.executeQuery()) {
                 return result.next();
             }
+        }
+    }
+
+    private static StartupIndexStatus readStartupIndexStatus(Connection connection, String database, String table) throws SQLException {
+        Map<String, Long> compressedBytes = new HashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT name,data_compressed_bytes FROM system.data_skipping_indices WHERE database=? AND table=? AND name IN('"
+                        + ClickHouseSchema.IDENTITY_INDEX[0] + "','" + ClickHouseSchema.ROWID_MINMAX_INDEX[0] + "')")) {
+            statement.setString(1, database);
+            statement.setString(2, table);
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) {
+                    String name = result.getString(1);
+                    if (name != null) {
+                        compressedBytes.put(name, result.getLong(2));
+                    }
+                }
+            }
+        }
+        boolean hasAllIndexes = true;
+        boolean allMaterialized = true;
+        for (String[] definition : ClickHouseSchema.V6_STARTUP_SKIPPING_INDEX_DEFINITIONS) {
+            Long bytes = compressedBytes.get(definition[0]);
+            if (bytes == null) {
+                hasAllIndexes = false;
+                allMaterialized = false;
+            }
+            else if (bytes.longValue() <= 0L) {
+                allMaterialized = false;
+            }
+        }
+        boolean hasActiveParts = !allMaterialized && hasActiveParts(connection, database, table);
+        return new StartupIndexStatus(compressedBytes, hasAllIndexes, hasActiveParts);
+    }
+
+    private static boolean ensureStartupIndexes(Connection connection, String eventDataTable, StartupIndexStatus status) throws SQLException {
+        boolean changed = false;
+        for (String[] definition : ClickHouseSchema.V6_STARTUP_SKIPPING_INDEX_DEFINITIONS) {
+            String indexName = definition[0];
+            Long bytes = status.compressedBytes.get(indexName);
+            if (bytes == null) {
+                execute(connection, "ALTER TABLE " + eventDataTable + " ADD INDEX IF NOT EXISTS "
+                        + indexName + " " + definition[1] + " TYPE " + definition[2] + " GRANULARITY " + definition[3]);
+                changed = true;
+            }
+            if (status.hasActiveParts && (bytes == null || bytes.longValue() <= 0L)) {
+                execute(connection, "ALTER TABLE " + eventDataTable + " MATERIALIZE INDEX " + indexName + " SETTINGS mutations_sync=2");
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static boolean hasActiveParts(Connection connection, String database, String table) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM system.parts WHERE database=? AND table=? AND active LIMIT 1")) {
+            statement.setString(1, database);
+            statement.setString(2, table);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        }
+    }
+
+    private static final class StartupIndexStatus {
+
+        private final Map<String, Long> compressedBytes;
+        private final boolean hasAllIndexes;
+        private final boolean hasActiveParts;
+
+        private StartupIndexStatus(Map<String, Long> compressedBytes, boolean hasAllIndexes, boolean hasActiveParts) {
+            this.compressedBytes = compressedBytes;
+            this.hasAllIndexes = hasAllIndexes;
+            this.hasActiveParts = hasActiveParts;
+        }
+
+        private boolean needsUpgrade() {
+            if (!hasAllIndexes) {
+                return true;
+            }
+            if (!hasActiveParts) {
+                return false;
+            }
+            for (String[] definition : ClickHouseSchema.V6_STARTUP_SKIPPING_INDEX_DEFINITIONS) {
+                Long bytes = compressedBytes.get(definition[0]);
+                if (bytes == null || bytes.longValue() <= 0L) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 

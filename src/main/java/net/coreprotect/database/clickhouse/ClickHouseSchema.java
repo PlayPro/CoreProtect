@@ -36,12 +36,20 @@ public final class ClickHouseSchema {
     static final String LOOKUP_KIND_KEY_DEFINITION = "UInt8 MATERIALIZED lookup_kind";
     static final String UPGRADED_EVENT_SORTING_KEY = EVENT_PRIMARY_KEY.substring(0, EVENT_PRIMARY_KEY.length() - 1) + "," + LOOKUP_KIND_KEY_COLUMN + ")";
     private static final String[] ENTITY_SPAWN_INDEX = { "entity_spawn_rowid_idx", "entity_spawn_rowid", "bloom_filter(0.01)", "1" };
+    static final String[] IDENTITY_INDEX = { "identity_idx", "(dataset_id,producer_id,write_version)", "minmax", "1" };
+    static final String[] ROWID_MINMAX_INDEX = { "rowid_minmax_idx", "rowid", "minmax", "1" };
+    static final String[][] V6_STARTUP_SKIPPING_INDEX_DEFINITIONS = {
+            IDENTITY_INDEX,
+            ROWID_MINMAX_INDEX
+    };
     private static final String[][] EVENT_DATA_SKIPPING_INDEX_DEFINITIONS = {
             { "batch_sequence_idx", "batch_sequence", "minmax", "1" },
             { "rowid_idx", "rowid", "bloom_filter(0.01)", "1" },
             { "entity_uuid_idx", "uuid", "bloom_filter(0.01)", "1" },
             { "entity_kill_rowid_idx", "kill_rowid", "bloom_filter(0.01)", "1" },
-            ENTITY_SPAWN_INDEX
+            ENTITY_SPAWN_INDEX,
+            IDENTITY_INDEX,
+            ROWID_MINMAX_INDEX
     };
     static final String V5_PUBLICATION_RECEIPT_SORTING_KEY = "(dataset_id,batch_sequence,partition_id,batch_id,row_count)";
     static final String PUBLICATION_RECEIPT_SORTING_KEY = "(dataset_id,producer_id,batch_sequence,partition_id,batch_id,row_count)";
@@ -286,7 +294,7 @@ public final class ClickHouseSchema {
                 }
             }
         }
-        validateDataSkippingIndexes(connection, database, table, EVENT_DATA_SKIPPING_INDEX_DEFINITIONS, legacy);
+        validateDataSkippingIndexes(connection, database, table, EVENT_DATA_SKIPPING_INDEX_DEFINITIONS, legacy, expectedVersion);
     }
 
     public static String createV5PublicationReceipt(String database, String prefix) {
@@ -459,8 +467,7 @@ public final class ClickHouseSchema {
         String[] tableElements = new String[columns.length + EVENT_DATA_SKIPPING_INDEX_DEFINITIONS.length + 1];
         System.arraycopy(columns, 0, tableElements, 0, columns.length);
         for (int index = 0; index < EVENT_DATA_SKIPPING_INDEX_DEFINITIONS.length; index++) {
-            String[] definition = EVENT_DATA_SKIPPING_INDEX_DEFINITIONS[index];
-            tableElements[columns.length + index] = "INDEX " + definition[0] + " " + definition[1] + " TYPE " + definition[2] + " GRANULARITY " + definition[3];
+            tableElements[columns.length + index] = "INDEX " + skippingIndexDefinition(EVENT_DATA_SKIPPING_INDEX_DEFINITIONS[index]);
         }
         tableElements[tableElements.length - 1] = "CONSTRAINT coreprotect_write_version CHECK write_version=" + VERSION;
         return table(names.eventData, tableElements)
@@ -471,7 +478,7 @@ public final class ClickHouseSchema {
                 + " SETTINGS fsync_after_insert=1,fsync_part_directory=1,non_replicated_deduplication_window=1000," + SPARSE_SERIALIZATION_SETTING;
     }
 
-    private static void validateDataSkippingIndexes(Connection connection, String database, String table, String[][] expectedIndexes, boolean legacy) throws SQLException {
+    private static void validateDataSkippingIndexes(Connection connection, String database, String table, String[][] expectedIndexes, boolean legacy, int expectedVersion) throws SQLException {
         String indexQuery = "SELECT type_full,expr,granularity FROM system.data_skipping_indices WHERE database=? AND table=? AND name=? LIMIT 2";
         try (PreparedStatement statement = connection.prepareStatement(indexQuery)) {
             for (String[] expectedIndex : expectedIndexes) {
@@ -480,13 +487,14 @@ public final class ClickHouseSchema {
                 statement.setString(3, expectedIndex[0]);
                 try (ResultSet resultSet = statement.executeQuery()) {
                     if (!resultSet.next()) {
-                        if (legacy && ENTITY_SPAWN_INDEX[0].equals(expectedIndex[0])) {
+                        if ((legacy && ENTITY_SPAWN_INDEX[0].equals(expectedIndex[0]))
+                                || ((legacy || expectedVersion < VERSION) && isV6StartupIndex(expectedIndex[0]))) {
                             continue;
                         }
                         throw new SQLException("ClickHouse table is missing required data-skipping index " + expectedIndex[0] + ": " + table);
                     }
                     boolean matches = normalizeSql(expectedIndex[2]).equals(normalizeSql(resultSet.getString(1)))
-                            && normalizeExpression(expectedIndex[1]).equals(normalizeExpression(resultSet.getString(2)))
+                            && normalizeKey(expectedIndex[1]).equals(normalizeKey(resultSet.getString(2)))
                             && Long.parseLong(expectedIndex[3]) == resultSet.getLong(3);
                     if (!matches || resultSet.next()) {
                         throw new SQLException("ClickHouse table has an incompatible data-skipping index " + expectedIndex[0] + ": " + table);
@@ -494,6 +502,14 @@ public final class ClickHouseSchema {
                 }
             }
         }
+    }
+
+    private static boolean isV6StartupIndex(String indexName) {
+        return IDENTITY_INDEX[0].equals(indexName) || ROWID_MINMAX_INDEX[0].equals(indexName);
+    }
+
+    static String skippingIndexDefinition(String[] definition) {
+        return definition[0] + " " + definition[1] + " TYPE " + definition[2] + " GRANULARITY " + definition[3];
     }
 
     private static void addCompatibilityViews(List<String> statements, Names names) {

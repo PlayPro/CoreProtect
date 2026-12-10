@@ -14,8 +14,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.bukkit.Bukkit;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
@@ -23,6 +26,7 @@ import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.DatabaseMappingCache;
 import net.coreprotect.patch.BuildVersion;
+import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Throwables;
 
 public final class ClickHouseDatabase implements AutoCloseable {
@@ -123,6 +127,8 @@ public final class ClickHouseDatabase implements AutoCloseable {
             List<String> statements = ClickHouseSchema.createStatements(config.getDatabase(), validatedPrefix);
             ClickHouseStorageIdentity storageIdentity;
             ClickHouseHighWaterMarks remoteMarks;
+            long initializationStartNanos = System.nanoTime();
+            boolean upgradedStartupIndexes;
             try (Connection connection = jdbc.openConnection()) {
                 requireServerVersion(connection);
                 requirePersistentDatabaseIdentity(connection, config.getDatabase());
@@ -140,7 +146,7 @@ public final class ClickHouseDatabase implements AutoCloseable {
                     writerRegistration.verifyWriteOwnership(patch);
                     net.coreprotect.patch.script.__2_25_1.upgradeClickHouseSchema(patch, config.getDatabase(), validatedPrefix,
                             sharedAccess ? null : schemaOwner, writerRegistration);
-                    ClickHouseSchemaUpgrade.upgrade(patch, config.getDatabase(), validatedPrefix, writerRegistration);
+                    upgradedStartupIndexes = ClickHouseSchemaUpgrade.upgradeAndReport(patch, config.getDatabase(), validatedPrefix, writerRegistration);
                 }
                 ClickHouseSchema.validatePhysicalSchema(connection, config.getDatabase(), validatedPrefix);
                 storageIdentity = loadStorageIdentity(connection, config.getDatabase(), validatedPrefix);
@@ -153,8 +159,11 @@ public final class ClickHouseDatabase implements AutoCloseable {
                     writerRegistration.verifyWriteOwnership(connection);
                     requireDatabaseAccess(connection, config.getDatabase(), validatedPrefix, false);
                 }
+                long reconciliationStartNanos = System.nanoTime();
                 remoteMarks = ClickHouseStartupReconciler.readRemote(connection, config.getDatabase(), validatedPrefix,
                         storageIdentity.getDatasetId(), storageIdentity.getProducerId());
+                logStartupReconciliation(upgradedStartupIndexes,
+                        System.nanoTime() - (upgradedStartupIndexes ? initializationStartNanos : reconciliationStartNanos));
             }
             ClickHouseIdentityReservation reservation = new ClickHouseIdentityReservation(jdbc, config.getDatabase(), validatedPrefix, writerId, writerRegistration);
             ClickHouseIdentityAllocator identityAllocator = new ClickHouseIdentityAllocator(
@@ -191,6 +200,24 @@ public final class ClickHouseDatabase implements AutoCloseable {
             }
             throw exception;
         }
+    }
+
+    private static void logStartupReconciliation(boolean upgradedStartupIndexes, long elapsedNanos) {
+        if (Bukkit.getServer() == null) {
+            return;
+        }
+        Chat.console(formatStartupReconciliationMessage(upgradedStartupIndexes, elapsedNanos));
+    }
+
+    static String formatStartupReconciliationMessage(boolean upgradedStartupIndexes, long elapsedNanos) {
+        long elapsedMillis = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(elapsedNanos));
+        String duration = elapsedMillis < 1_000L
+                ? elapsedMillis + "ms"
+                : String.format(Locale.ROOT, "%.1fs", elapsedMillis / 1_000.0);
+        String action = upgradedStartupIndexes
+                ? "Built startup indexes and reconciled remote state in "
+                : "Reconciled remote state in ";
+        return "[CoreProtect] [ClickHouse Init] " + action + duration + ".";
     }
 
     static void requireDatabaseAccess(Connection connection, String database, String prefix, boolean recovered) throws SQLException {

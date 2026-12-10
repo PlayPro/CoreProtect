@@ -20,7 +20,7 @@ final class ClickHouseIdentityReservation {
 
     private static final String CLAIM_ORDER = "_block_number,block_start,toString(writer_id)";
 
-    private static final long BLOCK_SIZE = 4_096L;
+    static final long BLOCK_SIZE = 4_096L;
     private static final long RESERVATION_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     private final ClickHouseJdbc jdbc;

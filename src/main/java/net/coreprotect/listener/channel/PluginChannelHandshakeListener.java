@@ -9,6 +9,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import org.bukkit.command.CommandSender;
@@ -30,9 +32,11 @@ public class PluginChannelHandshakeListener implements PluginMessageListener, Li
     public static final String pluginChannel = "coreprotect:handshake";
     private static final int MAX_HANDSHAKE_BYTES = 1024;
     private static final int MAX_METADATA_LENGTH = 64;
+    private static final long HANDSHAKE_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final Pattern ANSI_ESCAPE_PATTERN = Pattern.compile("\\u001B\\[[0-9;?]*[ -/]*[@-~]");
     private final int networkingProtocolVersion = 1;
     private final Set<UUID> pluginChannelPlayers;
+    private final ConcurrentMap<UUID, Long> handshakeTimes = new ConcurrentHashMap<>();
     private static volatile PluginChannelHandshakeListener instance;
 
     public PluginChannelHandshakeListener() {
@@ -74,6 +78,7 @@ public class PluginChannelHandshakeListener implements PluginMessageListener, Li
 
     public void clearPlayers() {
         pluginChannelPlayers.clear();
+        handshakeTimes.clear();
     }
 
     @EventHandler
@@ -82,6 +87,7 @@ public class PluginChannelHandshakeListener implements PluginMessageListener, Li
         UUID uuid = player != null ? player.getUniqueId() : null;
         if (uuid != null) {
             getPluginChannelPlayers().remove(uuid);
+            handshakeTimes.remove(uuid);
         }
     }
 
@@ -119,6 +125,10 @@ public class PluginChannelHandshakeListener implements PluginMessageListener, Li
             return;
         }
 
+        if (!tryAcquireHandshakeSlot(uuid)) {
+            return;
+        }
+
         try {
             if (Config.getGlobal().NETWORK_DEBUG) {
                 Chat.console(sanitizeMetadata(new String(bytes, StandardCharsets.UTF_8)));
@@ -142,6 +152,22 @@ public class PluginChannelHandshakeListener implements PluginMessageListener, Li
         }
         catch (Exception exception) {
             ErrorReporter.report(exception);
+        }
+    }
+
+    private boolean tryAcquireHandshakeSlot(UUID uuid) {
+        long now = System.nanoTime();
+        while (true) {
+            Long previous = handshakeTimes.putIfAbsent(uuid, now);
+            if (previous == null) {
+                return true;
+            }
+            if (now - previous < HANDSHAKE_COOLDOWN_NANOS) {
+                return false;
+            }
+            if (handshakeTimes.replace(uuid, previous, now)) {
+                return true;
+            }
         }
     }
 

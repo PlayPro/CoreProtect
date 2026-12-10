@@ -6,7 +6,6 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
-import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.Enderman;
 import org.bukkit.entity.Entity;
@@ -218,17 +217,35 @@ public final class EntityChangeBlockListener implements Listener {
         }
 
         String user = "#gravity";
-        if (originData != null) {
+        if (originData != null && originData.length > 1 && originData[1] instanceof Location) {
             Location origin = (Location) originData[1];
-            BlockData source = fallingBlock.getBlockData();
-            String lookupUser = source == null ? null : lookupCachedUser(origin.getWorld(), origin.getBlockX(), origin.getBlockY(), origin.getBlockZ(), source.getMaterial());
-            if (lookupUser != null) {
-                user = lookupUser;
+            if (origin.getWorld() != null) {
+                Object[] source = CacheHandler.getBlockSource(origin.getWorld(), origin.getBlockX(), origin.getBlockY(), origin.getBlockZ());
+                String lookupUser = landingActor(source, newType);
+                if (lookupUser != null) {
+                    user = lookupUser;
+                }
             }
         }
 
         BlockState before = block.getState();
         Queue.queueBlockPlace(user, before, type, before, newType, -1, 0, event.getBlockData().getAsString());
+    }
+
+    private static String landingActor(Object[] source, Material landed) {
+        if (source == null || source.length < 3 || !(source[1] instanceof String) || !(source[2] instanceof Material) || landed == null) {
+            return null;
+        }
+        String actor = (String) source[1];
+        Material original = (Material) source[2];
+        if (original == landed || (isAnvil(original) && isAnvil(landed))) {
+            return actor;
+        }
+        return landed.name().endsWith("_CONCRETE") && original.name().equals(landed.name() + "_POWDER") ? actor : null;
+    }
+
+    private static boolean isAnvil(Material type) {
+        return type == Material.ANVIL || type == Material.CHIPPED_ANVIL || type == Material.DAMAGED_ANVIL;
     }
 
     private static String lookupCachedUser(World world, int x, int y, int z, Material expectedType) {

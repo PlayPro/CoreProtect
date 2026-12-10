@@ -224,7 +224,7 @@ final class PaperDialogLayout {
             Component baseVal = PaperComponentChat.toComponent(row.markup(), row.literalBypass(), true);
             Component fullVal = PaperComponentChat.appendInlineActions(baseVal, row.inlineActions(), player, connection, capturedFlag);
             if (row.suffixMarkup() != null && !row.suffixMarkup().isEmpty()) {
-                fullVal = Component.text().append(fullVal).append(PaperComponentChat.toComponent(row.suffixMarkup(), null, true)).build();
+                fullVal = Component.text().append(fullVal).append(PaperComponentChat.toComponent(row.suffixMarkup(), null, true)).asComponent();
             }
             labels.add(label);
             values.add(fullVal);
@@ -250,7 +250,7 @@ final class PaperDialogLayout {
                     break;
                 }
                 Component midGap = spacing(valueColumn - labelWidths[i]);
-                formatted.add(Component.text().append(labels.get(i)).append(midGap).append(values.get(i)).build());
+                formatted.add(Component.text().append(labels.get(i)).append(midGap).append(values.get(i)).asComponent());
             }
             if (allFit) {
                 out.addAll(formatted);
@@ -258,7 +258,7 @@ final class PaperDialogLayout {
             }
         }
         for (int i = 0; i < rows.size(); i++) {
-            Component inline = Component.text().append(labels.get(i)).append(Component.space()).append(values.get(i)).build();
+            Component inline = Component.text().append(labels.get(i)).append(Component.space()).append(values.get(i)).asComponent();
             appendWrappedUnpadded(inline, lineWidth, COLUMN_GAP, out);
         }
     }
@@ -334,12 +334,12 @@ final class PaperDialogLayout {
                         .append(PaperComponentChat.toComponent(line.keyLabelMarkup(), null, false))
                         .append(Component.space())
                         .append(PaperComponentChat.toComponent(line.markup(), line.literalBypass(), true))
-                        .build()
+                        .asComponent()
                 : PaperComponentChat.toComponent(line.markup(), line.literalBypass(), true);
         Component withActions = PaperComponentChat.appendInlineActions(prefix, line.inlineActions(), player, connection, capturedFlag);
         if (line.suffixMarkup() != null && !line.suffixMarkup().isEmpty()) {
             Component suffix = PaperComponentChat.toComponent(line.suffixMarkup(), null, true);
-            return Component.text().append(withActions).append(suffix).build();
+            return Component.text().append(withActions).append(suffix).asComponent();
         }
         return withActions;
     }
@@ -352,7 +352,7 @@ final class PaperDialogLayout {
             Component baseVal = PaperComponentChat.toComponent(row.markup(), row.literalBypass(), true);
             Component fullVal = PaperComponentChat.appendInlineActions(baseVal, row.inlineActions(), player, connection, capturedFlag);
             if (row.suffixMarkup() != null && !row.suffixMarkup().isEmpty()) {
-                fullVal = Component.text().append(fullVal).append(PaperComponentChat.toComponent(row.suffixMarkup(), null, true)).build();
+                fullVal = Component.text().append(fullVal).append(PaperComponentChat.toComponent(row.suffixMarkup(), null, true)).asComponent();
             }
             labels.add(label);
             values.add(fullVal);
@@ -400,7 +400,7 @@ final class PaperDialogLayout {
                         .append(midGap)
                         .append(values.get(i))
                         .append(trailing)
-                        .build());
+                        .asComponent());
             }
             if (allFit) {
                 return tableLines.size() == 1 ? tableLines.get(0) : Component.join(JoinConfiguration.newlines(), tableLines);
@@ -413,7 +413,7 @@ final class PaperDialogLayout {
                     .append(labels.get(i))
                     .append(Component.space())
                     .append(values.get(i))
-                    .build());
+                    .asComponent());
         }
         return alignLines(inlineRows, lineWidth, COLUMN_GAP);
     }
@@ -456,7 +456,7 @@ final class PaperDialogLayout {
         if (isEmptyText(pad)) {
             return line;
         }
-        return Component.text().append(line).append(pad).build();
+        return Component.text().append(line).append(pad).asComponent();
     }
 
     static Component spacing(int targetPixels) {
@@ -476,7 +476,7 @@ final class PaperDialogLayout {
             return Component.text()
                     .append(Component.text(" ".repeat(regularSpaces)))
                     .append(Component.text(" ".repeat(boldSpaces), Style.style(TextDecoration.BOLD)))
-                    .build();
+                    .asComponent();
         }
         int nearestRegular = targetPixels / SPACE_ADVANCE;
         return nearestRegular > 0 ? Component.text(" ".repeat(nearestRegular)) : Component.empty();
@@ -656,7 +656,7 @@ final class PaperDialogLayout {
                 builder.append(Component.text(text.substring(from, to), span.style));
             }
         }
-        return builder.build();
+        return builder.asComponent();
     }
 
     private static boolean collect(Component component, Style inherited, StringBuilder text, List<Span> spans) {
@@ -699,7 +699,7 @@ final class PaperDialogLayout {
         lines.add(Component.text());
         flattenByNewline(component, Style.empty(), lines);
         for (TextComponent.Builder lineBuilder : lines) {
-            dest.add(lineBuilder.build());
+            dest.add(lineBuilder.asComponent());
         }
     }
 

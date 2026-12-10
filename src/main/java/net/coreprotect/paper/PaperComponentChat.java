@@ -108,7 +108,7 @@ final class PaperComponentChat {
                 root.append(applyStyle(Component.text(bypassText), bypassStyle));
             }
         });
-        return root.build();
+        return root.asComponent();
     }
 
     private static LegacyStyle trailingLegacyStyle(String message) {
@@ -214,7 +214,7 @@ final class PaperComponentChat {
             }
             builder.append(actionComponent);
         }
-        return builder.build();
+        return builder.asComponent();
     }
 
     static boolean sendMessage(CommandSender sender, String message) {
@@ -235,7 +235,7 @@ final class PaperComponentChat {
             }
         });
 
-        ((Audience) sender).sendMessage(root.build());
+        ((Audience) sender).sendMessage(root.asComponent());
         return true;
     }
 
@@ -290,7 +290,7 @@ final class PaperComponentChat {
             });
         }
 
-        ((Audience) sender).sendMessage(root.build());
+        ((Audience) sender).sendMessage(root.asComponent());
         return true;
     }
 
@@ -307,7 +307,7 @@ final class PaperComponentChat {
                 builder.append(applyStyle(Component.text(displayText), style));
             }
         });
-        return builder.build();
+        return builder.asComponent();
     }
 
     private static Component applyStyle(Component component, LegacyStyle style) {

@@ -151,6 +151,9 @@ public final class EventPreparationException extends RuntimeException {
     }
 
     private static String extractDuckDBAppenderPayload(String normalizedMessage) {
+        if (normalizedMessage.startsWith("failed to append:")) {
+            return normalizedMessage.substring("failed to append:".length()).stripLeading();
+        }
         if (!normalizedMessage.startsWith("appender error,")) {
             return null;
         }

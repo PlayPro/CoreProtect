@@ -1914,10 +1914,16 @@ public class LookupRaw extends Queue {
             predicates.add("action=" + action);
         }
         else if (includePlaced || includeOther) {
-            String negation = includePlaced ? "" : "NOT ";
-            String typePredicate = ConfigHandler.databaseType.isDuckDB()
-                    ? negation + "list_contains([" + placedEntityTypes + "],type)"
-                    : "type " + negation + "IN(" + placedEntityTypes + ")";
+            String typePredicate;
+            if (ConfigHandler.databaseType.isDuckDB()) {
+                typePredicate = includePlaced
+                        ? "list_position([" + placedEntityTypes + "],type) IS NOT NULL"
+                        : "(type IS NOT NULL AND list_position([" + placedEntityTypes + "],type) IS NULL)";
+            }
+            else {
+                String negation = includePlaced ? "" : "NOT ";
+                typePredicate = "type " + negation + "IN(" + placedEntityTypes + ")";
+            }
             predicates.add("(action=" + action + " AND " + typePredicate + ")");
         }
     }

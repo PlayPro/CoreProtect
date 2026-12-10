@@ -10,7 +10,7 @@
     <coreprotect.testSourceDirectory>${project.basedir}/src/test/java</coreprotect.testSourceDirectory>
     <maven.compiler.release>11</maven.compiler.release>
     <clickhouse.version>0.10.0</clickhouse.version>
-    <duckdb.version>1.4.5.0</duckdb.version>
+    <duckdb.version>2.0.1.0</duckdb.version>
   </properties>
   <build>
     <testSourceDirectory>${coreprotect.testSourceDirectory}</testSourceDirectory>

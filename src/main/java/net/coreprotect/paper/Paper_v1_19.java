@@ -49,11 +49,11 @@ public class Paper_v1_19 extends Paper_v1_17 {
         }
         else if (regionData instanceof Entity) {
             Entity entity = (Entity) regionData;
-            if (delayTicks <= 0L) {
-                entity.getScheduler().run(plugin, value -> task.run(), retiredTask);
-            }
-            else {
-                entity.getScheduler().runDelayed(plugin, value -> task.run(), retiredTask, delayTicks);
+            ScheduledTask scheduled = delayTicks <= 0L
+                    ? entity.getScheduler().run(plugin, value -> task.run(), retiredTask)
+                    : entity.getScheduler().runDelayed(plugin, value -> task.run(), retiredTask, delayTicks);
+            if (scheduled == null && retiredTask != null) {
+                retiredTask.run();
             }
         }
         else {

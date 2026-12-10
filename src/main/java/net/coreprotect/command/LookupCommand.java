@@ -307,7 +307,23 @@ public class LookupCommand {
             return null;
         }
         boolean boundedNear = nearCommand && !customNearScope;
-        if ((!boundedNear || !argAction.isEmpty()) && !hasLookupActionPermissions(player, argAction)) {
+        boolean implicitNearBlocks = false;
+        if (!hasContainer && argAction.isEmpty() && !hasDefaultLookupPermissions(player)) {
+            if (!player.hasPermission("coreprotect.lookup.block") && (!boundedNear || player.isPermissionSet("coreprotect.lookup.block"))) {
+                emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+                return null;
+            }
+            implicitNearBlocks = boundedNear;
+            argAction.add(LookupActions.BLOCK_BREAK);
+            argAction.add(LookupActions.BLOCK_PLACE);
+        }
+        if (hasContainer && argAction.isEmpty()) {
+            if (!player.hasPermission("coreprotect.lookup.block")) {
+                emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+                return null;
+            }
+        }
+        else if (!hasResolvedActionPermissions(player, argAction, implicitNearBlocks)) {
             emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
             return null;
         }
@@ -452,7 +468,7 @@ public class LookupCommand {
             long now = System.currentTimeMillis() / 1000L;
             long timeStart = startTime > 0 ? now - startTime : 0;
             long timeEnd = endTime > 0 ? now - endTime : 0;
-            StandardLookupRequest.Filters filters = new StandardLookupRequest.Filters(rollbackusers, argBlocks, argExclude, argExcludeUsers, argAction, argEntityActionFilter, argFilters);
+            StandardLookupRequest.Filters filters = new StandardLookupRequest.Filters(rollbackusers, argBlocks, argExclude, argExcludeUsers, argAction, argEntityActionFilter, argFilters, implicitNearBlocks);
             StandardLookupRequest.Scope scope = new StandardLookupRequest.Scope(lo, x, y, z, wid, argWid, pendingWorldName, timeStart, timeEnd, argRadius);
             StandardLookupRequest.Origin origin = nearCommand ? StandardLookupRequest.Origin.NEAR
                     : permission ? StandardLookupRequest.Origin.LOOKUP : StandardLookupRequest.Origin.INSPECT;
@@ -572,12 +588,38 @@ public class LookupCommand {
                 || actions.contains(LookupActions.SESSION) || actions.contains(LookupActions.USERNAME) || actions.contains(LookupActions.SIGN);
     }
 
+    private static boolean hasDefaultLookupPermissions(CommandSender player) {
+        return player.hasPermission("coreprotect.lookup.block")
+                && player.hasPermission("coreprotect.lookup.container")
+                && player.hasPermission("coreprotect.lookup.item")
+                && player.hasPermission("coreprotect.lookup.click")
+                && player.hasPermission("coreprotect.lookup.kill")
+                && player.hasPermission("coreprotect.lookup.spawn");
+    }
+
+    public static boolean hasResolvedActionPermissions(CommandSender sender, List<Integer> actions, boolean implicitNearBlocks) {
+        if (sender == null || actions == null) {
+            return false;
+        }
+        if (actions.isEmpty()) {
+            return hasDefaultLookupPermissions(sender);
+        }
+        if (implicitNearBlocks && !sender.isPermissionSet("coreprotect.lookup.block") && actions.size() == 2
+                && actions.contains(LookupActions.BLOCK_BREAK) && actions.contains(LookupActions.BLOCK_PLACE)) {
+            return true;
+        }
+        return hasLookupActionPermissions(sender, actions);
+    }
+
     public static boolean hasLookupActionPermissions(CommandSender player, List<Integer> actions) {
         if (player == null || actions == null) {
             return false;
         }
+        if (actions.isEmpty()) {
+            return hasDefaultLookupPermissions(player);
+        }
         boolean inspectedContainer = actions.contains(LookupActions.INSPECT_CONTAINER);
-        boolean blocks = !isTextOrSessionLookup(actions) && (actions.isEmpty() || (inspectedContainer && actions.size() == 1)
+        boolean blocks = !isTextOrSessionLookup(actions) && ((inspectedContainer && actions.size() == 1)
                 || actions.contains(LookupActions.BLOCK_BREAK) || actions.contains(LookupActions.BLOCK_PLACE));
         if (blocks && !player.hasPermission("coreprotect.lookup.block")) {
             return false;
@@ -669,12 +711,12 @@ public class LookupCommand {
                 return false;
             }
             if (request.requiresLookupPermission) {
-                return player.hasPermission("coreprotect.lookup") && hasLookupActionPermissions(player, request.filters.actions);
+                return player.hasPermission("coreprotect.lookup") && hasResolvedActionPermissions(player, request.filters.actions, false);
             }
-            return request.filters.actions.isEmpty() || hasLookupActionPermissions(player, request.filters.actions);
+            return hasResolvedActionPermissions(player, request.filters.actions, request.filters.implicitNearBlocks);
         }
         String permission = request.origin == StandardLookupRequest.Origin.INSPECT ? "coreprotect.inspect" : "coreprotect.lookup";
-        return player.hasPermission(permission) && hasLookupActionPermissions(player, request.filters.actions);
+        return player.hasPermission(permission) && hasResolvedActionPermissions(player, request.filters.actions, false);
     }
 
     private static boolean requireInspectPermission(CommandSender player, Consumer<String> errorSink) {

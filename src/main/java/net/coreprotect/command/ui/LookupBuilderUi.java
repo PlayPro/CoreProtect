@@ -422,7 +422,7 @@ public final class LookupBuilderUi {
         boolean canInventory = player.hasPermission("coreprotect.lookup.inventory");
         boolean canItem = player.hasPermission("coreprotect.lookup.item");
 
-        if (canBlock || nearMode) {
+        if (canBlock || (nearMode && !player.isPermissionSet("coreprotect.lookup.block"))) {
             specs.add(new OptionSpec("", Phrase.build(Phrase.UI_MODE_ALL)));
         }
         if (canBlock) {
@@ -545,7 +545,7 @@ public final class LookupBuilderUi {
             rollbackState = "#restored";
         }
 
-        String action = filters != null ? formatActionString(filters.actions) : "";
+        String action = filters != null ? (filters.implicitNearBlocks ? "" : formatActionString(filters.actions)) : "";
         String include = filters != null ? formatTargets(filters.includedBlocks) : "";
         String exclude = filters != null ? formatExcluded(filters.excludedBlocks.keySet(), filters.excludedUsers, filters.actions) : "";
         String filter = (filters != null && filters.messages != null) ? String.join(",", filters.messages) : "";

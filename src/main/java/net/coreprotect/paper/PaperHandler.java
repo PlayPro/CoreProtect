@@ -12,6 +12,7 @@ import org.bukkit.Server;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
+import org.bukkit.block.Sign;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Firework;
@@ -237,6 +238,18 @@ public class PaperHandler extends PaperAdapter {
         }
     }
 
+    protected boolean isAdventureSupported() {
+        return supportsAdventure;
+    }
+
+    protected void disableAdventure() {
+        supportsAdventure = false;
+    }
+
+    protected String getLegacySignLine(Sign sign, int line) {
+        return super.getLine(sign, line);
+    }
+
     @Override
     public boolean sendComponent(CommandSender sender, String string, String bypass) {
         if (!supportsAdventure || sender == null || string == null) {
@@ -246,7 +259,7 @@ public class PaperHandler extends PaperAdapter {
             return PaperComponentChat.sendComponent(sender, string, bypass);
         }
         catch (LinkageError e) {
-            supportsAdventure = false;
+            disableAdventure();
             return false;
         }
         catch (UnsupportedOperationException e) {
@@ -263,7 +276,7 @@ public class PaperHandler extends PaperAdapter {
             return PaperComponentChat.sendMessage(sender, message);
         }
         catch (LinkageError e) {
-            supportsAdventure = false;
+            disableAdventure();
             return false;
         }
         catch (UnsupportedOperationException e) {
@@ -280,7 +293,7 @@ public class PaperHandler extends PaperAdapter {
             return PaperComponentChat.sendLink(sender, label, display, suffix, url);
         }
         catch (LinkageError e) {
-            supportsAdventure = false;
+            disableAdventure();
             return false;
         }
         catch (UnsupportedOperationException e) {

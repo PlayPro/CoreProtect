@@ -11,9 +11,18 @@ public class Paper_v1_17 extends PaperHandler {
         if (line < 0 || line >= 4) {
             return "";
         }
+        if (!isAdventureSupported()) {
+            return getLegacySignLine(sign, line);
+        }
 
-        // https://docs.adventure.kyori.net/serializer/
-        return LegacyComponentSerializer.legacySection().serialize(sign.line(line));
+        try {
+            // https://docs.adventure.kyori.net/serializer/
+            return LegacyComponentSerializer.legacySection().serialize(sign.line(line));
+        }
+        catch (LinkageError e) {
+            disableAdventure();
+            return getLegacySignLine(sign, line);
+        }
     }
 
 }

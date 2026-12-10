@@ -107,17 +107,17 @@ public class BukkitAdapter implements BukkitInterface {
     }
 
     private static final class Registry {
-        private static final AdapterRegistry<BukkitInterface> ADAPTERS = AdapterRegistry.<BukkitInterface>builder(BukkitAdapter::new)
-                .register(MinecraftVersion.of(26, 4), Bukkit_v26_4::new)
-                .register(MinecraftVersion.of(26, 3), Bukkit_v26_3::new)
-                .register(MinecraftVersion.of(26, 2), Bukkit_v26_2::new)
-                .register(MinecraftVersion.of(1, 21, 11), Bukkit_v1_21_11::new)
-                .register(MinecraftVersion.of(1, 21, 5), Bukkit_v1_21_5::new)
-                .register(MinecraftVersion.of(1, 21), Bukkit_v1_21::new)
-                .register(MinecraftVersion.of(1, 20), Bukkit_v1_20::new)
-                .register(MinecraftVersion.of(1, 19), Bukkit_v1_19::new)
-                .register(MinecraftVersion.of(1, 18), Bukkit_v1_18::new)
-                .register(MinecraftVersion.of(1, 17), Bukkit_v1_17::new)
+        private static final AdapterRegistry<BukkitInterface> ADAPTERS = AdapterRegistry.<BukkitInterface>builder(() -> (BukkitInterface) new BukkitAdapter())
+                .register(MinecraftVersion.of(26, 4), () -> (BukkitInterface) new Bukkit_v26_4())
+                .register(MinecraftVersion.of(26, 3), () -> (BukkitInterface) new Bukkit_v26_3())
+                .register(MinecraftVersion.of(26, 2), () -> (BukkitInterface) new Bukkit_v26_2())
+                .register(MinecraftVersion.of(1, 21, 11), () -> (BukkitInterface) new Bukkit_v1_21_11())
+                .register(MinecraftVersion.of(1, 21, 5), () -> (BukkitInterface) new Bukkit_v1_21_5())
+                .register(MinecraftVersion.of(1, 21), () -> (BukkitInterface) new Bukkit_v1_21())
+                .register(MinecraftVersion.of(1, 20), () -> (BukkitInterface) new Bukkit_v1_20())
+                .register(MinecraftVersion.of(1, 19), () -> (BukkitInterface) new Bukkit_v1_19())
+                .register(MinecraftVersion.of(1, 18), () -> (BukkitInterface) new Bukkit_v1_18())
+                .register(MinecraftVersion.of(1, 17), () -> (BukkitInterface) new Bukkit_v1_17())
                 .build();
     }
 

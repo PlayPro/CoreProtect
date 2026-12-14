@@ -759,7 +759,8 @@ public class ItemUtils {
         boolean customName = itemMeta.hasDisplayName();
         String displayName = customName ? itemMeta.getDisplayName() : BukkitAdapter.ADAPTER.getItemName(itemMeta);
         List<String> enchantments = ItemMetaHandler.getEnchantments(itemMeta);
-        if (displayName.isEmpty() && enchantments.isEmpty()) {
+        String slimefunId = SlimefunItemId.fromMeta(itemMeta);
+        if (displayName.isEmpty() && enchantments.isEmpty() && slimefunId == null) {
             return "";
         }
 
@@ -774,6 +775,9 @@ public class ItemUtils {
 
         for (String enchantment : enchantments) {
             message.append('\n').append(enchantment);
+        }
+        if (slimefunId != null) {
+            message.append('\n').append(Color.GREY).append("Slimefun ID: ").append(slimefunId);
         }
         return message.toString();
     }

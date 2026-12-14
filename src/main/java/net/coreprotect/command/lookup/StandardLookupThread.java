@@ -87,6 +87,10 @@ import net.coreprotect.utility.LookupThrottle;
 
 public class StandardLookupThread implements Runnable {
     private static final int SUMMARY_QUERY_TIMEOUT_SECONDS = 30;
+    // IDs live inside serialized metadata, so there is no portable SQL predicate.
+    // Fail closed on broad searches rather than silently returning incomplete results.
+    private static final int SLIMEFUN_SCAN_LIMIT = 2000;
+    private static final int SLIMEFUN_SCAN_BATCH = 100;
     private static final AtomicBoolean SUMMARY_LOOKUP_ACTIVE = new AtomicBoolean(false);
     private static final DecimalFormatSymbols ROOT_DECIMAL_SYMBOLS = DecimalFormatSymbols.getInstance(Locale.ROOT);
     private static final ThreadLocal<DecimalFormat> COORDINATE_DECIMAL_FORMAT = ThreadLocal.withInitial(() -> new DecimalFormat("#.##", ROOT_DECIMAL_SYMBOLS));
@@ -338,7 +342,44 @@ public class StandardLookupThread implements Runnable {
                             && (previousCursor.getLookupBranch() < 0 || previousCursor.getLookupBranch() == branch);
                     LookupCursor cursor = consecutiveDetailCursor ? previousCursor : null;
 
-                    if (cursor != null && cursor.getTotalRows() >= 0L) {
+                    if (request.filters.slimefunId != null) {
+                        long candidates = Lookup.countLookupRows(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
+                        if (candidates > SLIMEFUN_SCAN_LIMIT) {
+                            deliverError(Color.DARK_AQUA + "CoreProtect " + Color.WHITE
+                                    + "- Slimefun search exceeds " + SLIMEFUN_SCAN_LIMIT + " candidate records; narrow the time, user, radius or material.");
+                            return;
+                        }
+                        List<String[]> matches = new ArrayList<>();
+                        rows = 0L;
+                        for (int offset = 0; offset < candidates; offset += SLIMEFUN_SCAN_BATCH) {
+                            if (!senderConnection.isConnected() || !CoreProtectRuntime.canAcquireActiveUnscopedRead()) {
+                                return;
+                            }
+                            List<String[]> candidatesList = ConfigHandler.databaseType.isColumnar()
+                                    ? Lookup.performLookupPage(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, offset, SLIMEFUN_SCAN_BATCH, candidates, null, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true).getRows()
+                                    : Lookup.performPartialLookup(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, offset, SLIMEFUN_SCAN_BATCH, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
+                            if (candidatesList == null || candidatesList.size() != Math.min(SLIMEFUN_SCAN_BATCH, candidates - offset)) {
+                                deliverError(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- Search changed while reading; please retry.");
+                                return;
+                            }
+                            for (String[] candidate : candidatesList) {
+                                if (!senderConnection.isConnected() || !CoreProtectRuntime.canAcquireActiveUnscopedRead()) {
+                                    return;
+                                }
+                                if (matchesSlimefunId(candidate, request.filters.slimefunId)) {
+                                    if (rows >= pageStart && rows < pageStart + displayResults) {
+                                        matches.add(candidate);
+                                    }
+                                    rows++;
+                                }
+                            }
+                        }
+                        rowData[4] = rows;
+                        lookupPage = new LookupPage(rows, matches);
+                        cursor = null;
+                        checkRows = false;
+                    }
+                    else if (cursor != null && cursor.getTotalRows() >= 0L) {
                         rowData = previousSession.rowCounts();
                         oldestResultTime = previousSession.oldestResultTime();
                         rows = cursor.getTotalRows();
@@ -957,9 +998,10 @@ public class StandardLookupThread implements Runnable {
     private void deliverError(String message) {
         if (dialogMode) {
             Player targetPlayer = (Player) player;
-            UiFilterDraft fallbackDraft = sourceDraft != null ? sourceDraft : LookupBuilderUi.draftFromRequest(request);
+            UiFilterDraft fallbackDraft = request.filters.slimefunId != null ? null
+                    : sourceDraft != null ? sourceDraft : LookupBuilderUi.draftFromRequest(request);
             LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () -> {
-                if (sourceDraft != null) {
+                if (sourceDraft != null && request.filters.slimefunId == null) {
                     LookupBuilderUi.open(targetPlayer, commandLabel, sourceDraft, message);
                 }
                 else {
@@ -992,6 +1034,22 @@ public class StandardLookupThread implements Runnable {
                 UiAction.callback((clicker, ignored) -> TeleportCommand.teleportFromUi(clicker, commandLabel, wid, tx, dataY, tz)));
         String suffixMarkup = trailing.isEmpty() ? null : Color.GREY + Color.ITALIC + trailing;
         return UiBodyLine.of(Color.WHITE + safePad + Color.GREY + "^ ", null, Collections.singletonList(coordAction), suffixMarkup);
+    }
+
+    static boolean matchesSlimefunId(String[] row, String expectedId) {
+        if (row == null || row.length <= 11 || row[11] == null || expectedId == null) {
+            return false;
+        }
+        try {
+            int type = Integer.parseInt(row[5]);
+            int amount = Integer.parseInt(row[10]);
+            ItemStack item = ItemUtils.getItemStack(row[11].getBytes(StandardCharsets.ISO_8859_1), type, amount);
+            return item != null && item.hasItemMeta()
+                    && net.coreprotect.utility.SlimefunItemId.matches(item.getItemMeta(), expectedId);
+        }
+        catch (NumberFormatException e) {
+            throw new IllegalStateException("Invalid item lookup row", e);
+        }
     }
 
     static Integer makeGivableLookupItem(byte[] metadata, int dtype, int amount, Material fallbackMaterial) {

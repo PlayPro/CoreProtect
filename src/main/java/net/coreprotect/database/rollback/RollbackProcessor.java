@@ -3,12 +3,14 @@ package net.coreprotect.database.rollback;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -33,6 +35,7 @@ import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
+import net.coreprotect.consumer.Consumer;
 import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.rollback.RollbackBlockHandler.BlockReplayResult;
 import net.coreprotect.database.rollback.RollbackUtil.ContainerReplayResult;
@@ -44,6 +47,8 @@ import net.coreprotect.model.rollback.RollbackUpdateTargets;
 import net.coreprotect.model.item.ItemTransactionActions;
 import net.coreprotect.model.item.InventorySources;
 import net.coreprotect.paper.PaperAdapter;
+import net.coreprotect.slimefun.LegacyMachineRollback;
+import net.coreprotect.slimefun.MachineBreakSnapshot;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.EntitySpawnTracking;
@@ -60,6 +65,10 @@ public class RollbackProcessor extends Queue {
         if (blockData instanceof Powerable && blockData.getMaterial() == Material.NOTE_BLOCK) {
             ((Powerable) blockData).setPowered(false);
         }
+    }
+
+    private static String machineLocationKey(Object[] row) {
+        return row[3] + "," + row[4] + "," + row[5];
     }
 
     private static boolean isEntityPlacementMaterial(Material material) {
@@ -121,6 +130,33 @@ public class RollbackProcessor extends Queue {
                 data.clear();
             }
 
+            // Machine records must not be mixed with vanilla block/container
+            // replay at the same coordinates. In particular a later buffered
+            // vanilla block write must not overwrite a restored machine.
+            Set<String> machineLocations = new HashSet<>();
+            Map<String, Integer> blockRowsPerLocation = new HashMap<>();
+            if (preview == 0) {
+                for (Object[] row : data) {
+                    String key = machineLocationKey(row);
+                    blockRowsPerLocation.merge(key, 1, Integer::sum);
+                    if (row[12] instanceof byte[]) {
+                        List<Object> savedMeta = RollbackUtil.deserializeMetadata((byte[]) row[12]);
+                        if (savedMeta != null && savedMeta.stream().anyMatch(MachineBreakSnapshot::isMetadataEntry)) {
+                            machineLocations.add(key);
+                        }
+                    }
+                }
+                if (!inventoryRollback && !machineLocations.isEmpty()) {
+                    // These are vanilla container transactions, not BlockMenu
+                    // history. Applying them to a Slimefun backing block is unsafe.
+                    int previousSize = itemData.size();
+                    itemData.removeIf(row -> machineLocations.contains(machineLocationKey(row)));
+                    if (itemData.size() != previousSize) {
+                        Bukkit.getLogger().warning("CoreProtect skipped vanilla container records at captured Slimefun machine locations; BlockMenu transactions are not supported.");
+                    }
+                }
+            }
+
             // Process blocks
             for (Object[] row : data) {
                 int rowX = (Integer) row[3];
@@ -139,6 +175,51 @@ public class RollbackProcessor extends Queue {
                 List<Object> meta = null;
                 if (rowMeta != null) {
                     meta = RollbackUtil.deserializeMetadata(rowMeta);
+                }
+                String machineKey = preview == 0 ? machineLocationKey(row) : null;
+                if (preview == 0 && machineLocations.contains(machineKey)) {
+                    long machineEntries = meta == null ? 0 : meta.stream().filter(MachineBreakSnapshot::isMetadataEntry).count();
+                    Object machineMeta = machineEntries == 1 ? meta.stream().filter(MachineBreakSnapshot::isMetadataEntry).findFirst().orElse(null) : null;
+                    if (blockRowsPerLocation.get(machineKey) != 1 || machineMeta == null) {
+                        if (machineEntries > 0) {
+                            Bukkit.getLogger().warning("CoreProtect skipped Slimefun machine at " + bukkitRollbackWorld.getName() + ":" + machineKey
+                                    + ": multiple block records or invalid snapshots; narrow the rollback time.");
+                        }
+                        continue;
+                    }
+                    if (rollbackType != 0 || rowAction != LookupActions.BLOCK_BREAK || rowRolledBack != 0) {
+                        Bukkit.getLogger().warning("CoreProtect skipped Slimefun machine at " + bukkitRollbackWorld.getName() + ":" + machineKey
+                                + ": only rollback of a captured player break is supported.");
+                        continue;
+                    }
+                    if (ConfigHandler.isFolia || Consumer.isPersistenceHalted() || !clearInventories) {
+                        Bukkit.getLogger().warning("CoreProtect skipped Slimefun machine at " + bukkitRollbackWorld.getName() + ":" + machineKey
+                                + ": Folia, halted persistence or disabled rollback-items is not supported.");
+                        continue;
+                    }
+                    try {
+                        Block block = bukkitRollbackWorld.getBlockAt(rowX, rowY, rowZ);
+                        BlockData machineBlockData = blockDataCache.getParsedBlockData(blockDataString);
+                        if (machineBlockData == null) {
+                            machineBlockData = blockDataCache.getDefaultBlockData(rowTypeRaw);
+                        }
+                        if (rowType == null || machineBlockData == null || machineBlockData.getMaterial() != rowType) {
+                            throw new IllegalStateException("recorded block type and block data do not match");
+                        }
+                        LegacyMachineRollback.restore(Bukkit.getPluginManager().getPlugin("Slimefun"), block, machineBlockData, machineMeta);
+                        Queue.queueRollbackUpdate(finalUserString, null, List.<Object[]>of(row), Process.ROLLBACK_UPDATE, rollbackType);
+                        counters.addBlocks(1);
+                        if (snapshotBuilder != null) {
+                            snapshotBuilder.recordRows(RollbackUpdateTargets.BLOCK, List.<Object[]>of(row));
+                        }
+                    }
+                    catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                        Throwable cause = e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null ? e.getCause() : e;
+                        Bukkit.getLogger().warning("CoreProtect could not restore Slimefun machine at " + bukkitRollbackWorld.getName() + ":" + machineKey
+                                + ": " + cause.getClass().getSimpleName() + ": " + String.valueOf(cause.getMessage())
+                                + ". Inspect the location before retrying; a partial restore may remain.");
+                    }
+                    continue;
                 }
 
                 BlockData blockData = blockDataCache.getParsedBlockData(blockDataString);

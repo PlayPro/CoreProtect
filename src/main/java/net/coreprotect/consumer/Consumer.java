@@ -396,6 +396,11 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     }
 
     public static void initialize() {
+        // Re-enabling the same plugin instance must never replace an old queue
+        // while its consumer is still running or its records remain unwritten.
+        if (isRunning() || hasPendingConsumerData()) {
+            throw new IllegalStateException("Cannot initialize CoreProtect: the previous consumer is still running or has pending data. Restart only after investigating the failed shutdown.");
+        }
         synchronized (rollbackPurgeGate) {
             persistenceHalted = false;
             pendingRollbackPublications = 0;
@@ -421,6 +426,10 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         resetSqliteCheckpointTimer();
         DuckDBRecovery.reset();
         synchronized (Queue.class) {
+            // Check again under the queue lock before replacing any records.
+            if (isRunning() || hasPendingConsumerData()) {
+                throw new IllegalStateException("Cannot replace a running or non-empty CoreProtect consumer queue.");
+            }
             Consumer.consumer.put(0, new ArrayList<>());
             Consumer.consumer.put(1, new ArrayList<>());
             synchronized (Consumer.consumer_id) {

@@ -1,6 +1,7 @@
 package net.coreprotect.consumer.process;
 
 import net.coreprotect.database.ConsumerWriteBatch;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -39,6 +40,12 @@ class BlockBreakProcess {
             }
             boolean matchingMaterial = blockType == null || blockType == block.getType();
             List<Object> meta = matchingMaterial ? BlockUtils.processMeta(block) : null;
+            Map<Integer, Object> consumerObjects = Consumer.consumerObjects.get(processId);
+            Object detail = consumerObjects != null ? QueuePayload.detail(consumerObjects.get(id)) : null;
+            if (detail instanceof net.coreprotect.slimefun.MachineBreakSnapshot && matchingMaterial) {
+                meta = meta == null ? new ArrayList<>() : new ArrayList<>(meta);
+                meta.add(((net.coreprotect.slimefun.MachineBreakSnapshot) detail).metadataEntry());
+            }
             if (blockType != null && matchingMaterial
                     && (block instanceof Skull || (block instanceof WorldEditBlockState && BlockUtils.isSkull(blockType)))) {
                 SkullBreakLogger.log(preparedStmt, preparedStmtSkulls, batchCount, user, block, meta, blockData);

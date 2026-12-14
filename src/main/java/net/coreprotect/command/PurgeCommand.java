@@ -176,6 +176,11 @@ public class PurgeCommand {
             }
             String argument = token.toLowerCase(Locale.ROOT);
 
+            // An ID lookup filter must never be ignored by a destructive purge,
+            // even when it follows a comma-separated material list.
+            if (argument.startsWith("sf:")) {
+                return token;
+            }
             if (argument.equals("#optimize")) {
                 continue;
             }

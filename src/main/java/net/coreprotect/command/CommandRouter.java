@@ -55,6 +55,8 @@ public final class CommandRouter {
                 (sender, command, label, fullArgs) -> InspectCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.inspect"), fullArgs)));
         router.register(new SimpleSubcommand("lookup", Set.of("l"), "coreprotect.lookup",
                 (sender, command, label, fullArgs) -> LookupCommand.runCommand(sender, command, label, sender.hasPermission("coreprotect.lookup"), fullArgs)));
+        router.register(new SimpleSubcommand("sfmachine", Collections.emptySet(), "coreprotect.lookup",
+                (sender, command, label, fullArgs) -> SlimefunMachineCommand.run(sender, label, fullArgs)));
         router.register(new PageSubcommand());
         router.register(new NearSubcommand());
         router.register(new SimpleSubcommand("teleport", Set.of("tp"), "coreprotect.teleport",

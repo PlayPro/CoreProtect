@@ -86,6 +86,51 @@ To support the project and obtain a donation key, visit [coreprotect.net/donate]
 * Developer and networking API support.
 * *...and much more!*
 
+## Finding item transactions
+
+On a compatible Paper server and client, `/co lookup` opens the lookup builder and
+`#ui` requests the interactive results interface. The `command-ui` setting must
+be enabled for the default UI; unsupported servers and clients use chat instead.
+Use an item or container action and a time range to narrow the results. Hover over
+an item result to see its recorded metadata. When recorded metadata contains the
+Slimefun `slimefun:slimefun_item` identifier, its ID is included in that tooltip.
+This is read-only and also works when Slimefun is not installed.
+
+To find recorded Slimefun item transactions by exact ID, for example:
+
+```
+/co lookup u:Steve t:7d a:item sf:ELECTRIC_MOTOR #ui
+/co lookup u:Steve t:7d a:container sf:ELECTRIC_MOTOR #ui
+```
+
+`sf:` is case-insensitive and requires a time range and an item, container or
+inventory action. Normal lookup permissions and scope requirements still apply.
+The filter scans recorded item metadata rather than an index; it refuses searches
+with more than 2,000 candidate records. Narrow the user, time, radius or vanilla
+material filter if necessary. Each page reruns the scan, so concurrent changes
+can affect results during or between scans. Summary/count, filter editing in the result UI, and
+rollback/restore shortcuts are disabled for these searches. The `sf:` filter is
+lookup-only and cannot be used to select a rollback.
+
+Records without a readable identifier in their saved metadata cannot be matched.
+To inspect a loaded Slimefun BlockMenu's **current** stored slots, look at the
+machine and use `/co sfmachine` or `/co sfmachine ELECTRIC_MOTOR` to filter by
+ID. This requires `coreprotect.lookup`, `coreprotect.lookup.container` and
+`coreprotect.inspect`. The command is read-only; it does not provide machine
+transaction history. An experimental block rollback path can attempt to restore
+certain legacy machines captured before a direct player break. It is unverified
+on a real server, has significant restrictions, and may duplicate dropped items
+or leave a partially restored machine if it fails. Do not use it in production.
+Universal menus, addon-specific storage and unrecorded events are not covered.
+See the [Slimefun validation checklist](docs/slimefun-lookup.md) for details.
+
+CoreProtect attempts to drain pending logs when disabled. Re-enabling the same
+plugin instance refuses to replace a still-running or nonempty consumer queue.
+A failed database connection, timeout, or a third-party reload that discards a
+classloader can still lose unwritten in-memory data; PlugMan compatibility and
+lossless persistence are not guaranteed. Use a normal server restart and verified
+backups for production.
+
 ## What does it log?
 
 ### Blocks and World Changes

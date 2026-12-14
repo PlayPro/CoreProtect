@@ -1,17 +1,34 @@
 package net.coreprotect.database.clickhouse;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
+
+import com.clickhouse.client.api.ServerException;
+
+import net.coreprotect.utility.Throwables;
 
 final class ClickHouseStorageIdentity {
 
-    private final UUID datasetId;
+    private static final int UNKNOWN_IDENTIFIER_ERROR = 47;
 
-    private ClickHouseStorageIdentity(UUID datasetId) {
-        this.datasetId = datasetId;
+    private final UUID datasetId;
+    private final UUID producerId;
+    private final int schemaVersion;
+
+    private ClickHouseStorageIdentity(UUID datasetId, UUID producerId, int schemaVersion) {
+        this.datasetId = Objects.requireNonNull(datasetId, "datasetId");
+        this.producerId = Objects.requireNonNull(producerId, "producerId");
+        this.schemaVersion = schemaVersion;
+    }
+
+    public static UUID producerIdFor(UUID datasetId) {
+        return UUID.nameUUIDFromBytes(("coreprotect-clickhouse-producer-v1:" + Objects.requireNonNull(datasetId, "datasetId")).getBytes(StandardCharsets.UTF_8));
     }
 
     static ClickHouseStorageIdentity loadOrCreate(Connection connection, String database, String prefix) throws SQLException {
@@ -20,7 +37,8 @@ final class ClickHouseStorageIdentity {
         ClickHouseStorageIdentity identity = read(connection, table);
         if (identity == null) {
             UUID datasetId = readTableUuid(connection, database, tableName);
-            insert(connection, table, datasetId);
+            UUID producerId = producerIdFor(datasetId);
+            insert(connection, table, datasetId, producerId);
             identity = read(connection, table);
         }
         if (identity == null) {
@@ -37,7 +55,48 @@ final class ClickHouseStorageIdentity {
         return datasetId;
     }
 
+    UUID getProducerId() {
+        return producerId;
+    }
+
+    int getSchemaVersion() {
+        return schemaVersion;
+    }
+
     private static ClickHouseStorageIdentity read(Connection connection, String table) throws SQLException {
+        String sql = "SELECT dataset_id,producer_id,schema_version FROM " + table
+                + " GROUP BY dataset_id,producer_id,schema_version LIMIT 2";
+        try (PreparedStatement statement = connection.prepareStatement(sql); ResultSet resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                return null;
+            }
+            UUID datasetId = UUID.fromString(resultSet.getString(1));
+            String rawProducerId = resultSet.getString(2);
+            UUID producerId = rawProducerId == null ? new UUID(0L, 0L) : UUID.fromString(rawProducerId);
+            int schemaVersion = resultSet.getInt(3);
+            if (resultSet.next()) {
+                throw new SQLException("ClickHouse storage metadata contains conflicting identities or schema versions");
+            }
+            if (schemaVersion != ClickHouseSchema.V5 && schemaVersion != ClickHouseSchema.VERSION) {
+                throw new SQLException("Unsupported ClickHouse schema version " + schemaVersion + " (expected " + ClickHouseSchema.VERSION + ")");
+            }
+            if (producerId.getMostSignificantBits() == 0L && producerId.getLeastSignificantBits() == 0L) {
+                if (schemaVersion == ClickHouseSchema.VERSION) {
+                    throw new SQLException("ClickHouse storage metadata requires a non-zero producer_id for schema version " + ClickHouseSchema.VERSION);
+                }
+                producerId = producerIdFor(datasetId);
+            }
+            return new ClickHouseStorageIdentity(datasetId, producerId, schemaVersion);
+        }
+        catch (SQLException exception) {
+            if (!isMissingProducerColumn(exception)) {
+                throw exception;
+            }
+            return readV5(connection, table);
+        }
+    }
+
+    private static ClickHouseStorageIdentity readV5(Connection connection, String table) throws SQLException {
         String sql = "SELECT dataset_id,schema_version FROM " + table
                 + " GROUP BY dataset_id,schema_version LIMIT 2";
         try (PreparedStatement statement = connection.prepareStatement(sql); ResultSet resultSet = statement.executeQuery()) {
@@ -49,11 +108,27 @@ final class ClickHouseStorageIdentity {
             if (resultSet.next()) {
                 throw new SQLException("ClickHouse storage metadata contains conflicting identities or schema versions");
             }
-            if (schemaVersion != ClickHouseSchema.VERSION) {
+            if (schemaVersion != ClickHouseSchema.V5) {
                 throw new SQLException("Unsupported ClickHouse schema version " + schemaVersion + " (expected " + ClickHouseSchema.VERSION + ")");
             }
-            return new ClickHouseStorageIdentity(datasetId);
+            return new ClickHouseStorageIdentity(datasetId, producerIdFor(datasetId), schemaVersion);
         }
+    }
+
+    private static boolean isMissingProducerColumn(SQLException failure) {
+        return Throwables.anyMatch(failure, cause -> {
+            int code = cause instanceof ServerException ? ((ServerException) cause).getCode()
+                    : cause instanceof SQLException ? ((SQLException) cause).getErrorCode() : 0;
+            String message = cause.getMessage();
+            String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+            if (code == UNKNOWN_IDENTIFIER_ERROR && (lower.contains("producer_id") || lower.isEmpty())) {
+                return true;
+            }
+            if (lower.contains("unknown expression") && lower.contains("producer_id")) {
+                return true;
+            }
+            return lower.contains("missing column") && lower.contains("producer_id");
+        });
     }
 
     private static UUID readTableUuid(Connection connection, String database, String tableName) throws SQLException {
@@ -77,12 +152,13 @@ final class ClickHouseStorageIdentity {
         }
     }
 
-    private static void insert(Connection connection, String table, UUID datasetId) throws SQLException {
+    private static void insert(Connection connection, String table, UUID datasetId, UUID producerId) throws SQLException {
         String sql = "INSERT INTO " + table
-                + " (dataset_id,schema_version,created_at) VALUES (?,?,now64(3, 'UTC'))";
+                + " (dataset_id,producer_id,schema_version,created_at) VALUES (?,?,?,now64(3, 'UTC'))";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setObject(1, datasetId);
-            statement.setInt(2, ClickHouseSchema.VERSION);
+            statement.setObject(2, producerId);
+            statement.setInt(3, ClickHouseSchema.VERSION);
             statement.execute();
         }
     }

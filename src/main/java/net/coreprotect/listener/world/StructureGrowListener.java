@@ -18,6 +18,9 @@ import org.bukkit.event.world.StructureGrowEvent;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.consumer.Queue;
+import net.coreprotect.database.BlockLookup;
+import net.coreprotect.paper.PaperAdapter;
+import net.coreprotect.utility.BlockUtils;
 
 public final class StructureGrowListener extends Queue implements Listener {
 
@@ -52,21 +55,35 @@ public final class StructureGrowListener extends Queue implements Listener {
             if ((tree == 1 && Config.getConfig(world).TREE_GROWTH) || (tree == 0 && Config.getConfig(world).MUSHROOM_GROWTH)) {
                 Player player = event.getPlayer();
                 Location location = event.getLocation();
+                if (PaperAdapter.ADAPTER != null && !PaperAdapter.ADAPTER.isOwnedByCurrentRegion(world, location.getBlockX() >> 4, location.getBlockZ() >> 4)) {
+                    return;
+                }
+                BlockState originState = world.getBlockAt(location).getState();
                 if (player != null) {
                     user = player.getName();
                 }
+                else {
+                    String cachedUser = BlockLookup.whoPlacedCache(originState);
+                    if (!cachedUser.isEmpty()) {
+                        user = cachedUser;
+                    }
+                }
 
-                List<BlockState> structureBlocks = new ArrayList<>(blocks);
-                structureBlocks.removeIf(replacedBlock -> replacedBlock.getY() > location.getBlockY());
-                for (int i = 0; i < structureBlocks.size(); i++) {
-                    BlockState replacedBlock = structureBlocks.get(i);
-                    structureBlocks.set(i, replacedBlock.getBlock().getState());
+                List<BlockState> structureBlocks = new ArrayList<>(blocks.size());
+                for (BlockState changedBlock : blocks) {
+                    if (PaperAdapter.ADAPTER != null && !PaperAdapter.ADAPTER.isOwnedByCurrentRegion(world, changedBlock.getX() >> 4, changedBlock.getZ() >> 4)) {
+                        continue;
+                    }
+                    BlockState original = changedBlock.getBlock().getState();
+                    if (!BlockUtils.isAir(original.getType())) {
+                        structureBlocks.add(original);
+                    }
                 }
 
                 int replacedListSize = structureBlocks.size();
                 structureBlocks.addAll(blocks);
 
-                Queue.queueStructureGrow(user, world.getBlockAt(location).getState(), structureBlocks, replacedListSize);
+                Queue.queueStructureGrow(user, originState, structureBlocks, replacedListSize);
             }
         }
     }

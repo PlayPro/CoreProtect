@@ -1,8 +1,11 @@
 package net.coreprotect.database.clickhouse;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLDataException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.SQLException;
 import java.util.Map;
 import java.util.Objects;
@@ -17,18 +20,29 @@ final class ClickHouseIdentityReservation {
 
     private static final String CLAIM_ORDER = "_block_number,block_start,toString(writer_id)";
 
-    private static final long BLOCK_SIZE = 4_096L;
+    static final long BLOCK_SIZE = 4_096L;
     private static final long RESERVATION_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     private final ClickHouseJdbc jdbc;
+    private final ClickHouseWriterRegistration writerRegistration;
     private final String table;
     private final UUID writerId;
     private final Map<String, Sequence> sequences = new ConcurrentHashMap<>();
 
     ClickHouseIdentityReservation(ClickHouseJdbc jdbc, String database, String prefix, UUID writerId) {
+        this(jdbc, database, prefix, writerId, null, false);
+    }
+
+    ClickHouseIdentityReservation(ClickHouseJdbc jdbc, String database, String prefix, UUID writerId, ClickHouseWriterRegistration writerRegistration) {
+        this(jdbc, database, prefix, writerId, Objects.requireNonNull(writerRegistration, "writerRegistration"), true);
+    }
+
+    private ClickHouseIdentityReservation(ClickHouseJdbc jdbc, String database, String prefix, UUID writerId,
+            ClickHouseWriterRegistration writerRegistration, boolean unused) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
         this.writerId = Objects.requireNonNull(writerId, "writerId");
-        table = ClickHouseIdentifiers.qualified(database, prefix + "identity_reservation");
+        this.writerRegistration = writerRegistration;
+        table = ClickHouseIdentifiers.qualified(database, prefix, "identity_reservation");
     }
 
     long next(String sequence) throws SQLException {
@@ -111,9 +125,9 @@ final class ClickHouseIdentityReservation {
                 if (!resultSet.next()) {
                     return null;
                 }
-                UUID owner = parseWriterId(prefix + rowId, resultSet.getString(1).substring(prefix.length()));
+                UUID owner = userOwner(resultSet.getString(1).substring(prefix.length()));
                 if (resultSet.next()) {
-                    throw new SQLException("ClickHouse user identity " + rowId + " is already claimed by multiple UUIDs");
+                    throw new SQLIntegrityConstraintViolationException("ClickHouse user identity " + rowId + " is already claimed by multiple UUIDs");
                 }
                 return owner;
             }
@@ -156,7 +170,7 @@ final class ClickHouseIdentityReservation {
                 }
                 long blockStart = resultSet.getLong(1);
                 if (blockStart < 0 || blockStart > Long.MAX_VALUE - BLOCK_SIZE) {
-                    throw new SQLException("ClickHouse identity reservation for " + sequence + " exceeds the supported range");
+                    throw new SQLDataException("ClickHouse identity reservation for " + sequence + " exceeds the supported range");
                 }
                 return blockStart + BLOCK_SIZE;
             }
@@ -184,12 +198,17 @@ final class ClickHouseIdentityReservation {
 
     private void claimCanonical(String sequence, long blockStart, UUID ownerId, long deadline) throws SQLException {
         String sql = "INSERT INTO " + table + " (sequence,block_start,writer_id) VALUES (?,?,?)";
-        try (Connection connection = jdbc.openAuxiliaryConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            setQueryTimeout(statement, deadline, sequence);
-            statement.setString(1, sequence);
-            statement.setLong(2, blockStart);
-            statement.setObject(3, ownerId);
-            statement.execute();
+        try (Connection connection = jdbc.openAuxiliaryConnection()) {
+            if (writerRegistration != null) {
+                writerRegistration.verifyWriteOwnership(connection);
+            }
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                setQueryTimeout(statement, deadline, sequence);
+                statement.setString(1, sequence);
+                statement.setLong(2, blockStart);
+                statement.setObject(3, ownerId);
+                statement.execute();
+            }
         }
     }
 
@@ -210,12 +229,21 @@ final class ClickHouseIdentityReservation {
         return "argMin(" + column + ",(" + CLAIM_ORDER + "))";
     }
 
+    static UUID userOwner(String identity) {
+        try {
+            return UUID.fromString(identity);
+        }
+        catch (IllegalArgumentException exception) {
+            return UUID.nameUUIDFromBytes(("coreprotect:legacy-user:" + identity).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
     private static UUID parseWriterId(String sequence, String value) throws SQLException {
         try {
             return UUID.fromString(value);
         }
         catch (IllegalArgumentException | NullPointerException exception) {
-            throw new SQLException("ClickHouse identity reservation for " + sequence + " has an invalid writer ID", exception);
+            throw new SQLDataException("ClickHouse identity reservation for " + sequence + " has an invalid writer ID", exception);
         }
     }
 

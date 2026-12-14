@@ -21,6 +21,7 @@ public class ContainerResult implements CoreProtectResult {
     private final byte[] metadata;
     private final int action;
     private final int rolledBack;
+    private final String containerType;
 
     /**
      * Creates a new ContainerResult with the specified parameters.
@@ -40,6 +41,28 @@ public class ContainerResult implements CoreProtectResult {
      */
     public ContainerResult(long time, String username, String world, int x, int y, int z,
                            int type, int data, int amount, byte[] metadata, int action, int rolledBack) {
+        this(time, username, world, x, y, z, type, data, amount, metadata, action, rolledBack, null);
+    }
+
+    /**
+     * Creates a new ContainerResult with the specified parameters including optional container type metadata.
+     *
+     * @param time          The timestamp in seconds
+     * @param username      The username of the player who performed the action
+     * @param world         The world name where the action occurred
+     * @param x             The X coordinate
+     * @param y             The Y coordinate
+     * @param z             The Z coordinate
+     * @param type          The material type ID
+     * @param data          The data value
+     * @param amount        The amount of items
+     * @param metadata      The item metadata
+     * @param action        The action ID
+     * @param rolledBack    Whether the action has been rolled back
+     * @param containerType The container type identifier, or null when unavailable
+     */
+    public ContainerResult(long time, String username, String world, int x, int y, int z,
+                           int type, int data, int amount, byte[] metadata, int action, int rolledBack, String containerType) {
         this.time = time;
         this.username = username != null ? username : "";
         this.world = world != null ? world : "";
@@ -52,6 +75,7 @@ public class ContainerResult implements CoreProtectResult {
         this.metadata = metadata != null ? metadata.clone() : null;
         this.action = action;
         this.rolledBack = rolledBack;
+        this.containerType = containerType;
     }
 
     /**
@@ -160,6 +184,15 @@ public class ContainerResult implements CoreProtectResult {
      */
     public boolean isRolledBack() {
         return rolledBack == 1 || rolledBack == 3;
+    }
+
+    /**
+     * Gets the container type identifier when known (for example, tracked entity containers).
+     *
+     * @return The container type identifier, or null when unavailable
+     */
+    public String getContainerType() {
+        return containerType;
     }
 
     /**

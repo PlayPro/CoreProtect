@@ -19,6 +19,12 @@ public interface SpigotInterface {
 
     public void sendComponent(CommandSender sender, String string, String bypass);
 
+    public void sendMessage(CommandSender sender, String message);
+
+    public void sendLink(CommandSender sender, String label, String display, String url);
+
+    public void sendLink(CommandSender sender, String label, String display, String suffix, String url);
+
     public boolean setVillagerReputations(Villager villager, List<?> reputations);
 
     public Object getVillagerGossipDecayTime(Villager villager);

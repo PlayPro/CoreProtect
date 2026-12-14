@@ -23,8 +23,8 @@ public class ItemResult implements CoreProtectResult {
 
     public ItemResult(long time, String username, String world, int x, int y, int z, int type, int amount, byte[] metadata, int actionId, int rolledBack) {
         this.time = time;
-        this.username = username;
-        this.world = world;
+        this.username = username == null ? "" : username;
+        this.world = world == null ? "" : world;
         this.x = x;
         this.y = y;
         this.z = z;
@@ -76,7 +76,7 @@ public class ItemResult implements CoreProtectResult {
     }
 
     public boolean isRolledBack() {
-        return rolledBack == 1 || rolledBack == 3;
+        return rolledBack == 2 || rolledBack == 3;
     }
 
     public String worldName() {

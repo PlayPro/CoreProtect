@@ -2,6 +2,7 @@ package net.coreprotect.paper;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -14,6 +15,7 @@ import org.bukkit.block.Sign;
 import org.bukkit.block.Skull;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Firework;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Villager;
@@ -24,6 +26,9 @@ import org.bukkit.plugin.Plugin;
 
 import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.utility.AdapterRegistry;
+import net.coreprotect.utility.MinecraftVersion;
+import net.coreprotect.utility.SkullProfileUtils;
 
 public class PaperAdapter implements PaperInterface {
 
@@ -39,38 +44,36 @@ public class PaperAdapter implements PaperInterface {
     public static final int PAPER_V1_20 = BukkitAdapter.BUKKIT_V1_20;
     public static final int PAPER_V1_21 = BukkitAdapter.BUKKIT_V1_21;
     public static final int PAPER_V1_21_5 = BukkitAdapter.BUKKIT_V1_21_5;
+    public static final int PAPER_V1_21_7 = BukkitAdapter.BUKKIT_V1_21_7;
+    public static final int PAPER_V1_21_11 = BukkitAdapter.BUKKIT_V1_21_11;
     public static final int PAPER_V26_0 = BukkitAdapter.BUKKIT_V26_0;
     public static final int PAPER_V26_1 = BukkitAdapter.BUKKIT_V26_1;
     public static final int PAPER_V26_2 = BukkitAdapter.BUKKIT_V26_2;
+    public static final int PAPER_V26_3 = BukkitAdapter.BUKKIT_V26_3;
+    public static final int PAPER_V26_4 = BukkitAdapter.BUKKIT_V26_4;
 
     public static void loadAdapter() {
-        int paperVersion = ConfigHandler.SERVER_VERSION;
-        if (!ConfigHandler.isPaper || paperVersion == PAPER_UNAVAILABLE) {
-            PaperAdapter.ADAPTER = new PaperAdapter();
-            return;
+        PaperAdapter.ADAPTER = resolveAdapter(ConfigHandler.isPaper, ConfigHandler.SERVER_VERSION);
+    }
+
+    static PaperInterface resolveAdapter(boolean paper, int paperVersion) {
+        if (!paper || paperVersion == PAPER_UNAVAILABLE) {
+            return new PaperAdapter();
         }
 
-        if (paperVersion >= PAPER_V26_2) {
-            PaperAdapter.ADAPTER = new Paper_v26_2();
-        }
-        else if (paperVersion >= PAPER_V26_1) {
-            PaperAdapter.ADAPTER = new Paper_v26_1();
-        }
-        else if (paperVersion >= PAPER_V26_0) {
-            PaperAdapter.ADAPTER = new Paper_26_0();
-        }
-        else if (paperVersion >= PAPER_V1_20) {
-            PaperAdapter.ADAPTER = new Paper_v1_20();
-        }
-        else if (paperVersion >= PAPER_V1_19) {
-            PaperAdapter.ADAPTER = new Paper_v1_19();
-        }
-        else if (paperVersion >= PAPER_V1_17) {
-            PaperAdapter.ADAPTER = new Paper_v1_17();
-        }
-        else {
-            PaperAdapter.ADAPTER = new PaperHandler();
-        }
+        return Registry.ADAPTERS.resolve(paperVersion);
+    }
+
+    private static final class Registry {
+        private static final AdapterRegistry<PaperInterface> ADAPTERS = AdapterRegistry.<PaperInterface>builder(() -> (PaperInterface) new PaperHandler())
+                .register(MinecraftVersion.of(26, 2), () -> (PaperInterface) new Paper_v26_2())
+                .register(MinecraftVersion.of(26, 1), () -> (PaperInterface) new Paper_v26_1())
+                .register(MinecraftVersion.of(26, 0), () -> (PaperInterface) new Paper_v26_0())
+                .register(MinecraftVersion.of(1, 21, 7), () -> (PaperInterface) new Paper_v1_21_7())
+                .register(MinecraftVersion.of(1, 20), () -> (PaperInterface) new Paper_v1_20())
+                .register(MinecraftVersion.of(1, 19), () -> (PaperInterface) new Paper_v1_19())
+                .register(MinecraftVersion.of(1, 17), () -> (PaperInterface) new Paper_v1_17())
+                .build();
     }
 
     @Override
@@ -81,6 +84,11 @@ public class PaperAdapter implements PaperInterface {
     @Override
     public BlockState getBlockState(Block block, boolean useSnapshot) {
         return block.getState();
+    }
+
+    @Override
+    public LivingEntity getFireworkRider(Firework firework) {
+        return BukkitAdapter.ADAPTER.getFireworkRider(firework);
     }
 
     @Override
@@ -114,8 +122,13 @@ public class PaperAdapter implements PaperInterface {
     }
 
     @Override
-    public void teleportAsync(Entity entity, Location location) {
-        entity.teleport(location);
+    public boolean isReplaceable(Block block) {
+        return BukkitAdapter.ADAPTER != null ? BukkitAdapter.ADAPTER.isReplaceable(block) : BukkitAdapter.isBasicReplaceable(block);
+    }
+
+    @Override
+    public CompletableFuture<Boolean> teleportAsync(Entity entity, Location location) {
+        return CompletableFuture.completedFuture(entity.teleport(location));
     }
 
     @Override
@@ -144,6 +157,24 @@ public class PaperAdapter implements PaperInterface {
     }
 
     @Override
+    public void scheduleSyncDelayedTask(Plugin plugin, Runnable task, Runnable retiredTask, Object regionData, long delayTicks) {
+    }
+
+    @Override
+    public Object scheduleSyncRepeatingTask(Plugin plugin, Runnable task, Object regionData, long delayTicks, long periodTicks) {
+        return null;
+    }
+
+    @Override
+    public void scheduleAsyncDelayedTask(Plugin plugin, Runnable task, long delayTicks) {
+    }
+
+    @Override
+    public boolean cancelScheduledTask(Object task) {
+        return false;
+    }
+
+    @Override
     public boolean getEntityMeta(LivingEntity entity, List<Object> info) {
         return false;
     }
@@ -155,6 +186,11 @@ public class PaperAdapter implements PaperInterface {
 
     @Override
     public String getSkullOwner(Skull skull) {
+        String owner = BukkitAdapter.ADAPTER == null ? null : BukkitAdapter.ADAPTER.getSkullProfileOwner(skull);
+        if (owner != null) {
+            return owner;
+        }
+
         OfflinePlayer player = skull.getOwningPlayer();
         if (player == null || player.getUniqueId() == null) {
             return null;
@@ -165,19 +201,25 @@ public class PaperAdapter implements PaperInterface {
 
     @Override
     public void setSkullOwner(Skull skull, String owner) {
-        if (owner != null && owner.length() >= 32 && owner.contains("-")) {
-            skull.setOwningPlayer(Bukkit.getOfflinePlayer(UUID.fromString(owner)));
+        UUID uuid = SkullProfileUtils.parseOwnerUuid(owner);
+        if (uuid != null) {
+            skull.setOwningPlayer(Bukkit.getOfflinePlayer(uuid));
+        }
+        else if (BukkitAdapter.ADAPTER != null && SkullProfileUtils.isOwnerName(owner)) {
+            BukkitAdapter.ADAPTER.setSkullProfileOwner(skull, owner);
         }
     }
 
     @Override
     public String getSkullSkin(Skull skull) {
-        return null;
+        return BukkitAdapter.ADAPTER == null ? null : BukkitAdapter.ADAPTER.getSkullSkin(skull);
     }
 
     @Override
     public void setSkullSkin(Skull skull, String skin) {
-        return;
+        if (BukkitAdapter.ADAPTER != null) {
+            BukkitAdapter.ADAPTER.setSkullSkin(skull, skin);
+        }
     }
 
     @Override

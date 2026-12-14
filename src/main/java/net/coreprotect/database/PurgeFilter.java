@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.StringJoiner;
 
+import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.model.action.LookupActions;
 
 /**
@@ -56,11 +57,27 @@ public final class PurgeFilter {
         this.killsOnly = killsOnly;
     }
 
+    public long startTime() {
+        return timeStart;
+    }
+
+    public long endTime() {
+        return timeEnd;
+    }
+
+    public int worldId() {
+        return worldId;
+    }
+
+    public List<Integer> blockTypes() {
+        return blockTypes;
+    }
+
     /**
      * Returns whether the purge is limited to selected co_block rows, which leaves the other tables untouched.
      */
     private boolean restrictsTables() {
-        return radius != null || !blockTypes.isEmpty() || !entityTypes.isEmpty() || killsOnly;
+        return radius != null || !blockTypes.isEmpty() || !entityTypes.isEmpty() || !excludedEntityTypes.isEmpty() || killsOnly;
     }
 
     /**
@@ -75,7 +92,7 @@ public final class PurgeFilter {
      * is purged, because a co_entity row always has the same time as its kill row.
      */
     public boolean purgesEntitiesByTime() {
-        return worldId <= 0 && !restrictsTables() && excludedEntityTypes.isEmpty();
+        return worldId <= 0 && !restrictsTables();
     }
 
     /**
@@ -83,16 +100,22 @@ public final class PurgeFilter {
      *
      * @param table
      *            the table name without prefix
-     * @param prefix
-     *            the prefix of the tables that subqueries read from
      * @return the SQL condition, or null when the purge keeps every row of the table
      */
+    public String deleteCondition(String table) {
+        return deleteCondition(table, ConfigHandler.prefix);
+    }
+
     public String deleteCondition(String table, String prefix) {
+        String safePrefix = safePrefix(prefix);
         if (table.equals("block")) {
-            return blockCondition("");
+            return blockCondition("", safePrefix);
         }
         if (table.equals("entity")) {
-            return purgesEntitiesByTime() ? timeCondition("") : null;
+            if (!purgesEntitiesByTime()) {
+                return null;
+            }
+            return timeCondition("") + " AND " + activeEntityNotExists(safePrefix, safePrefix + "entity.rowid");
         }
         if (!PurgePolicy.isPurgeable(table) || restrictsTables()) {
             return null;
@@ -103,10 +126,49 @@ public final class PurgeFilter {
         if (!PurgePolicy.isWorldScoped(table)) {
             return null;
         }
-        if (table.equals("entity_container") || table.equals("entity_interaction")) {
-            return timeCondition("") + " AND (wid = " + worldId + " OR entity_spawn_rowid IN(SELECT rowid FROM " + prefix + "entity_spawn WHERE current_wid = " + worldId + "))";
-        }
         return timeCondition("") + " AND wid = " + worldId;
+    }
+
+    /**
+     * Builds the SQLite rebuild copy condition that keeps rows not removed by this purge while guarding NULL column
+     * values and avoiding subquery evaluation on rows outside the purge time range.
+     *
+     * @param table
+     *            the table name without prefix
+     * @param prefix
+     *            the table prefix for entity_spawn active-tracking retention
+     * @return the SQL retention condition, or null when the purge keeps every row of the table
+     */
+    public String retainCondition(String table, String prefix) {
+        String safePrefix = safePrefix(prefix);
+        if (table.equals("block")) {
+            return "CASE WHEN " + timeCondition("") + " THEN NOT COALESCE((" + blockExtraConditions("", safePrefix) + "), 0) ELSE 1 END";
+        }
+        if (table.equals("entity")) {
+            if (!purgesEntitiesByTime()) {
+                return null;
+            }
+            return "CASE WHEN " + timeCondition("") + " THEN NOT COALESCE((" + activeEntityNotExists(safePrefix, safePrefix + "entity.rowid") + "), 0) ELSE 1 END";
+        }
+        if (!PurgePolicy.isPurgeable(table) || restrictsTables()) {
+            return null;
+        }
+        if (worldId <= 0) {
+            return "NOT COALESCE((" + timeCondition("") + "), 0)";
+        }
+        if (!PurgePolicy.isWorldScoped(table)) {
+            return null;
+        }
+        return "CASE WHEN " + timeCondition("") + " THEN NOT COALESCE((wid = " + worldId + "), 0) ELSE 1 END";
+    }
+
+    public String unreferencedSpawnCondition(String prefix) {
+        String safePrefix = safePrefix(prefix);
+        String spawn = safePrefix + "entity_spawn";
+        return timeCondition("") + (worldId > 0 ? " AND wid = " + worldId : "")
+                + " AND removed=1 AND block_rowid IS NULL AND kill_rowid IS NULL"
+                + " AND NOT EXISTS (SELECT 1 FROM " + safePrefix + "entity_container WHERE entity_spawn_rowid=" + spawn + ".rowid)"
+                + " AND NOT EXISTS (SELECT 1 FROM " + safePrefix + "entity_interaction WHERE entity_spawn_rowid=" + spawn + ".rowid)";
     }
 
     /**
@@ -114,19 +176,27 @@ public final class PurgeFilter {
      *
      * @param qualifier
      *            the table alias to prefix each column with, such as "b.", or an empty string
+     * @param prefix
+     *            the table prefix for entity_spawn active-tracking retention
      * @return the SQL condition
      */
-    private String blockCondition(String qualifier) {
-        StringBuilder condition = new StringBuilder(timeCondition(qualifier));
+    private String blockCondition(String qualifier, String prefix) {
+        String safePrefix = safePrefix(prefix);
+        return timeCondition(qualifier) + " AND " + blockExtraConditions(qualifier, safePrefix);
+    }
+
+    private String blockExtraConditions(String qualifier, String safePrefix) {
+        String blockRef = qualifier.isEmpty() ? safePrefix + "block." : qualifier;
+        StringBuilder condition = new StringBuilder();
         if (worldId > 0) {
-            condition.append(" AND ").append(qualifier).append("wid = ").append(worldId);
+            appendAnd(condition, qualifier + "wid = " + worldId);
         }
         if (radius != null) {
-            condition.append(" AND ").append(qualifier).append("x >= ").append(radius[1]).append(" AND ").append(qualifier).append("x <= ").append(radius[2]);
+            appendAnd(condition, qualifier + "x >= " + radius[1] + " AND " + qualifier + "x <= " + radius[2]);
             if (radius[3] != null) {
-                condition.append(" AND ").append(qualifier).append("y >= ").append(radius[3]).append(" AND ").append(qualifier).append("y <= ").append(radius[4]);
+                appendAnd(condition, qualifier + "y >= " + radius[3] + " AND " + qualifier + "y <= " + radius[4]);
             }
-            condition.append(" AND ").append(qualifier).append("z >= ").append(radius[5]).append(" AND ").append(qualifier).append("z <= ").append(radius[6]);
+            appendAnd(condition, qualifier + "z >= " + radius[5] + " AND " + qualifier + "z <= " + radius[6]);
         }
 
         List<String> restrictions = new ArrayList<>();
@@ -140,13 +210,21 @@ public final class PurgeFilter {
             restrictions.add(qualifier + "action = " + LookupActions.ENTITY_KILL);
         }
         if (!restrictions.isEmpty()) {
-            condition.append(" AND (").append(String.join(" OR ", restrictions)).append(")");
+            appendAnd(condition, "(" + String.join(" OR ", restrictions) + ")");
         }
 
         if (!excludedEntityTypes.isEmpty()) {
-            condition.append(" AND NOT (").append(qualifier).append("action = ").append(LookupActions.ENTITY_KILL).append(" AND ").append(qualifier).append("type IN(").append(joinIds(excludedEntityTypes)).append("))");
+            appendAnd(condition, "NOT (" + qualifier + "action = " + LookupActions.ENTITY_KILL + " AND " + qualifier + "type IN(" + joinIds(excludedEntityTypes) + "))");
         }
+        appendAnd(condition, activeBlockNotExists(safePrefix, blockRef));
         return condition.toString();
+    }
+
+    private static void appendAnd(StringBuilder condition, String clause) {
+        if (condition.length() > 0) {
+            condition.append(" AND ");
+        }
+        condition.append(clause);
     }
 
     /**
@@ -160,27 +238,48 @@ public final class PurgeFilter {
      * @return the SQL statement
      */
     public String deleteEntitiesOfPurgedKills(DatabaseType databaseType, String prefix) {
+        String safePrefix = safePrefix(prefix);
         if (databaseType.isMySQL()) {
             // The join form avoids a dependent subquery on MySQL 5.7 and MariaDB.
-            return "DELETE e FROM " + prefix + "entity AS e INNER JOIN " + prefix + "block AS b ON b.data = e.rowid WHERE " + killReference("b.") + " AND " + blockCondition("b.");
+            return "DELETE e FROM " + safePrefix + "entity AS e INNER JOIN " + safePrefix + "block AS b ON b.data = e.rowid WHERE "
+                    + killReference("b.") + " AND " + blockCondition("b.", safePrefix);
         }
-        return "DELETE FROM " + prefix + "entity WHERE rowid IN(SELECT data FROM " + prefix + "block WHERE " + killReference("") + " AND " + blockCondition("") + ")";
+        return "DELETE FROM " + safePrefix + "entity WHERE rowid IN(SELECT data FROM " + safePrefix + "block WHERE "
+                + killReference("") + " AND " + blockCondition("", safePrefix) + ")";
     }
 
     /**
      * Builds the SQLite copy condition that keeps the co_entity rows outside the purge time range, and those inside it
-     * that a retained kill row still references.
+     * that a retained kill row or active tracked entity still references.
      *
      * @param retainedBlockTable
      *            the co_block table that holds the rows the purge keeps
      * @return the SQL condition
      */
     public String entityRetainCondition(String retainedBlockTable) {
-        return "NOT (" + timeCondition("") + ") OR rowid IN(" + killReferences(retainedBlockTable) + ")";
+        return entityRetainCondition(retainedBlockTable, ConfigHandler.prefix);
     }
 
     /**
-     * Builds the statement that deletes co_entity rows inside the purge time range that no kill row references.
+     * Builds the SQLite copy condition that keeps the co_entity rows outside the purge time range, and those inside it
+     * that a retained kill row or active tracked entity still references.
+     *
+     * @param retainedBlockTable
+     *            the co_block table that holds the rows the purge keeps
+     * @param entitySpawnPrefix
+     *            the table prefix for entity_spawn active-tracking retention
+     * @return the SQL condition
+     */
+    public String entityRetainCondition(String retainedBlockTable, String entitySpawnPrefix) {
+        String safePrefix = safePrefix(entitySpawnPrefix);
+        return "NOT (" + timeCondition("") + ") OR rowid IN(" + killReferences(retainedBlockTable)
+                + ") OR EXISTS (SELECT 1 FROM " + safePrefix + "entity_spawn AS es WHERE es.removed = 0 AND es.kill_rowid = "
+                + safePrefix + "entity.rowid)";
+    }
+
+    /**
+     * Builds the statement that deletes co_entity rows inside the purge time range that no kill row or active tracked
+     * entity references.
      *
      * @param entityTable
      *            the co_entity table to clean
@@ -189,23 +288,43 @@ public final class PurgeFilter {
      * @return the SQL statement
      */
     public String deleteUnreferencedEntities(String entityTable, String blockTable) {
-        return "DELETE FROM " + entityTable + " WHERE " + timeCondition("") + " AND rowid NOT IN(" + killReferences(blockTable) + ")";
+        return deleteUnreferencedEntities(entityTable, blockTable, ConfigHandler.prefix);
+    }
+
+    /**
+     * Builds the statement that deletes co_entity rows inside the purge time range that no kill row or active tracked
+     * entity references.
+     *
+     * @param entityTable
+     *            the co_entity table to clean
+     * @param blockTable
+     *            the co_block table that holds the kill rows
+     * @param entitySpawnPrefix
+     *            the table prefix for entity_spawn active-tracking retention
+     * @return the SQL statement
+     */
+    public String deleteUnreferencedEntities(String entityTable, String blockTable, String entitySpawnPrefix) {
+        String safePrefix = safePrefix(entitySpawnPrefix);
+        return "DELETE FROM " + entityTable + " WHERE " + timeCondition("") + " AND rowid NOT IN("
+                + killReferences(blockTable) + ") AND " + activeEntityNotExists(safePrefix, entityTable + ".rowid");
     }
 
     /**
      * Builds the MySQL statements that prepare an orphan sweep: a temporary table of the co_entity ids that kill rows
-     * reference. The table avoids an anti-join on the unindexed co_block.data column.
+     * or active tracked entities reference. The table avoids an anti-join on the unindexed co_block.data column.
      *
      * @param prefix
      *            the table prefix
      * @return the SQL statements, in order
      */
     public static List<String> mysqlOrphanSweepSetup(String prefix) {
-        String keepTable = prefix + "entity_keep";
+        String safePrefix = safePrefix(prefix);
+        String keepTable = safePrefix + "entity_keep";
         List<String> statements = new ArrayList<>();
         statements.add("DROP TEMPORARY TABLE IF EXISTS " + keepTable);
         statements.add("CREATE TEMPORARY TABLE " + keepTable + " (rowid INT NOT NULL PRIMARY KEY) ENGINE=InnoDB");
-        statements.add("INSERT IGNORE INTO " + keepTable + " (rowid) " + killReferences(prefix + "block"));
+        statements.add("INSERT IGNORE INTO " + keepTable + " (rowid) " + killReferences(safePrefix + "block"));
+        statements.add("INSERT IGNORE INTO " + keepTable + " (rowid) SELECT kill_rowid FROM " + safePrefix + "entity_spawn WHERE removed = 0 AND kill_rowid IS NOT NULL");
         return statements;
     }
 
@@ -222,7 +341,8 @@ public final class PurgeFilter {
      * @return the SQL statement
      */
     public String mysqlOrphanSweepDelete(String prefix) {
-        return "DELETE e FROM " + prefix + "entity AS e LEFT JOIN " + prefix + "entity_keep AS k ON k.rowid = e.rowid WHERE k.rowid IS NULL AND " + timeCondition("e.");
+        String safePrefix = safePrefix(prefix);
+        return "DELETE e FROM " + safePrefix + "entity AS e LEFT JOIN " + safePrefix + "entity_keep AS k ON k.rowid = e.rowid WHERE k.rowid IS NULL AND " + timeCondition("e.");
     }
 
     /**
@@ -233,7 +353,23 @@ public final class PurgeFilter {
      * @return the SQL statement
      */
     public static String mysqlOrphanSweepTeardown(String prefix) {
-        return "DROP TEMPORARY TABLE IF EXISTS " + prefix + "entity_keep";
+        return "DROP TEMPORARY TABLE IF EXISTS " + safePrefix(prefix) + "entity_keep";
+    }
+
+    private static String safePrefix(String prefix) {
+        return prefix == null ? "" : prefix;
+    }
+
+    private static String activeBlockNotExists(String prefix, String blockRef) {
+        return "NOT EXISTS (SELECT 1 FROM " + prefix + "entity_spawn AS es WHERE es.removed = 0 AND es.block_rowid = "
+                + blockRef + "rowid) AND NOT EXISTS (SELECT 1 FROM " + prefix + "entity_spawn AS es WHERE es.removed = 0 AND "
+                + blockRef + "action = " + LookupActions.ENTITY_KILL + " AND " + blockRef
+                + "type <> 0 AND es.kill_rowid = " + blockRef + "data)";
+    }
+
+    private static String activeEntityNotExists(String prefix, String entityRowIdRef) {
+        return "NOT EXISTS (SELECT 1 FROM " + prefix + "entity_spawn AS es WHERE es.removed = 0 AND es.kill_rowid = "
+                + entityRowIdRef + ")";
     }
 
     private String timeCondition(String qualifier) {

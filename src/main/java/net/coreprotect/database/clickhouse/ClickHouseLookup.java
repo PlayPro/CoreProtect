@@ -16,6 +16,7 @@ public final class ClickHouseLookup {
     private final long endTime;
     private boolean joined;
     private long joinBytes;
+    private boolean legacyJoinSpill;
 
     public ClickHouseLookup(String prefix, boolean state, boolean metadata, String users, long startTime, long endTime) {
         this.prefix = prefix;
@@ -27,11 +28,10 @@ public final class ClickHouseLookup {
     }
 
     public String lookupTable(String table, String predicate) {
-        int code = ClickHouseLookupIndex.familyCode(table);
-        if (!metadata || code == 0) {
+        if (!metadata || !ClickHouseLookupIndex.indexed(table)) {
             return ClickHouseSchema.lookupTable(prefix, table, predicate);
         }
-        joined |= state && code != 5;
+        joined |= state && !table.equals("entity_interaction");
         String eventTable = ClickHouseIdentifiers.quote(prefix + "event_data", "ClickHouse table");
         return "(SELECT " + ClickHouseSchema.rollbackProjection(table) + ",e.rolled_back AS rolled_back"
                 + ClickHouseSchema.locationKeys(ClickHouseFamily.fromTableName(table)) + " FROM ("
@@ -43,16 +43,21 @@ public final class ClickHouseLookup {
         if (joined) {
             if (joinBytes == 0) {
                 try (Statement options = statement.getConnection().createStatement();
-                        ResultSet result = options.executeQuery("SELECT getSetting('max_bytes_in_join')")) {
+                        ResultSet result = options.executeQuery(
+                                "SELECT getSetting('max_bytes_in_join'),(SELECT count() FROM system.settings WHERE name='legacy_join_size_limits_trigger_spilling')")) {
                     if (!result.next()) {
                         throw new SQLException("ClickHouse did not return the configured join limit");
                     }
                     long configured = result.getLong(1);
                     joinBytes = configured > 0 ? Math.min(configured, MAX_JOIN_BYTES) : MAX_JOIN_BYTES;
+                    legacyJoinSpill = result.getLong(2) > 0;
                 }
             }
             settings += ",query_plan_join_swap_table=0,join_overflow_mode='throw',max_bytes_in_join=" + joinBytes
                     + ",join_algorithm='" + (spill ? "grace_hash" : "hash") + "'";
+            if (spill && legacyJoinSpill) {
+                settings += ",legacy_join_size_limits_trigger_spilling=1";
+            }
         }
         return sql + settings;
     }

@@ -11,7 +11,13 @@ import java.util.Set;
 public final class MessageFilterParser {
     public static final int MINIMUM_FILTER_CODE_POINTS = 3;
 
-    private static final List<String> VALUE_KEYS = List.of(
+    private static final List<String> PAGINATION_ROW_KEYS = List.of(
+            "limit:",
+            "row:",
+            "rows:"
+    );
+
+    private static final List<String> NON_PAGINATION_VALUE_KEYS = List.of(
             "a:",
             "action:",
             "b:",
@@ -36,13 +42,52 @@ public final class MessageFilterParser {
             "items:",
             "location:",
             "p:",
+            "position:",
+            "r:",
+            "radius:",
+            "t:",
+            "time:",
+            "type:",
+            "u:",
+            "user:",
+            "users:"
+    );
+
+    private static final List<String> VALUE_KEYS = List.of(
+            "a:",
+            "action:",
+            "b:",
+            "block:",
+            "blocks:",
+            "c:",
+            "coord:",
+            "coords:",
+            "cord:",
+            "cords:",
+            "coordinate:",
+            "coordinates:",
+            "cordinate:",
+            "cordinates:",
+            "e:",
+            "exclude:",
+            "f:",
+            "filter:",
+            "i:",
+            "include:",
+            "item:",
+            "items:",
+            "limit:",
+            "location:",
+            "p:",
             "page:",
             "position:",
             "r:",
             "radius:",
+            "row:",
             "rows:",
             "t:",
             "time:",
+            "type:",
             "u:",
             "user:",
             "users:"
@@ -70,7 +115,7 @@ public final class MessageFilterParser {
 
             specified = true;
             StringBuilder collected = new StringBuilder(argument);
-            while (index + 1 < inputArguments.length && !isLookupTerminator(inputArguments[index + 1])) {
+            while (index + 1 < inputArguments.length && !isMessageFilterTerminator(inputArguments, index + 1)) {
                 String next = Objects.toString(inputArguments[++index], "").trim();
                 if (!next.isEmpty()) {
                     collected.append(' ').append(next);
@@ -83,6 +128,46 @@ public final class MessageFilterParser {
         }
 
         return new ParseResult(arguments.toArray(new String[0]), new ArrayList<>(filters), specified);
+    }
+
+    private static boolean isMessageFilterTerminator(String[] args, int index) {
+        String normalized = normalize(args[index]);
+        if (isControl(normalized)) {
+            return true;
+        }
+        for (String key : PAGINATION_ROW_KEYS) {
+            if (normalized.startsWith(key)) {
+                String inline = normalized.substring(key.length()).trim();
+                if (!inline.isEmpty()) {
+                    return TimeParser.parseRows(inline) > 0;
+                }
+                return index + 1 < args.length && TimeParser.parseRows(Objects.toString(args[index + 1], "").trim()) > 0;
+            }
+        }
+        if (normalized.startsWith("page:")) {
+            String inline = normalized.substring("page:".length()).trim();
+            if (!inline.isEmpty()) {
+                return isValidPageSpec(inline);
+            }
+            return index + 1 < args.length && isValidPageSpec(Objects.toString(args[index + 1], "").trim());
+        }
+        for (String key : NON_PAGINATION_VALUE_KEYS) {
+            if (normalized.startsWith(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isValidPageSpec(String spec) {
+        if (spec.isEmpty()) {
+            return false;
+        }
+        if (spec.contains(":")) {
+            String[] parts = spec.split(":", -1);
+            return parts.length == 2 && TimeParser.parseRows(parts[0]) > 0 && TimeParser.parseRows(parts[1]) > 0;
+        }
+        return TimeParser.parseRows(spec) > 0;
     }
 
     public static boolean isLookupTerminator(String raw) {
@@ -108,11 +193,12 @@ public final class MessageFilterParser {
                 || normalized.equals("n") || normalized.equals("noisy") || normalized.equals("v") || normalized.equals("verbose")
                 || normalized.equals("#v") || normalized.equals("#verbose") || normalized.equals("#silent")
                 || normalized.equals("#container") || normalized.equals("#preview") || normalized.equals("#preview_cancel") || normalized.equals("#preview-cancel")
+                || normalized.equals("#chat") || normalized.equals("#ui")
                 || RollbackStateParser.isModifier(normalized);
     }
 
     private static String normalize(String raw) {
-        return Objects.toString(raw, "").trim().toLowerCase(Locale.ROOT).replace("\\", "").replace("'", "");
+        return Objects.toString(raw, "").trim().toLowerCase(Locale.ROOT);
     }
 
     private static String value(String argument) {

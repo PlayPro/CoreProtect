@@ -1,7 +1,5 @@
 package net.coreprotect.listener.player.inspector;
 
-import java.sql.Connection;
-import java.sql.Statement;
 import java.util.List;
 import java.util.UUID;
 
@@ -11,33 +9,32 @@ import org.bukkit.entity.Player;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.lookup.EntityInteractionLookup;
 import net.coreprotect.database.statement.EntitySpawnStatement;
-import net.coreprotect.utility.Chat;
-import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.model.lookup.LookupSession;
+import net.coreprotect.utility.LookupThrottle;
 
-public final class EntityInteractionInspector extends BaseInspector {
+public class EntityInteractionInspector extends BaseInspector {
 
     public void performLookup(Player player, UUID entityUuid, Location location) {
+        int rows = InspectorUiSupport.inspectorRows(player, location);
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
+        long requestSeq = InspectorUiSupport.acquireInspectRequestSeq(player);
         startInspection(player, () -> {
-            try {
-                ConfigHandler.lookupEntityInteraction.remove(player.getName());
-                ConfigHandler.lookupEntityContainer.remove(player.getName());
-                ConfigHandler.lookupType.remove(player.getName());
-                try (Connection connection = getDatabaseConnection(player)) {
-                    Integer entitySpawnRowId = EntitySpawnStatement.findRowIdByUuid(connection, entityUuid);
-                    try (Statement statement = connection.createStatement()) {
-                        List<String> results = EntityInteractionLookup.performLookup(null, statement, player, 1, 7, entitySpawnRowId, location);
-                        for (String result : results) {
-                            Chat.sendComponent(player, result);
-                        }
-                    }
+            String name = ConfigHandler.sessionIdentity(player);
+            LookupThrottle.publish(name, () -> {
+                if (!ConfigHandler.inspectSessionStore().removeIfCurrent(inspectGeneration, name)) {
+                    return;
                 }
-            }
-            catch (InspectionException e) {
-                Chat.sendMessage(player, e.getMessage());
-            }
-            catch (Exception e) {
-                ErrorReporter.report(e);
-            }
+                ConfigHandler.lookupEntityInteraction.remove(name);
+                ConfigHandler.lookupEntityContainer.remove(name);
+                if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
+                    ConfigHandler.lookupType.remove(name);
+                }
+            });
+            withStatement(player, (connection, statement) -> {
+                Integer entitySpawnRowId = EntitySpawnStatement.findRowIdByUuid(connection, entityUuid);
+                List<String> results = EntityInteractionLookup.performLookup(null, statement, player, 1, rows, entitySpawnRowId, location, inspectGeneration);
+                InspectorUiSupport.deliverListResult(player, results, false, inspectGeneration, requestSeq);
+            });
         });
     }
 }

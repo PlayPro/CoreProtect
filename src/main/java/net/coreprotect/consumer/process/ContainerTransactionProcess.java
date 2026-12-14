@@ -3,15 +3,14 @@ package net.coreprotect.consumer.process;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
+import net.coreprotect.consumer.QueuePayload;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.logger.ContainerLogger;
@@ -51,8 +50,7 @@ class ContainerTransactionProcess {
         }
 
         Location location = (Location) object;
-        Map<Integer, Object> inventories = Consumer.consumerInventories.get(processId);
-        Object inventory = inventories.get(id);
+        Object inventory = QueuePayload.detail(Consumer.consumerObjects.get(processId).get(id));
         if (inventory == null) {
             return;
         }
@@ -78,13 +76,8 @@ class ContainerTransactionProcess {
         int force_size = Queue.getForceContainerSize(loggingChestId);
         if (current_chest == forceData || force_size > 0) { // This prevents client side chest sorting mods from messing things up.
             try {
-                if (ConfigHandler.databaseType.isColumnar()) {
-                    ContainerLogger.log(preparedStmtContainer, preparedStmtItems, batchCount, user, type, inventory, location,
-                            prepared -> Consumer.consumerObjects.get(processId).put(id, prepared));
-                }
-                else {
-                    ContainerLogger.log(preparedStmtContainer, preparedStmtItems, batchCount, user, type, inventory, location);
-                }
+                ContainerLogger.log(preparedStmtContainer, preparedStmtItems, batchCount, user, type, inventory, location,
+                        prepared -> Consumer.consumerObjects.get(processId).put(id, prepared));
             }
             finally {
                 List<ItemStack[]> old = ConfigHandler.oldContainer.get(loggingChestId);
@@ -97,14 +90,7 @@ class ContainerTransactionProcess {
             if (force_size == 0 && ConfigHandler.oldContainer.getOrDefault(loggingChestId, Collections.synchronizedList(new ArrayList<>())).size() == 1
                     && HopperTransactionUtils.pendingDeltaCount(transactingChestId) == 0) {
                 int loopCount = ConfigHandler.loggingChest.getOrDefault(loggingChestId, 0);
-                int maxInventorySize = (99 * 54);
-                try {
-                    Inventory checkInventory = (Inventory) inventory;
-                    maxInventorySize = checkInventory.getSize() * checkInventory.getMaxStackSize();
-                }
-                catch (Exception e) {
-                    // use default of 5,346
-                }
+                int maxInventorySize = 99 * (inventory instanceof ItemStack[] ? ((ItemStack[]) inventory).length : 54);
 
                 if (loopCount > maxInventorySize) {
                     ItemStack[] destinationContents = null;

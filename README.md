@@ -17,7 +17,7 @@ CoreProtect is the [#1 anti-griefing plugin](https://bstats.org/plugin/bukkit/Co
 | CoreProtect Discord: | [discord.gg/b4DZ4jy](https://discord.gg/b4DZ4jy) |
 | CoreProtect Patreon: | [patreon.com/coreprotect](https://www.patreon.com/coreprotect) |
 | CoreProtect Documentation: | [docs.coreprotect.net](https://docs.coreprotect.net) |
-| Downloads for MC 1.14 - 26.3: | [coreprotect.net/latest](https://coreprotect.net/latest/) |
+| Downloads for MC 1.14 - 26.4: | [coreprotect.net/latest](https://coreprotect.net/latest/) |
 | Downloads for MC 1.8 - 1.12: | [coreprotect.net/legacy](https://coreprotect.net/legacy/) |
 | Downloads for Fabric: | [coreprotect.net/fabric](https://coreprotect.net/fabric) |
 | Downloads for Hytale: | [coreprotect.net/hytale](https://coreprotect.net/hytale) |
@@ -85,14 +85,6 @@ To support the project and obtain a donation key, visit [coreprotect.net/donate]
 * Automatic update checking and error reporting.
 * Developer and networking API support.
 * *...and much more!*
-
-## Experimental Slimefun integration
-
-This checkout is based on the official CoreProtect CE v25.0 source tag. It adds
-experimental bounded Slimefun ID lookups, a read-only live machine view and
-a limited experimental rollback path for directly broken legacy machines.
-Real-server compatibility, data integrity and PlugMan reloads have not been verified. Do not use on production without
-independent testing and backups. See the [scope and test checklist](docs/slimefun-lookup.md).
 
 ## What does it log?
 

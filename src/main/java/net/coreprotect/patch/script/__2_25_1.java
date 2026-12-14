@@ -18,12 +18,46 @@ import net.coreprotect.database.clickhouse.ClickHouseJdbc;
 import net.coreprotect.database.clickhouse.ClickHouseJdbcConfig;
 import net.coreprotect.database.clickhouse.ClickHouseSchema;
 import net.coreprotect.database.clickhouse.ClickHouseLookupIndex;
+import net.coreprotect.database.clickhouse.ClickHouseWriterRegistration;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_25_1 {
+public class __2_25_1 implements PatchScript {
 
     private static final String COPY_READ_SETTINGS = "max_threads=1,read_overflow_mode='throw',group_by_overflow_mode='throw',"
             + "sort_overflow_mode='throw',result_overflow_mode='throw',timeout_overflow_mode='throw'";
+    private static final String MIGRATION_CLAIM = "coreprotect-25.1";
+    private static final int SCHEMA_VERSION_25_1 = ClickHouseSchema.V5;
+
+    @Override
+    public String version() {
+        return "2.25.1";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
+        if (databaseType == null) {
+            return true;
+        }
+        if (databaseType.isClickHouse()) {
+            return patchClickHouse(statement);
+        }
+        if (databaseType.isDuckDB()) {
+            return patchDuckDB(statement);
+        }
+        try {
+            if (databaseType.isMySQL()) {
+                widenMySQLSignText(statement);
+                MySqlColumnPatch.widenBlob(statement, ConfigHandler.prefix + "block", "meta");
+                widenMySQLArt(statement);
+            }
+            addSignRollbackColumn(statement, databaseType);
+            return true;
+        }
+        catch (Exception e) {
+            ErrorReporter.report(e);
+            return false;
+        }
+    }
 
     protected static boolean patchClickHouse(Statement statement) {
         try {
@@ -42,45 +76,66 @@ public class __2_25_1 {
     }
 
     public static void upgradeClickHouseSchema(Connection connection, String database, String prefix, UUID owner) throws SQLException {
+        upgradeClickHouseSchema(connection, database, prefix, owner, null);
+    }
+
+    public static void upgradeClickHouseSchema(Connection connection, String database, String prefix, UUID owner,
+            ClickHouseWriterRegistration writer) throws SQLException {
         String metadata = ClickHouseIdentifiers.qualified(database, prefix + "storage_metadata");
         int version = schemaVersion(connection, metadata);
         if (version == 0 || (version == ClickHouseSchema.VERSION && owner == null)) {
             return;
         }
-        if ((version != 4 && version != ClickHouseSchema.VERSION) || owner == null) {
+        if ((version != 4 && version != SCHEMA_VERSION_25_1 && version != ClickHouseSchema.VERSION) || owner == null) {
             throw new SQLException("ClickHouse schema " + version + " requires the 25.1 startup migration");
         }
         String sourceName = prefix + "event_data";
         String source = ClickHouseIdentifiers.qualified(database, sourceName);
         String lockName = prefix + "patch_25_1_lock";
         String lock = ClickHouseIdentifiers.qualified(database, lockName);
-        String ownerPrefix = "coreprotect-25.1:" + owner + ":";
+        String ownerPrefix = MIGRATION_CLAIM + ":" + owner + ":";
         String existingClaim = tableProperty(connection, database, lockName, "comment");
-        if (version == ClickHouseSchema.VERSION && (existingClaim == null || !existingClaim.startsWith(ownerPrefix))) {
+        if (version >= SCHEMA_VERSION_25_1 && (existingClaim == null || !existingClaim.startsWith(ownerPrefix))) {
             return;
         }
-        String claim = existingClaim == null ? ownerPrefix + tableProperty(connection, database, sourceName, "uuid") : existingClaim;
-        if (!claim.startsWith(ownerPrefix)) {
-            throw new SQLException("ClickHouse 25.1 migration is owned by another CoreProtect installation; resume the upgrade on that installation");
+        if (writer != null && !writer.hasExclusiveCatalogLock()) {
+            throw new SQLException("ClickHouse 25.1 migration requires verified exclusive catalog ownership");
         }
-        String originalUuid;
-        try {
-            originalUuid = UUID.fromString(claim.substring(ownerPrefix.length())).toString();
+        UUID sourceId = canonicalUuid(tableProperty(connection, database, sourceName, "uuid"));
+        if (sourceId == null) {
+            throw new SQLException("Invalid ClickHouse 25.1 source table UUID for " + source);
         }
-        catch (IllegalArgumentException exception) {
-            throw new SQLException("Invalid ClickHouse 25.1 migration ownership record", exception);
+        String comment = existingClaim == null ? ownerPrefix + sourceId : existingClaim;
+        MigrationClaim claim = MigrationClaim.parse(comment);
+        if (claim == null) {
+            throw claimFailure("migration ownership record is invalid", lock, owner, sourceId, null);
         }
-        execute(connection, "CREATE TABLE IF NOT EXISTS " + lock + " (marker UInt8) ENGINE=TinyLog COMMENT '" + claim + "'");
+        if (!owner.equals(claim.owner)) {
+            throw claimFailure("migration is owned by another CoreProtect installation", lock, owner, sourceId, comment);
+        }
+        if (!sourceId.equals(claim.source)) {
+            throw claimFailure("original table identity changed", lock, owner, sourceId, comment);
+        }
+        if (writer != null) {
+            writer.verifyWriteOwnership(connection);
+        }
+        if (existingClaim == null) {
+            requireIdleDatabase(connection, source);
+            execute(connection, "CREATE TABLE IF NOT EXISTS " + lock + " (marker UInt8) ENGINE=TinyLog COMMENT '" + comment + "'");
+        }
         String actualClaim = tableProperty(connection, database, lockName, "comment");
-        if (!claim.equals(actualClaim) || !actualClaim.startsWith(ownerPrefix)) {
-            throw new SQLException("ClickHouse 25.1 migration is owned by another CoreProtect installation; resume the upgrade on that installation");
+        if (!comment.equals(actualClaim)) {
+            throw claimFailure("migration ownership changed", lock, owner, sourceId, MigrationClaim.parse(actualClaim) == null ? null : actualClaim);
         }
         version = schemaVersion(connection, metadata);
-        if (version != 4 && version != ClickHouseSchema.VERSION) {
+        if (version != 4 && version != SCHEMA_VERSION_25_1) {
             throw new SQLException("ClickHouse schema changed while acquiring the 25.1 migration lock");
         }
-        if (!originalUuid.equals(tableProperty(connection, database, sourceName, "uuid"))) {
-            throw new SQLException("ClickHouse 25.1 original table identity changed");
+        if (!sourceId.toString().equals(tableProperty(connection, database, sourceName, "uuid"))) {
+            throw new SQLException("ClickHouse 25.1 original table identity changed for " + source);
+        }
+        if (writer != null) {
+            writer.verifyWriteOwnership(connection);
         }
         if (version == 4) {
             if (!hasLookupColumns(connection, database, sourceName)) {
@@ -92,7 +147,14 @@ public class __2_25_1 {
             requireFence(connection, database, sourceName);
             awaitInserts(connection, database);
             for (String column : ClickHouseSchema.lookupColumnDefinitions()) {
-                execute(connection, "ALTER TABLE " + source + " ADD COLUMN IF NOT EXISTS " + column);
+                if (!column.startsWith("lookup_kind ")) {
+                    execute(connection, "ALTER TABLE " + source + " ADD COLUMN IF NOT EXISTS " + column);
+                }
+            }
+            String sortingKey = tableProperty(connection, database, sourceName, "sorting_key");
+            if (!normalizeKey(ClickHouseSchema.EVENT_SORTING_KEY).equals(normalizeKey(sortingKey))) {
+                execute(connection, "ALTER TABLE " + source + " ADD COLUMN IF NOT EXISTS "
+                        + ClickHouseSchema.LOOKUP_KIND_COLUMN_DEFINITION + ", MODIFY ORDER BY " + ClickHouseSchema.EVENT_SORTING_KEY);
             }
             boolean buildEntityIndex;
             try (PreparedStatement statement = connection.prepareStatement(
@@ -107,32 +169,100 @@ public class __2_25_1 {
             if (buildEntityIndex) {
                 execute(connection, "ALTER TABLE " + source + " MATERIALIZE INDEX entity_spawn_rowid_idx SETTINGS mutations_sync=2");
             }
-            execute(connection, "ALTER TABLE " + source + " ADD CONSTRAINT IF NOT EXISTS coreprotect_write_version CHECK write_version=" + ClickHouseSchema.VERSION);
-            ClickHouseSchema.validatePhysicalSchema(connection, database, prefix);
+            execute(connection, "ALTER TABLE " + source + " ADD CONSTRAINT IF NOT EXISTS coreprotect_write_version CHECK write_version=" + SCHEMA_VERSION_25_1);
+            ensurePublicationReceipt(connection, database, prefix);
+            ClickHouseSchema.validateV5PhysicalSchema(connection, database, prefix);
+            if (writer != null) {
+                writer.verifyWriteOwnership(connection);
+            }
             execute(connection, "ALTER TABLE " + source + " DROP CONSTRAINT coreprotect_25_1_fence");
-            ClickHouseLookupIndex.setReady(connection, source, owner, false);
+            ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, false, SCHEMA_VERSION_25_1);
             requireUniqueEvents(connection, source);
             try (Statement statement = connection.createStatement(); ResultSet rows = statement.executeQuery(
-                    "SELECT 1 FROM " + source + " WHERE family='_batch_receipt' AND lookup_kind IN(1,2) LIMIT 1")) {
+                    "SELECT 1 FROM " + source + " WHERE lookup_kind IN(1,2) LIMIT 1")) {
                 if (rows.next()) {
-                    execute(connection, "ALTER TABLE " + source + " DELETE WHERE family='_batch_receipt' AND lookup_kind IN(1,2) SETTINGS mutations_sync=2");
+                    execute(connection, "ALTER TABLE " + source + " DELETE WHERE lookup_kind IN(1,2) SETTINGS mutations_sync=2");
                 }
             }
-            copyMetadata(connection, source, "tuple(" + tableProperty(connection, database, sourceName, "sorting_key") + ")");
-            ClickHouseLookupIndex.setReady(connection, source, owner, true);
+            copyMetadata(connection, source, "tuple(" + tableProperty(connection, database, sourceName, "sorting_key") + ")", writer);
+            if (writer != null) {
+                writer.verifyWriteOwnership(connection);
+            }
+            ClickHouseLookupIndex.setReady(connection, source, claim.gateOwner, true, SCHEMA_VERSION_25_1);
         }
-        ClickHouseSchema.validatePhysicalSchema(connection, database, prefix);
+        else {
+            ensurePublicationReceipt(connection, database, prefix);
+        }
+        ClickHouseSchema.validateV5PhysicalSchema(connection, database, prefix);
+        if (writer != null) {
+            writer.verifyWriteOwnership(connection);
+        }
         for (String ddl : ClickHouseSchema.createStatements(database, prefix)) {
             if (ddl.startsWith("CREATE OR REPLACE VIEW ")) {
                 execute(connection, ddl);
             }
         }
-        execute(connection, "ALTER TABLE " + metadata + " UPDATE schema_version=" + ClickHouseSchema.VERSION
+        execute(connection, "ALTER TABLE " + metadata + " UPDATE schema_version=" + SCHEMA_VERSION_25_1
                 + " WHERE schema_version=4 SETTINGS mutations_sync=2");
-        if (schemaVersion(connection, metadata) != ClickHouseSchema.VERSION) {
+        if (schemaVersion(connection, metadata) != SCHEMA_VERSION_25_1) {
             throw new SQLException("ClickHouse 25.1 schema version was not published");
         }
+        if (writer != null) {
+            writer.verifyWriteOwnership(connection);
+        }
         execute(connection, "DROP TABLE " + lock);
+    }
+
+    private static void ensurePublicationReceipt(Connection connection, String database, String prefix) throws SQLException {
+        String ddl = ClickHouseSchema.createV5PublicationReceipt(database, prefix);
+        if (ddl != null && !ddl.isEmpty()) {
+            execute(connection, ddl);
+        }
+    }
+
+    private static SQLException claimFailure(String reason, String lock, UUID owner, UUID source, String observedClaim) {
+        String observed = observedClaim == null ? "" : " The current marker is " + observedClaim + ".";
+        return new SQLException("ClickHouse 25.1 " + reason + " for " + lock + ". Expected local owner " + owner
+                + " and source table UUID " + source + "." + observed + " Resume on the original installation or follow the DBA handoff procedure.");
+    }
+
+    private static UUID canonicalUuid(String value) {
+        if (value == null || value.length() != 36) {
+            return null;
+        }
+        try {
+            UUID id = UUID.fromString(value);
+            return value.equals(id.toString()) ? id : null;
+        }
+        catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static final class MigrationClaim {
+        private final UUID owner;
+        private final UUID source;
+        private final UUID gateOwner;
+
+        private MigrationClaim(UUID owner, UUID source, UUID gateOwner) {
+            this.owner = owner;
+            this.source = source;
+            this.gateOwner = gateOwner;
+        }
+
+        private static MigrationClaim parse(String comment) {
+            if (comment == null) {
+                return null;
+            }
+            String[] fields = comment.split(":", 5);
+            if ((fields.length != 3 && fields.length != 4) || !MIGRATION_CLAIM.equals(fields[0])) {
+                return null;
+            }
+            UUID owner = canonicalUuid(fields[1]);
+            UUID source = canonicalUuid(fields[2]);
+            UUID gateOwner = fields.length == 4 ? canonicalUuid(fields[3]) : owner;
+            return owner == null || source == null || gateOwner == null ? null : new MigrationClaim(owner, source, gateOwner);
+        }
     }
 
     private static int schemaVersion(Connection connection, String metadata) throws SQLException {
@@ -223,15 +353,18 @@ public class __2_25_1 {
         }
     }
 
-    private static void copyMetadata(Connection connection, String source, String key) throws SQLException {
+    private static void copyMetadata(Connection connection, String source, String key, ClickHouseWriterRegistration writer) throws SQLException {
         String columns = ClickHouseLookupIndex.METADATA_COLUMNS;
         String targets = columns.replace("wid,x,y,z,", "lookup_wid,lookup_x,y,lookup_z,");
-        String families = "family IN(" + ClickHouseLookupIndex.FAMILIES + ")";
+        String families = "lookup_kind=0 AND family IN(" + ClickHouseLookupIndex.FAMILIES + ")";
         String lower = null;
         int ranges = 0;
         java.util.logging.Logger logger = java.util.logging.Logger.getLogger("CoreProtect");
         logger.info("ClickHouse 25.1: building lookup metadata; existing event payloads are retained.");
         while (true) {
+            if (writer != null) {
+                writer.verifyWriteOwnership(connection);
+            }
             String after = lower == null ? "" : " PREWHERE " + key + ">" + lower + " AND " + keyPrefix(lower, true);
             String upper = null;
             try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(
@@ -245,10 +378,12 @@ public class __2_25_1 {
             if (upper != null) {
                 range += (range.isEmpty() ? " PREWHERE " : " AND ") + key + "<=" + upper + " AND " + keyPrefix(upper, false);
             }
+            if (writer != null) {
+                writer.verifyWriteOwnership(connection);
+            }
             String sourceRows = source + " FINAL" + range + " WHERE " + families;
             execute(connection, "INSERT INTO " + source + " (" + targets + ",family,wid,x,z,lookup_kind,write_version) SELECT " + columns
-                    + ",'_batch_receipt',toYYYYMM(toDateTime(time,'UTC')),transform(family,[" + ClickHouseLookupIndex.FAMILIES
-                    + "],[1,2,3,4,5],0),toInt32(ifNull(user_id,0)),1," + ClickHouseSchema.VERSION + " FROM " + sourceRows
+                    + ",family,ifNull(user_id,0),0,0,1," + SCHEMA_VERSION_25_1 + " FROM " + sourceRows
                     + " SETTINGS " + COPY_READ_SETTINGS + ",max_insert_threads=1,max_block_size=8192,min_insert_block_size_rows=1000000,"
                     + "min_insert_block_size_bytes=0,max_bytes_before_external_sort=67108864,max_partitions_per_insert_block=0,optimize_on_insert=0,insert_deduplicate=0");
             ranges++;
@@ -259,16 +394,23 @@ public class __2_25_1 {
             lower = upper;
         }
         logger.info("ClickHouse 25.1: verifying lookup metadata.");
-        String indexed = "(SELECT p.* REPLACE(" + ClickHouseLookupIndex.logicalFamily()
-                + " AS family,p.lookup_wid AS wid,p.lookup_x AS x,p.lookup_z AS z) FROM " + source
-                + " AS p WHERE p.family='_batch_receipt' AND p.lookup_kind=1)";
+        String indexed = "(SELECT p.* REPLACE(p.lookup_wid AS wid,p.lookup_x AS x,p.lookup_z AS z) FROM " + source
+                + " AS p WHERE p.lookup_kind=1)";
         if (!fingerprint(connection, source + " FINAL WHERE " + families, columns).equals(fingerprint(connection, indexed, columns))) {
             throw new SQLException("ClickHouse 25.1 lookup metadata verification failed; original data remains intact");
         }
     }
 
     private static String keyPrefix(String key, boolean lower) {
-        String[] columns = {"family", "wid", "x", "z", "if(family IN ('database_lock','user','version'),0,time)", "rowid"};
+        String[] columns = {
+                "family",
+                "wid",
+                "x",
+                "z",
+                "if(family IN ('database_lock','user','version'),0,time)",
+                "rowid",
+                "if(family='" + ClickHouseSchema.BATCH_RECEIPT_FAMILY + "',toString(batch_id),'')"
+        };
         java.util.StringJoiner branches = new java.util.StringJoiner(" OR ", "(", ")");
         String equal = "";
         for (int index = 0; index < columns.length; index++) {
@@ -285,7 +427,7 @@ public class __2_25_1 {
 
     private static void requireUniqueEvents(Connection connection, String table) throws SQLException {
         String sql = "SELECT family FROM " + table + " FINAL"
-                + " WHERE family IN(" + ClickHouseLookupIndex.FAMILIES + ")"
+                + " WHERE lookup_kind=0 AND family IN(" + ClickHouseLookupIndex.FAMILIES + ")"
                 + " GROUP BY family HAVING count()!=groupBitmap(rowid) LIMIT 1 SETTINGS " + COPY_READ_SETTINGS + ",max_block_size=8192";
         try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(sql)) {
             if (result.next()) {
@@ -312,13 +454,69 @@ public class __2_25_1 {
         }
     }
 
+    private static String normalizeKey(String value) {
+        String normalized = normalizeDefinition(value);
+        int offset = 0;
+        while ((offset = normalized.indexOf("if((", offset)) >= 0) {
+            int open = offset + 3;
+            int depth = 0;
+            int close = -1;
+            for (int index = open; index < normalized.length(); index++) {
+                char character = normalized.charAt(index);
+                if (character == '(') {
+                    depth++;
+                }
+                else if (character == ')' && --depth == 0) {
+                    close = index;
+                    break;
+                }
+            }
+            if (close < 0 || close + 1 >= normalized.length() || normalized.charAt(close + 1) != ',') {
+                offset = open + 1;
+                continue;
+            }
+            normalized = normalized.substring(0, open) + normalized.substring(open + 1, close) + normalized.substring(close + 1);
+        }
+        if (normalized.startsWith("tuple(") && normalized.endsWith(")")) {
+            normalized = normalized.substring("tuple".length());
+        }
+        if (normalized.startsWith("(") && normalized.endsWith(")")) {
+            normalized = normalized.substring(1, normalized.length() - 1);
+        }
+        return normalized;
+    }
+
     private static String normalizeDefinition(String value) {
         return value == null ? "" : value.replaceAll("[\\s`]", "").toLowerCase(Locale.ROOT);
     }
 
+    private static void addSignRollbackColumn(Statement statement, DatabaseType databaseType) throws SQLException {
+        String table = ConfigHandler.prefix + "sign";
+        String query = databaseType.isMySQL() ? "SHOW COLUMNS FROM " + table : "PRAGMA table_info('" + table + "')";
+        String columnName = databaseType.isMySQL() ? "Field" : "name";
+        try (ResultSet columns = statement.executeQuery(query)) {
+            while (columns.next()) {
+                if ("rolled_back".equalsIgnoreCase(columns.getString(columnName))) {
+                    return;
+                }
+            }
+        }
+        catch (Exception ignored) {
+        }
+        String type = databaseType.isSQLite() ? "INTEGER" : "TINYINT";
+        try {
+            statement.executeUpdate("ALTER TABLE " + table + " ADD COLUMN rolled_back " + type + " DEFAULT 0");
+        }
+        catch (SQLException e) {
+            if (!databaseType.isMySQL() || e.getErrorCode() != 1060) {
+                throw e;
+            }
+        }
+    }
+
     protected static boolean patchDuckDB(Statement statement) {
         try {
-            __2_25_0.addSignRollbackColumn(statement, DatabaseType.DUCKDB);
+            addSignRollbackColumn(statement, DatabaseType.DUCKDB);
             return true;
         }
         catch (Exception e) {
@@ -327,8 +525,47 @@ public class __2_25_1 {
         }
     }
 
+    private static void widenMySQLArt(Statement statement) throws SQLException {
+        String table = ConfigHandler.prefix + "art_map";
+        String type = MySqlColumnPatch.type(statement, table, "art");
+        if (type.equals("text") || type.equals("mediumtext") || type.equals("longtext")) {
+            return;
+        }
+        if (!type.startsWith("varchar(") && !type.startsWith("char(") && !type.equals("tinytext")) {
+            throw new SQLException("Unsupported MySQL " + table + ".art type: " + type);
+        }
+        MySqlColumnPatch.widen(statement, table, "art", type, "TEXT");
+    }
+
+    private static void widenMySQLSignText(Statement statement) throws SQLException {
+        String table = ConfigHandler.prefix + "sign";
+        Map<String, String> types = new LinkedHashMap<>();
+        try (ResultSet columns = statement.executeQuery("SHOW COLUMNS FROM " + table + " WHERE Field LIKE 'line_%'")) {
+            while (columns.next()) {
+                types.put(columns.getString("Field").toLowerCase(Locale.ROOT), columns.getString("Type"));
+            }
+        }
+        Map<String, String> changes = new LinkedHashMap<>();
+        for (int line = 1; line <= 8; line++) {
+            String column = "line_" + line;
+            String existingType = types.get(column);
+            if (existingType == null) {
+                throw new SQLException("Missing MySQL column " + table + "." + column);
+            }
+            String type = existingType.toLowerCase(Locale.ROOT);
+            if (type.equals("text") || type.equals("mediumtext") || type.equals("longtext")) {
+                continue;
+            }
+            if (!type.startsWith("varchar(") && !type.startsWith("char(") && !type.equals("tinytext")) {
+                throw new SQLException("Unsupported MySQL " + table + "." + column + " type: " + existingType);
+            }
+            changes.put(column, type);
+        }
+        MySqlColumnPatch.widen(statement, table, changes, "TEXT");
+    }
+
     protected static boolean patch(Statement statement) {
-        return __2_25_0.upgradeLegacySchema(statement);
+        return new __2_25_1().apply(statement, Config.getGlobal().MYSQL ? DatabaseType.MYSQL : DatabaseType.SQLITE);
     }
 
 }

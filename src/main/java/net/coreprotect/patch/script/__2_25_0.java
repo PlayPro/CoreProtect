@@ -1,12 +1,8 @@
 package net.coreprotect.patch.script;
 
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.LinkedHashMap;
-import java.util.Locale;
-import java.util.Map;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
@@ -14,21 +10,29 @@ import net.coreprotect.database.DatabaseType;
 import net.coreprotect.patch.Patch;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_25_0 {
+public class __2_25_0 implements PatchScript {
 
     private static final int MYSQL_DUPLICATE_KEY_NAME = 1061;
+    private static final String SAVEPOINT_NAME = "patch_2_25_0";
 
-    protected static boolean patchClickHouse(Statement statement) {
-        return true;
+    @Override
+    public String version() {
+        return "2.25.0";
     }
 
-    protected static boolean patchDuckDB(Statement statement) {
-        return true;
-    }
-
-    protected static boolean patch(Statement statement) {
-        if (Config.getGlobal().MYSQL) {
-            if (!createEntityInteractionTable(statement)
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
+        if (databaseType == null) {
+            return true;
+        }
+        if (databaseType.isClickHouse()) {
+            return patchClickHouse(statement);
+        }
+        if (databaseType.isDuckDB()) {
+            return patchDuckDB(statement);
+        }
+        if (databaseType.isMySQL()) {
+            if (!createEntityInteractionTable(statement, true)
                     || !createMySQLPrefixIndex(statement, ConfigHandler.prefix + "chat", "message_prefix_index", "message(16)")
                     || !createMySQLPrefixIndex(statement, ConfigHandler.prefix + "command", "message_prefix_index", "message(16)")) {
                 return false;
@@ -38,17 +42,24 @@ public class __2_25_0 {
                     return false;
                 }
             }
-            return widenMySQLEntityData(statement, ConfigHandler.prefix + "entity") && upgradeLegacySchema(statement);
+            return widenMySQLEntityData(statement, ConfigHandler.prefix + "entity");
         }
 
         Connection connection = null;
         boolean autoCommit = true;
+        boolean savepointCreated = false;
         try {
             connection = statement.getConnection();
             autoCommit = connection.getAutoCommit();
-            connection.setAutoCommit(false);
-            if (!createEntityInteractionTable(statement)) {
-                connection.rollback();
+            if (autoCommit) {
+                connection.setAutoCommit(false);
+            }
+            else {
+                statement.execute("SAVEPOINT " + SAVEPOINT_NAME);
+                savepointCreated = true;
+            }
+            if (!createEntityInteractionTable(statement, false)) {
+                rollbackSqlite(connection, statement, autoCommit, savepointCreated, null);
                 return false;
             }
             String[] indexQueries = new String[10];
@@ -60,31 +71,53 @@ public class __2_25_0 {
             for (String query : indexQueries) {
                 statement.executeUpdate(query);
                 if (!Patch.continuePatch()) {
-                    connection.rollback();
+                    rollbackSqlite(connection, statement, autoCommit, savepointCreated, null);
                     return false;
                 }
             }
-            if (!upgradeLegacySchema(statement)) {
-                connection.rollback();
-                return false;
+            if (autoCommit) {
+                connection.commit();
             }
-            connection.commit();
+            else {
+                statement.execute("RELEASE SAVEPOINT " + SAVEPOINT_NAME);
+            }
             return true;
         }
         catch (Exception e) {
-            rollback(connection);
+            rollbackSqlite(connection, statement, autoCommit, savepointCreated, e);
             ErrorReporter.report(e);
             return false;
         }
         finally {
-            restoreAutoCommit(connection, autoCommit);
+            if (autoCommit) {
+                restoreAutoCommit(connection, true);
+            }
         }
     }
 
-    private static boolean createEntityInteractionTable(Statement statement) {
+    protected static boolean patchClickHouse(Statement statement) {
+        return true;
+    }
+
+    protected static boolean patchDuckDB(Statement statement) {
+        return true;
+    }
+
+    protected static boolean patch(Statement statement) {
+        DatabaseType databaseType = ConfigHandler.databaseType;
+        if (Config.getGlobal().MYSQL && (databaseType == null || databaseType.isSQLite())) {
+            databaseType = DatabaseType.MYSQL;
+        }
+        else if (databaseType == null) {
+            databaseType = DatabaseType.SQLITE;
+        }
+        return new __2_25_0().apply(statement, databaseType);
+    }
+
+    private static boolean createEntityInteractionTable(Statement statement, boolean mysql) {
         String table = ConfigHandler.prefix + "entity_interaction";
         try {
-            if (Config.getGlobal().MYSQL) {
+            if (mysql) {
                 String indexes = ", INDEX(wid,x,z,time), INDEX(entity_spawn_rowid,time), INDEX(user,time), INDEX(type,time), INDEX(action,time)";
                 statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + table + "(rowid int NOT NULL AUTO_INCREMENT,PRIMARY KEY(rowid), time int, user int, entity_spawn_rowid int NOT NULL, wid int, x int, y int, z int, type int, action tinyint, metadata mediumblob, rolled_back tinyint" + indexes + ") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4");
             }
@@ -130,90 +163,39 @@ public class __2_25_0 {
         }
     }
 
-    static void addSignRollbackColumn(Statement statement, DatabaseType databaseType) throws SQLException {
-        String table = ConfigHandler.prefix + "sign";
-        String query = databaseType.isMySQL() ? "SHOW COLUMNS FROM " + table : "PRAGMA table_info('" + table + "')";
-        String columnName = databaseType.isMySQL() ? "Field" : "name";
-        try (ResultSet columns = statement.executeQuery(query)) {
-            while (columns.next()) {
-                if ("rolled_back".equalsIgnoreCase(columns.getString(columnName))) {
-                    return;
-                }
-            }
-        }
-        catch (Exception ignored) {
-        }
-        String type = databaseType.isSQLite() ? "INTEGER" : "TINYINT";
-        try {
-            statement.executeUpdate("ALTER TABLE " + table + " ADD COLUMN rolled_back " + type + " DEFAULT 0");
-        }
-        catch (SQLException e) {
-            if (!databaseType.isMySQL() || e.getErrorCode() != 1060) {
-                throw e;
-            }
-        }
-    }
-
-    private static void widenMySQLArt(Statement statement) throws SQLException {
-        String table = ConfigHandler.prefix + "art_map";
-        String type = MySqlColumnPatch.type(statement, table, "art");
-        if (type.equals("text") || type.equals("mediumtext") || type.equals("longtext")) {
+    private static void rollbackSqlite(Connection connection, Statement statement, boolean autoCommit, boolean savepointCreated, Throwable primaryFailure) {
+        if (autoCommit) {
+            rollback(connection, primaryFailure);
             return;
         }
-        if (!type.startsWith("varchar(") && !type.startsWith("char(") && !type.equals("tinytext")) {
-            throw new SQLException("Unsupported MySQL " + table + ".art type: " + type);
+        if (!savepointCreated || statement == null) {
+            return;
         }
-        MySqlColumnPatch.widen(statement, table, "art", type, "TEXT");
-    }
-
-    private static void widenMySQLSignText(Statement statement) throws SQLException {
-        String table = ConfigHandler.prefix + "sign";
-        Map<String, String> types = new LinkedHashMap<>();
-        try (ResultSet columns = statement.executeQuery("SHOW COLUMNS FROM " + table + " WHERE Field LIKE 'line_%'")) {
-            while (columns.next()) {
-                String field = columns.getString("Field");
-                if (field != null) {
-                    types.put(field.toLowerCase(Locale.ROOT), columns.getString("Type"));
-                }
-            }
-        }
-        Map<String, String> changes = new LinkedHashMap<>();
-        for (int line = 1; line <= 8; line++) {
-            String column = "line_" + line;
-            String existingType = types.get(column);
-            if (existingType == null) {
-                throw new SQLException("Missing MySQL column " + table + "." + column);
-            }
-            String type = existingType.strip().toLowerCase(Locale.ROOT);
-            if (type.equals("text") || type.equals("mediumtext") || type.equals("longtext")) {
-                continue;
-            }
-            if (!type.startsWith("varchar(") && !type.startsWith("char(") && !type.equals("tinytext")) {
-                throw new SQLException("Unsupported MySQL " + table + "." + column + " type: " + existingType);
-            }
-            changes.put(column, type);
-        }
-        MySqlColumnPatch.widen(statement, table, changes, "TEXT");
-    }
-
-    // Keep CE 25.0 upgrades and the later 25.1 patch on the same schema migration path.
-    static boolean upgradeLegacySchema(Statement statement) {
         try {
-            if (Config.getGlobal().MYSQL) {
-                widenMySQLSignText(statement);
-                MySqlColumnPatch.widenBlob(statement, ConfigHandler.prefix + "block", "meta");
-                widenMySQLArt(statement);
-            }
-            addSignRollbackColumn(statement, Config.getGlobal().MYSQL ? DatabaseType.MYSQL : DatabaseType.SQLITE);
-            return true;
+            statement.execute("ROLLBACK TO SAVEPOINT " + SAVEPOINT_NAME);
         }
         catch (Exception e) {
-            ErrorReporter.report(e);
-            return false;
+            if (primaryFailure != null) {
+                primaryFailure.addSuppressed(e);
+            }
+            else {
+                ErrorReporter.report(e);
+            }
+        }
+        try {
+            statement.execute("RELEASE SAVEPOINT " + SAVEPOINT_NAME);
+        }
+        catch (Exception e) {
+            if (primaryFailure != null) {
+                primaryFailure.addSuppressed(e);
+            }
+            else {
+                ErrorReporter.report(e);
+            }
         }
     }
 
-    private static void rollback(Connection connection) {
+    private static void rollback(Connection connection, Throwable primaryFailure) {
         if (connection == null) {
             return;
         }
@@ -221,7 +203,12 @@ public class __2_25_0 {
             connection.rollback();
         }
         catch (Exception e) {
-            ErrorReporter.report(e);
+            if (primaryFailure != null) {
+                primaryFailure.addSuppressed(e);
+            }
+            else {
+                ErrorReporter.report(e);
+            }
         }
     }
 

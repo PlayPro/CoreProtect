@@ -1,7 +1,6 @@
 package net.coreprotect.consumer.process;
 
 import java.util.ArrayList;
-import java.util.Locale;
 import java.util.Map;
 
 import org.bukkit.Location;
@@ -12,42 +11,41 @@ import net.coreprotect.consumer.Queue;
 import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.logger.ItemLogger;
 
-class ItemTransactionProcess extends Queue {
+class ItemTransactionProcess {
 
-    static void process(ConsumerWriteBatch preparedStmt, int batchCount, int processId, int id, int forceData, int time, int offset, String user, Object object) {
+    static final long NOT_DEFERRED = -1L;
+
+    static long process(ConsumerWriteBatch preparedStmt, int batchCount, int processId, int id, int forceData, int time, int offset, String user, Object object, boolean lastRun) {
         if (object instanceof ItemLogger.PreparedTransaction) {
             ((ItemLogger.PreparedTransaction) object).log(preparedStmt, batchCount, user);
-            return;
+            return 0L;
         }
         if (object instanceof Location) {
             Location location = (Location) object;
             String loggingItemId = getLoggingId(user, location);
-
-            if (ConfigHandler.loggingItem.get(loggingItemId) != null) {
-                int current_chest = ConfigHandler.loggingItem.get(loggingItemId);
-                if (ConfigHandler.itemsPickup.get(loggingItemId) == null && ConfigHandler.itemsDrop.get(loggingItemId) == null && ConfigHandler.itemsThrown.get(loggingItemId) == null && ConfigHandler.itemsShot.get(loggingItemId) == null && ConfigHandler.itemsBreak.get(loggingItemId) == null && ConfigHandler.itemsDestroy.get(loggingItemId) == null && ConfigHandler.itemsCreate.get(loggingItemId) == null && ConfigHandler.itemsSell.get(loggingItemId) == null && ConfigHandler.itemsBuy.get(loggingItemId) == null) {
-                    ConfigHandler.loggingItem.remove(loggingItemId, forceData);
-                    return;
+            ItemLogger.PreparedTransaction prepared;
+            synchronized (Queue.class) {
+                Integer generation = ConfigHandler.loggingItem.get(loggingItemId);
+                if (generation == null || generation != forceData) {
+                    return NOT_DEFERRED;
                 }
-                if (current_chest == forceData) {
-                    int currentTime = (int) (System.currentTimeMillis() / 1000L);
-                    if (currentTime > time) {
-                        // prepare takes the pending lists, so a retried batch has to log from the stored copy
-                        ItemLogger.PreparedTransaction prepared = ItemLogger.prepare(location, offset, user);
-                        Consumer.consumerObjects.get(processId).put(id, prepared);
-                        ConfigHandler.loggingItem.remove(loggingItemId, forceData);
-                        prepared.log(preparedStmt, batchCount, user);
-                    }
-                    else {
-                        Queue.queueItemTransaction(user, location, time, offset, forceData);
-                    }
+                int currentTime = (int) (System.currentTimeMillis() / 1000L);
+                if (!lastRun && currentTime <= time) {
+                    Queue.queueItemTransaction(user, location, time, offset, forceData);
+                    return (time + 1L) * 1000L;
                 }
+                prepared = ItemLogger.prepare(location, offset, user);
+                Consumer.consumerObjects.get(processId).put(id, prepared);
+                ConfigHandler.loggingItem.remove(loggingItemId, forceData);
             }
+            prepared.log(preparedStmt, batchCount, user);
+            return 0L;
         }
+        return NOT_DEFERRED;
     }
 
     static String getLoggingId(String user, Location location) {
-        return user.toLowerCase(Locale.ROOT) + "." + location.getBlockX() + "." + location.getBlockY() + "." + location.getBlockZ();
+        return ItemLogger.getLoggingId(user, location);
     }
 
     static void discard(int forceData, String user, Location location) {

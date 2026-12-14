@@ -1,409 +1,345 @@
 package net.coreprotect.thread;
 
-import java.io.BufferedOutputStream;
-import java.io.BufferedReader;
-import java.io.DataOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.HashMap;
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
-import java.util.Optional;
-import java.util.Set;
-import java.util.TreeMap;
-import java.util.stream.Stream;
-
-import org.bukkit.Bukkit;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
+import java.util.concurrent.TimeUnit;
 
 import net.coreprotect.CoreProtect;
 import net.coreprotect.config.Config;
-import net.coreprotect.config.ConfigFile;
 import net.coreprotect.config.ConfigHandler;
-import net.coreprotect.language.Language;
+import net.coreprotect.language.LanguageService;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.services.CoreProtectRuntime;
+import net.coreprotect.services.DonationKeyService;
+import net.coreprotect.services.HttpRequestClient;
+import net.coreprotect.services.UpdateCheckService;
 import net.coreprotect.utility.Chat;
-import net.coreprotect.utility.VersionUtils;
 import net.coreprotect.utility.ErrorReporter;
+import net.coreprotect.utility.VersionUtils;
 
-public class NetworkHandler extends Language implements Runnable {
+public class NetworkHandler implements Runnable {
+
+    private static final long LOCAL_IO_GRACE_MILLIS = 250L;
+    private static final String DEFAULT_TRANSLATE_URL = "https://coreprotect.net/translate/";
+    private static final String DEFAULT_STATS_URL = "https://stats.coreprotect.net/u/?data=";
+    private static final Object LOCK = new Object();
+    private static final Map<Thread, NetworkHandler> ACTIVE_HANDLERS = new IdentityHashMap<>();
+
+    private static volatile String translateUrl = DEFAULT_TRANSLATE_URL;
+    private static volatile String statsBaseUrl = DEFAULT_STATS_URL;
+    private static volatile int serverPort = 0;
 
     private boolean startup = true;
     private boolean background = false;
     private boolean translate = true;
-    private static String latestVersion = null;
-    private static String latestEdgeVersion = null;
-    private static String donationKey = null;
+    private volatile boolean cancelled = false;
+    private volatile boolean sleeping = false;
 
     public NetworkHandler(boolean startup, boolean background) {
         this.startup = startup;
         this.background = background;
     }
 
+    public static Thread startThread(NetworkHandler handler) {
+        if (handler == null) {
+            return null;
+        }
+        Thread thread = new Thread(() -> {
+            try {
+                handler.run();
+            }
+            finally {
+                synchronized (LOCK) {
+                    ACTIVE_HANDLERS.remove(Thread.currentThread());
+                }
+            }
+        }, "CoreProtect-Network");
+        thread.setDaemon(true);
+        synchronized (LOCK) {
+            if (handler.cancelled) {
+                return null;
+            }
+            ACTIVE_HANDLERS.put(thread, handler);
+            thread.start();
+        }
+        return thread;
+    }
+
+    public static void stopThreads(long timeoutMillis) {
+        List<Map.Entry<Thread, NetworkHandler>> snapshot;
+        synchronized (LOCK) {
+            if (ACTIVE_HANDLERS.isEmpty()) {
+                return;
+            }
+            snapshot = new ArrayList<>(ACTIVE_HANDLERS.entrySet());
+        }
+
+        for (Map.Entry<Thread, NetworkHandler> entry : snapshot) {
+            entry.getValue().cancelled = true;
+            if (entry.getValue().sleeping) {
+                entry.getKey().interrupt();
+            }
+        }
+
+        long boundedTimeout = Math.max(0L, timeoutMillis);
+        if (boundedTimeout == 0L) {
+            interruptAlive(snapshot);
+            return;
+        }
+
+        boolean callerInterrupted = Thread.interrupted();
+        try {
+            long startNanos = System.nanoTime();
+            long totalDeadlineNanos = startNanos + TimeUnit.MILLISECONDS.toNanos(boundedTimeout);
+            if (!callerInterrupted) {
+                long graceDeadlineNanos = startNanos + TimeUnit.MILLISECONDS.toNanos(Math.min(LOCAL_IO_GRACE_MILLIS, boundedTimeout));
+                try {
+                    joinUntil(snapshot, graceDeadlineNanos);
+                }
+                catch (InterruptedException e) {
+                    callerInterrupted = true;
+                }
+            }
+            interruptAlive(snapshot);
+            while (System.nanoTime() < totalDeadlineNanos) {
+                try {
+                    joinUntil(snapshot, totalDeadlineNanos);
+                    break;
+                }
+                catch (InterruptedException e) {
+                    callerInterrupted = true;
+                    interruptAlive(snapshot);
+                }
+            }
+        }
+        finally {
+            if (callerInterrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private boolean isAborted() {
+        return cancelled || Thread.currentThread().isInterrupted();
+    }
+
+    private boolean isTranslationAborted() {
+        return isAborted()
+                || !ConfigHandler.serverRunning
+                || (CoreProtectRuntime.hasBoundActiveRuntime() && CoreProtectRuntime.active().isShuttingDown());
+    }
+
+    private boolean sleepInterruptibly(long millis) {
+        if (isAborted()) {
+            return false;
+        }
+        sleeping = true;
+        try {
+            if (isAborted()) {
+                return false;
+            }
+            Thread.sleep(millis);
+            return !isAborted();
+        }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        finally {
+            sleeping = false;
+        }
+    }
+
+    private static void interruptAlive(List<Map.Entry<Thread, NetworkHandler>> snapshot) {
+        for (Map.Entry<Thread, NetworkHandler> entry : snapshot) {
+            Thread thread = entry.getKey();
+            if (thread.isAlive()) {
+                thread.interrupt();
+            }
+        }
+    }
+
+    private static void joinUntil(List<Map.Entry<Thread, NetworkHandler>> snapshot, long deadlineNanos) throws InterruptedException {
+        for (Map.Entry<Thread, NetworkHandler> entry : snapshot) {
+            Thread thread = entry.getKey();
+            if (!thread.isAlive()) {
+                continue;
+            }
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                break;
+            }
+            long millis = TimeUnit.NANOSECONDS.toMillis(remainingNanos);
+            int nanos = (int) (remainingNanos - TimeUnit.MILLISECONDS.toNanos(millis));
+            if (millis > 0L || nanos > 0) {
+                thread.join(millis, nanos);
+            }
+        }
+    }
+
     public static String latestVersion() {
-        return latestVersion;
+        return UpdateCheckService.latestVersion();
     }
 
     public static String latestEdgeVersion() {
-        return latestEdgeVersion;
+        return UpdateCheckService.latestEdgeVersion();
     }
 
     public static String donationKey() {
-        return donationKey;
+        return DonationKeyService.verifiedSupportId();
+    }
+
+    public static void setServerPort(int port) {
+        serverPort = port;
+    }
+
+    public static void loadCachedLicense() {
+        DonationKeyService.loadCachedLicense(resolveDataDirectory(), Config.getGlobal().DONATION_KEY);
+    }
+
+    public static void refreshUpdatesIfStale() {
+        UpdateCheckService.refreshIfStale();
+    }
+
+    static void setEndpointsForTesting(String licenseBase, String translate, String updateVersion, String updateEdgeVersion, String statsBase) {
+        DonationKeyService.setLicenseBaseUrlForTesting(licenseBase);
+        translateUrl = translate == null ? DEFAULT_TRANSLATE_URL : translate;
+        UpdateCheckService.setEndpointsForTesting(updateVersion, updateEdgeVersion);
+        statsBaseUrl = statsBase == null ? DEFAULT_STATS_URL : statsBase;
+    }
+
+    static void resetEndpoints() {
+        DonationKeyService.resetBaseUrlForTesting();
+        translateUrl = DEFAULT_TRANSLATE_URL;
+        UpdateCheckService.resetEndpoints();
+        statsBaseUrl = DEFAULT_STATS_URL;
+    }
+
+    static void resetStateForTesting() {
+        UpdateCheckService.resetForTesting();
+        DonationKeyService.reset();
+        serverPort = 0;
+        resetEndpoints();
+    }
+
+    static String parseRemoteVersion(String response) {
+        return UpdateCheckService.parseRemoteVersion(response);
+    }
+
+    private static Path resolveDataDirectory() {
+        if (ConfigHandler.path != null && !ConfigHandler.path.trim().isEmpty()) {
+            return Paths.get(ConfigHandler.path).toAbsolutePath().normalize();
+        }
+        CoreProtect instance = CoreProtect.getInstance();
+        if (instance != null && instance.getDataFolder() != null) {
+            return instance.getDataFolder().toPath().toAbsolutePath().normalize();
+        }
+        return Paths.get(".").toAbsolutePath().normalize();
     }
 
     @Override
     public void run() {
         try {
-            try {
-                boolean keyValidated = true;
-                String keyConfig = Config.getGlobal().DONATION_KEY.trim();
-                if (keyConfig.length() > 0) {
-                    URL url = new URL("http://coreprotect.net/license/" + keyConfig);
-                    HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-                    connection.setRequestMethod("GET");
-                    connection.setRequestProperty("Accept-Charset", "UTF-8");
-                    connection.setRequestProperty("User-Agent", "CoreProtect");
-                    connection.setDoOutput(true);
-                    connection.setInstanceFollowRedirects(true);
-                    connection.setConnectTimeout(5000);
-                    connection.connect();
-                    int status = connection.getResponseCode();
-
-                    if (status == 200) {
-                        BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()));
-                        String response = reader.readLine();
-                        if (response != null && response.length() > 0) {
-                            String[] remoteKey = response.replaceAll("[^a-zA-Z0-9;]", "").split(";");
-                            if (remoteKey.length > 1 && remoteKey[1].equals("1") && remoteKey[0].length() == 8) {
-                                donationKey = remoteKey[0];
-                            }
-                            else if (remoteKey.length > 1) {
-                                donationKey = null;
-                            }
-                            else {
-                                keyValidated = false;
-                            }
-                        }
-                        reader.close();
-                    }
-                    else {
-                        keyValidated = false;
-                    }
-                }
-                else {
-                    donationKey = null;
-                }
-
-                try {
-                    Path licensePath = Paths.get(ConfigHandler.path + ".license");
-                    if (keyValidated && donationKey == null) {
-                        if (keyConfig.length() > 0) {
-                            Chat.console(Phrase.build(Phrase.INVALID_DONATION_KEY) + " " + Phrase.build(Phrase.CHECK_CONFIG) + ".");
-                        }
-                        Files.write(licensePath, "".getBytes());
-                    }
-                    else if (keyValidated) {
-                        Files.write(licensePath, donationKey.getBytes());
-                    }
-                    else if (Files.isReadable(licensePath)) {
-                        List<String> licenseFile = Files.readAllLines(licensePath);
-                        if (licenseFile.size() == 1) {
-                            donationKey = licenseFile.get(0);
-                            if (donationKey == null || donationKey.length() != 8 || !donationKey.matches("^[A-Z0-9]+$")) {
-                                donationKey = null;
-                            }
-                        }
-                    }
-                }
-                catch (Exception e) {
-                    ErrorReporter.report(e);
-                }
-            }
-            catch (Exception e) {
-                // Unable to connect to coreprotect.net
+            if (isAborted() || !ConfigHandler.serverRunning) {
+                return;
             }
 
-            if (donationKey != null) {
-                // valid donation key, continue initialization
+            Path dataDirectory = resolveDataDirectory();
+            DonationKeyService.refreshBlocking(
+                    dataDirectory,
+                    Config.getGlobal().DONATION_KEY,
+                    () -> isAborted() || !ConfigHandler.serverRunning);
+
+            if (isAborted() || !ConfigHandler.serverRunning) {
+                return;
             }
 
             if (translate) {
                 try {
-                    String lang = Config.getGlobal().LANGUAGE;
-                    String languageCode = lang.trim().toLowerCase();
-                    String pluginVersion = VersionUtils.getPluginVersion();
-
-                    if (!languageCode.startsWith("en") && languageCode.length() > 1) {
-                        boolean validCache = false;
-                        Path languagePath = Paths.get(ConfigHandler.path + ConfigFile.LANGUAGE);
-                        Path languageCachePath = Paths.get(ConfigHandler.path + ConfigFile.LANGUAGE_CACHE);
-
-                        // validate that a valid cache file exists
-                        if (Files.isReadable(languagePath) && Files.isReadable(languageCachePath)) {
-                            try (Stream<String> stream = Files.lines(languageCachePath)) {
-                                Optional<String> languageHeader = stream.findFirst();
-                                if (languageHeader.isPresent()) {
-                                    String headerString = languageHeader.get();
-                                    if (headerString.startsWith("# CoreProtect")) { // verify that valid cache file
-                                        String[] split = headerString.split(" ");
-                                        if (split.length == 6 && split[2].length() > 2 && split[5].length() > 2) {
-                                            String cacheVersion = split[2].substring(1);
-                                            String cacheLanguage = split[5].substring(1, split[5].length() - 1);
-                                            if (cacheVersion.equals(pluginVersion) && cacheLanguage.equals(languageCode)) {
-                                                validCache = true;
-                                            }
-                                            else {
-                                                ConfigFile.resetCache(ConfigFile.LANGUAGE_CACHE, ConfigFile.LANGUAGE);
-                                            }
-                                            if (validCache && Files.getLastModifiedTime(languagePath).toMillis() >= Files.getLastModifiedTime(languageCachePath).toMillis()) {
-                                                validCache = false;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            catch (Exception e) {
-                                ErrorReporter.report(e);
-                            }
-                        }
-
-                        if (!validCache) {
-                            Set<String> phraseSet = new HashSet<>();
-                            Map<String, String> phrases = new HashMap<>();
-
-                            for (Phrase phrase : Phrase.values()) {
-                                phraseSet.add(phrase.name());
-                                phrases.put(phrase.name(), phrase.getUserPhrase());
-                            }
-
-                            phrases.put("DATA_VERSION", pluginVersion);
-                            phrases.put("DATA_LANGUAGE", languageCode);
-
-                            String mapString = "data=" + JSONObject.toJSONString(phrases);
-                            mapString = mapString.replaceAll("\\+", "{PLUS_SIGN}");
-                            byte[] postData = mapString.getBytes(StandardCharsets.UTF_8);
-                            int postDataLength = postData.length;
-
-                            try {
-                                URL url = new URL("http://coreprotect.net/translate/");
-                                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-                                connection.setRequestMethod("POST");
-                                connection.setRequestProperty("Accept-Charset", "UTF-8");
-                                connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8");
-                                connection.setRequestProperty("User-Agent", "CoreProtect");
-                                connection.setRequestProperty("Content-Length", Integer.toString(postDataLength));
-                                connection.setDoOutput(true);
-                                connection.setInstanceFollowRedirects(true);
-                                connection.setUseCaches(false);
-                                connection.setConnectTimeout(5000);
-
-                                DataOutputStream outputStream = new DataOutputStream(connection.getOutputStream());
-                                outputStream.write(postData);
-                                outputStream.close();
-
-                                int status = connection.getResponseCode();
-                                if (status == 200) {
-                                    BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), "utf-8"));
-                                    StringBuilder responseBuilder = new StringBuilder();
-                                    String responseLine = null;
-                                    while ((responseLine = reader.readLine()) != null) {
-                                        responseBuilder.append(responseLine.trim());
-                                    }
-                                    reader.close();
-
-                                    String response = responseBuilder.toString();
-                                    if (response.length() > 0 && response.startsWith("{") && response.endsWith("}")) {
-                                        TreeMap<Phrase, String> translatedPhrases = new TreeMap<>();
-                                        JSONParser parser = new JSONParser();
-                                        JSONObject json = (JSONObject) parser.parse(response);
-                                        for (Object jsonKey : json.keySet()) {
-                                            String key = (String) jsonKey;
-                                            String value = ((String) json.get(jsonKey)).trim();
-                                            if (phraseSet.contains(key) && value.length() > 0) {
-                                                Phrase phrase = Phrase.valueOf(key);
-                                                translatedPhrases.put(phrase, value);
-                                                Language.setTranslatedPhrase(phrase, value);
-                                            }
-                                        }
-
-                                        File file = new File(CoreProtect.getInstance().getDataFolder(), ConfigFile.LANGUAGE_CACHE);
-                                        try (final FileOutputStream fout = new FileOutputStream(file, false)) {
-                                            OutputStreamWriter out = new OutputStreamWriter(new BufferedOutputStream(fout), StandardCharsets.UTF_8);
-                                            out.append("# CoreProtect v" + pluginVersion + " Language Cache (" + languageCode + ")");
-                                            out.append(Config.LINE_SEPARATOR);
-
-                                            for (final Entry<Phrase, String> entry : translatedPhrases.entrySet()) {
-                                                String key = entry.getKey().name();
-                                                String value = entry.getValue().replaceAll("\"", "\\\\\"");
-
-                                                out.append(Config.LINE_SEPARATOR);
-                                                out.append(key);
-                                                out.append(": ");
-                                                out.append("\"" + value + "\"");
-                                            }
-
-                                            out.close();
-                                        }
-                                    }
-                                }
-
-                                connection.disconnect();
-                            }
-                            catch (Exception e) {
-                                // Unable to connect to coreprotect.net
-                            }
-                        }
-                    }
-                    else {
-                        ConfigFile.resetCache(ConfigFile.LANGUAGE_CACHE, ConfigFile.LANGUAGE);
-                    }
-
-                    // optionally clear user phrases here
+                    LanguageService.translateIfNeeded(
+                            dataDirectory,
+                            Config.getGlobal().LANGUAGE,
+                            null,
+                            this::isTranslationAborted,
+                            translateUrl);
                     translate = false;
                 }
                 catch (Exception e) {
+                    if (isAborted()) {
+                        return;
+                    }
                     ErrorReporter.report(e);
                 }
             }
 
-            if (!Config.getGlobal().CHECK_UPDATES) {
+            if (isAborted() || !ConfigHandler.serverRunning) {
                 return;
             }
 
-            if (startup) {
-                Thread.sleep(1000);
+            boolean checkUpdates = Config.getGlobal().CHECK_UPDATES;
+            String initialVersion = VersionUtils.getPluginVersion();
+            UpdateCheckService.ensureConfigured(checkUpdates, initialVersion);
+            if (!checkUpdates) {
+                return;
             }
 
-            while (ConfigHandler.serverRunning) {
-                int status = 0;
-                int statusEdge = 0;
-                HttpURLConnection connection = null;
-                HttpURLConnection connectionEdge = null;
+            if (startup && !sleepInterruptibly(1000L)) {
+                return;
+            }
+
+            while (!isAborted() && ConfigHandler.serverRunning) {
+                if (!Config.getGlobal().CHECK_UPDATES) {
+                    UpdateCheckService.configure(false, VersionUtils.getPluginVersion());
+                    return;
+                }
+
                 String version = VersionUtils.getPluginVersion();
+                UpdateCheckService.ensureConfigured(true, version);
+                boolean startupBanner = startup;
+                startup = false;
+                UpdateCheckService.runPeriodicCheck(
+                        startupBanner,
+                        () -> isAborted() || !ConfigHandler.serverRunning || !Config.getGlobal().CHECK_UPDATES);
 
-                try {
-                    // CoreProtect Community Edition
-                    URL url = new URL("http://update.coreprotect.net/version/");
-                    connection = (HttpURLConnection) url.openConnection();
-                    connection.setRequestMethod("GET");
-                    connection.setRequestProperty("Accept-Charset", "UTF-8");
-                    connection.setRequestProperty("User-Agent", "CoreProtect/v" + version + " (by Intelli)");
-                    connection.setDoOutput(true);
-                    connection.setInstanceFollowRedirects(true);
-                    connection.setConnectTimeout(5000);
-                    connection.connect();
-                    status = connection.getResponseCode();
-
-                    // CoreProtect Edge
-                    url = new URL("http://update.coreprotect.net/version-edge/");
-                    connectionEdge = (HttpURLConnection) url.openConnection();
-                    connectionEdge.setRequestMethod("GET");
-                    connectionEdge.setRequestProperty("Accept-Charset", "UTF-8");
-                    connectionEdge.setRequestProperty("User-Agent", "CoreProtect/v" + version + " (by Intelli)");
-                    connectionEdge.setDoOutput(true);
-                    connectionEdge.setInstanceFollowRedirects(true);
-                    connectionEdge.setConnectTimeout(5000);
-                    connectionEdge.connect();
-                    statusEdge = connectionEdge.getResponseCode();
-                }
-                catch (Exception e) {
-                    // Unable to connect to update.coreprotect.net
-                }
-
-                if (status == 200) {
-                    try {
-                        BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()));
-                        String response = reader.readLine();
-
-                        if (response.length() > 0 && response.length() < 10) {
-                            String remoteVersion = response.replaceAll("[^0-9.]", "");
-                            if (remoteVersion.contains(".")) {
-                                boolean newVersion = VersionUtils.newVersion(version, remoteVersion);
-                                if (newVersion) {
-                                    latestVersion = remoteVersion;
-                                    if (startup) {
-                                        Chat.console("--------------------");
-                                        Chat.console(Phrase.build(Phrase.VERSION_NOTICE, remoteVersion));
-                                        Chat.console(Phrase.build(Phrase.LINK_DOWNLOAD, "www.coreprotect.net/download/"));
-                                        Chat.console("--------------------");
-                                        startup = false;
-                                    }
-                                }
-                                else {
-                                    latestVersion = null;
-                                }
-                            }
-                        }
-
-                        reader.close();
-                    }
-                    catch (Exception e) {
-                        ErrorReporter.report(e);
-                    }
-                }
-
-                if (statusEdge == 200) {
-                    try {
-                        BufferedReader reader = new BufferedReader(new InputStreamReader(connectionEdge.getInputStream()));
-                        String response = reader.readLine();
-
-                        if (response.length() > 0 && response.length() < 10) {
-                            String remoteVersion = response.replaceAll("[^0-9.]", "");
-                            if (remoteVersion.contains(".")) {
-                                boolean newVersion = VersionUtils.newVersion(version, remoteVersion);
-                                if (newVersion) {
-                                    latestEdgeVersion = remoteVersion;
-                                }
-                                else {
-                                    latestEdgeVersion = null;
-                                }
-                            }
-                        }
-
-                        reader.close();
-                    }
-                    catch (Exception e) {
-                        ErrorReporter.report(e);
-                    }
+                if (isAborted() || !ConfigHandler.serverRunning) {
+                    return;
                 }
 
                 try {
                     /* Stat gathering */
-                    int port = Bukkit.getServer().getPort();
-                    String stats = port + ":" + (donationKey != null ? donationKey : "") + ":" + version + ConfigHandler.EDITION_BRANCH;
-                    URL url = new URL("http://stats.coreprotect.net/u/?data=" + stats);
-                    connection = (HttpURLConnection) url.openConnection();
-                    connection.setRequestMethod("GET");
-                    connection.setRequestProperty("Accept-Charset", "UTF-8");
-                    connection.setRequestProperty("User-Agent", "CoreProtect");
-                    connection.setConnectTimeout(5000);
-                    connection.connect();
-                    connection.getResponseCode();
-                    connection.disconnect();
+                    int port = serverPort;
+                    String currentKey = donationKey();
+                    String stats = port + ":" + (currentKey != null ? currentKey : "") + ":" + version + ConfigHandler.EDITION_BRANCH;
+                    String encodedStats = URLEncoder.encode(stats, StandardCharsets.UTF_8);
+                    HttpRequestClient.execute(
+                            statsBaseUrl + encodedStats,
+                            "GET",
+                            "CoreProtect",
+                            null,
+                            null,
+                            false,
+                            () -> isAborted() || !ConfigHandler.serverRunning);
                 }
                 catch (Exception e) {
                     // Unable to connect to stats.coreprotect.net
                 }
 
-                if (background) {
+                if (background && !isAborted() && ConfigHandler.serverRunning) {
                     long time = System.currentTimeMillis();
                     long sleepTime = time + 3600000; // 1 hour
 
-                    while (ConfigHandler.serverRunning && (time < sleepTime)) {
+                    while (!isAborted() && ConfigHandler.serverRunning && (time < sleepTime)) {
                         time = System.currentTimeMillis();
-                        Thread.sleep(1000);
+                        if (!sleepInterruptibly(1000L)) {
+                            return;
+                        }
                     }
                 }
                 else {
@@ -412,6 +348,12 @@ public class NetworkHandler extends Language implements Runnable {
             }
         }
         catch (Exception e) {
+            if (e instanceof ClosedByInterruptException || e instanceof InterruptedException || isAborted()) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                return;
+            }
             Chat.console(Phrase.build(Phrase.UPDATE_ERROR));
             ErrorReporter.report(e);
         }

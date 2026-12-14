@@ -6,8 +6,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -26,6 +28,7 @@ import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.database.clickhouse.ClickHouseLookup;
+import net.coreprotect.database.lookup.SignLookupText;
 import net.coreprotect.database.statement.EntitySpawnStatement;
 import net.coreprotect.database.statement.SignStatement;
 import net.coreprotect.database.statement.UserStatement;
@@ -39,6 +42,7 @@ import net.coreprotect.model.item.ItemTransactionActions;
 import net.coreprotect.model.lookup.EntityLookupContext;
 import net.coreprotect.model.lookup.LookupCursor;
 import net.coreprotect.model.lookup.LookupRollbackState;
+import net.coreprotect.model.rollback.RollbackRowSnapshot;
 import net.coreprotect.model.rollback.SignRollbackChange;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.EntityUtils;
@@ -47,6 +51,36 @@ import net.coreprotect.utility.MaterialUtils;
 import net.coreprotect.utility.WorldUtils;
 
 public class LookupRaw extends Queue {
+
+    private static final ThreadLocal<long[]> COUNT_OLDEST_TIME_SINK = new ThreadLocal<>();
+
+    @FunctionalInterface
+    public interface CountTimeCapture extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    public static CountTimeCapture captureCountOldestTime(long[] target) {
+        long[] previous = COUNT_OLDEST_TIME_SINK.get();
+        if (target == null) {
+            COUNT_OLDEST_TIME_SINK.remove();
+        }
+        else {
+            COUNT_OLDEST_TIME_SINK.set(target);
+        }
+        return () -> {
+            if (previous == null) {
+                COUNT_OLDEST_TIME_SINK.remove();
+            }
+            else {
+                COUNT_OLDEST_TIME_SINK.set(previous);
+            }
+        };
+    }
+
+    static long[] currentCountOldestTimeTarget() {
+        return COUNT_OLDEST_TIME_SINK.get();
+    }
 
     protected static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup) {
         return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, Collections.emptyList(), location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup);
@@ -70,7 +104,7 @@ public class LookupRaw extends Queue {
 
     protected static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState) {
         EntityLookupContext entityContext = EntityLookupContext.legacy(loadedEntityUuids, loadedEntityCandidates);
-        return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, null, true);
+        return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, null, true, 0);
     }
 
     static RawLookupPage performDuckDBLookupPage(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState) {
@@ -83,6 +117,14 @@ public class LookupRaw extends Queue {
     }
 
     static RawLookupPage performLookupPage(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, long knownTotalRows, LookupCursor cursor, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState) {
+        return performLookupPage(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, knownTotalRows, cursor, restrictWorld, lookup, entityContainerId, rollbackState, 0);
+    }
+
+    static RawLookupPage performLookupPage(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, long knownTotalRows, LookupCursor cursor, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId) {
+        return performLookupPage(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, knownTotalRows, cursor, restrictWorld, lookup, entityContainerId, rollbackState, explicitWorldId, false);
+    }
+
+    static RawLookupPage performLookupPage(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, long knownTotalRows, LookupCursor cursor, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId, boolean failOnError) {
         if (!ConfigHandler.databaseType.isColumnar()) {
             throw new IllegalStateException("Lookup pages require a columnar database");
         }
@@ -92,9 +134,11 @@ public class LookupRaw extends Queue {
         if (limitCount <= 0 || limitOffset < 0) {
             throw new IllegalArgumentException("Lookup pages require a positive size and non-negative offset");
         }
-        int currentPage = (limitOffset / limitCount) + 1;
+        long currentPage = (long) limitOffset / limitCount + 1L;
+        int branch = resolveLookupBranch(actionList, entityContainerId, lookup);
         if (cursor != null && (knownTotalRows < 0L || limitOffset == 0 || limitOffset % limitCount != 0
-                || cursor.getNextPage() != currentPage || cursor.getPageSize() != limitCount)) {
+                || cursor.getPage() != currentPage - 1 || cursor.getPageSize() != limitCount
+                || (cursor.getLookupBranch() >= 0 && cursor.getLookupBranch() != branch))) {
             cursor = null;
         }
 
@@ -104,20 +148,30 @@ public class LookupRaw extends Queue {
 
             Map<Integer, List<PageRow>> pageRows = new HashMap<>();
             long totalRows = Math.max(knownTotalRows, 0L);
+            long oldestRowTime = 0L;
             long cursorTime = 0L;
             long cursorRowId = 0L;
             int cursorSource = 0;
             boolean orderByTime = false;
             boolean foundPageRow = false;
-            try (ResultSet results = rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, 0, limitCount, restrictWorld, lookup, false, entityContainerId, false, false, false, rollbackState, null, true, limitOffset, knownTotalRows, cursor)) {
+            try (ResultSet results = queryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime,
+                    QueryOptions.page(limitOffset, limitCount, knownTotalRows, cursor, restrictWorld, lookup, entityContainerId, rollbackState, explicitWorldId))) {
+                if (!Lookup.hasQueryResult(results, failOnError)) {
+                    return new RawLookupPage(totalRows, Collections.emptyList(), null, 0L);
+                }
                 boolean first = true;
                 while (results.next()) {
                     if (first) {
                         if (ConfigHandler.databaseType.isDuckDB()) {
                             totalRows = results.getLong("total_count");
-                            if (knownTotalRows < 0L && rowData != null) {
-                                for (int source = 0; source < rowData.length && source <= InventorySources.ENTITY_INTERACTION; source++) {
-                                    rowData[source] = results.getLong("count_" + source);
+                            if (knownTotalRows < 0L) {
+                                if (totalRows > 0L) {
+                                    oldestRowTime = Math.max(0L, results.getLong("min_time"));
+                                }
+                                if (rowData != null) {
+                                    for (int source = 0; source < rowData.length && source <= InventorySources.ENTITY_INTERACTION; source++) {
+                                        rowData[source] = results.getLong("count_" + source);
+                                    }
                                 }
                             }
                         }
@@ -139,18 +193,25 @@ public class LookupRaw extends Queue {
             }
 
             if (totalRows == 0L || pageRows.isEmpty()) {
-                return new RawLookupPage(totalRows, Collections.emptyList(), null);
+                return new RawLookupPage(totalRows, Collections.emptyList(), null, oldestRowTime);
             }
-            List<Object[]> rows = performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, -1, -1, restrictWorld, lookup, entityContainerId, rollbackState, pageRows, false);
-            if (rows == null || rows.isEmpty()) {
-                return new RawLookupPage(totalRows, Collections.emptyList(), null);
+            List<Object[]> rows = performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, -1, -1, restrictWorld, lookup, entityContainerId, rollbackState, pageRows, false, explicitWorldId);
+            if (!Lookup.hasQueryResult(rows, failOnError) || rows.isEmpty()) {
+                return new RawLookupPage(totalRows, Collections.emptyList(), null, oldestRowTime);
             }
-            LookupCursor nextCursor = foundPageRow ? new LookupCursor(currentPage + 1, limitCount, cursorTime, cursorSource, cursorRowId, orderByTime) : null;
-            return new RawLookupPage(totalRows, rows, nextCursor);
+            LookupCursor nextCursor = foundPageRow && currentPage < Integer.MAX_VALUE
+                    ? new LookupCursor((int) currentPage, limitCount, cursorTime, cursorSource, cursorRowId, orderByTime, totalRows, branch) : null;
+            return new RawLookupPage(totalRows, rows, nextCursor, oldestRowTime);
         }
         catch (Exception exception) {
+            if (exception instanceof Lookup.QueryFailure) {
+                throw (Lookup.QueryFailure) exception;
+            }
+            if (failOnError) {
+                throw new Lookup.QueryFailure(exception);
+            }
             Database.reportDatabaseFailure(exception);
-            return new RawLookupPage(knownTotalRows > 0L ? knownTotalRows : 0L, Collections.emptyList(), null);
+            return new RawLookupPage(knownTotalRows > 0L ? knownTotalRows : 0L, Collections.emptyList(), null, 0L);
         }
         finally {
             if (paused) {
@@ -160,10 +221,317 @@ public class LookupRaw extends Queue {
     }
 
     protected static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState) {
-        return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, null, true);
+        return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, 0);
     }
 
-    private static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, Map<Integer, List<PageRow>> pageRows, boolean managePause) {
+    protected static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId) {
+        return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, null, true, explicitWorldId);
+    }
+
+    protected static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, RollbackRowSnapshot snapshot) {
+        if (snapshot == null) {
+            return performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, LookupRollbackState.ANY);
+        }
+        return performSnapshotLookupRaw(statement, restrictList, excludeList, actionList, entityActionFilter, lookup, entityContainerId, snapshot);
+    }
+
+    static List<Object[]> performSnapshotLookupRaw(Statement statement, List<Object> restrictList, Map<Object, Boolean> excludeList, List<Integer> actionList, EntityActionFilter entityActionFilter, boolean lookup, Integer entityContainerId, RollbackRowSnapshot snapshot) {
+        List<Object[]> list = new ArrayList<>();
+        if (snapshot == null || snapshot.isEmpty()) {
+            return list;
+        }
+
+        List<Integer> invalidRollbackActions = new ArrayList<>();
+        invalidRollbackActions.add(LookupActions.INTERACTION);
+        if (!entityActionFilter.includesAnySpawn(actionList, Config.getGlobal().ROLLBACK_ENTITIES)) {
+            invalidRollbackActions.add(LookupActions.ENTITY_SPAWN);
+        }
+        if (!entityActionFilter.includesAnyKill(actionList, Config.getGlobal().ROLLBACK_ENTITIES)) {
+            invalidRollbackActions.add(LookupActions.ENTITY_KILL);
+        }
+        if (LookupActions.isInventoryLookup(actionList)) {
+            invalidRollbackActions.clear();
+        }
+
+        boolean paused = false;
+        try {
+            paused = Consumer.claimLookupPause();
+            long chStartTime = snapshot.hasTimeBounds() && snapshot.minTime() > 0L ? Math.max(0L, snapshot.minTime() - 1L) : 0L;
+            long chEndTime = snapshot.hasTimeBounds() && snapshot.maxTime() > 0L ? snapshot.maxTime() : 0L;
+            String chTimePredicate = "";
+            if (ConfigHandler.databaseType.isClickHouse() && snapshot.hasTimeBounds()) {
+                if (chStartTime > 0L) {
+                    chTimePredicate += " AND time>" + chStartTime;
+                }
+                if (chEndTime > 0L) {
+                    chTimePredicate += " AND time<=" + chEndTime;
+                }
+            }
+            ClickHouseLookup clickHouseLookup = ConfigHandler.databaseType.isClickHouse()
+                    ? new ClickHouseLookup(ConfigHandler.prefix, true, false, "", chStartTime, chEndTime) : null;
+
+            String userColumn = ConfigHandler.databaseType.getUserColumn();
+            boolean signQuery = actionList.contains(LookupActions.SIGN);
+            boolean inventoryQuery = !signQuery && LookupActions.isInventoryLookup(actionList);
+            boolean containerOnlyQuery = !signQuery && !inventoryQuery && (actionList.contains(LookupActions.CONTAINER) || actionList.contains(LookupActions.INSPECT_CONTAINER));
+            boolean itemOnlyQuery = !signQuery && !inventoryQuery && !containerOnlyQuery && actionList.contains(LookupActions.ITEM);
+
+            if (signQuery) {
+                List<?> signIncludes = !lookup ? List.copyOf(restrictList) : List.of();
+                List<?> signExcludes = !lookup ? List.copyOf(excludeList.keySet()) : List.of();
+                String columns = "rowid as id,time," + userColumn + ",wid,x,y,z,face,line_1,line_2,line_3,line_4,line_5,line_6,line_7,line_8"
+                        + (!lookup ? ",action,rolled_back,color,color_secondary,data,waxed" : "");
+                for (String batchIds : snapshot.batchedSignIds()) {
+                    String predicate = "rowid IN(" + batchIds + ")";
+                    String tableExpr = snapshotSourceTable("sign", predicate + chTimePredicate, clickHouseLookup);
+                    String query = "SELECT 0 as tbl," + columns + " FROM " + tableExpr + " WHERE " + predicate;
+                    try (ResultSet results = executeSnapshotQuery(statement, clickHouseLookup, query)) {
+                        while (results.next()) {
+                            long eventTime = results.getLong("time");
+                            Number resultTime = lookup ? (Number) Long.valueOf(eventTime) : Integer.valueOf(Math.toIntExact(eventTime));
+                            long resultId = results.getLong("id");
+                            int resultUserId = results.getInt("user");
+                            int resultWorldId = results.getInt("wid");
+                            int resultX = results.getInt("x");
+                            int resultY = results.getInt("y");
+                            int resultZ = results.getInt("z");
+                            boolean isFront = results.getInt("face") == 0;
+                            if (!lookup) {
+                                SignRollbackChange change = new SignRollbackChange(SignState.read(results), isFront, signIncludes, signExcludes);
+                                list.add(new Object[] { resultId, resultTime, resultUserId, resultX, resultY, resultZ, 0, 0, LookupActions.SIGN, results.getInt("rolled_back"), resultWorldId, -1, null, null, change, 0 });
+                            }
+                            else {
+                                String message = SignLookupText.read(results, isFront);
+                                list.add(new Object[] { resultId, resultTime, resultUserId, resultWorldId, resultX, resultY, resultZ, message });
+                            }
+                        }
+                    }
+                }
+                sortSnapshotRows(list, false);
+                if (!lookup && !list.isEmpty()) {
+                    SignStatement.loadRollbackStates(statement, list);
+                }
+                return list;
+            }
+
+            if (inventoryQuery) {
+                String blockCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,meta as metadata,data,1 as amount,action,rolled_back,0 as entity_spawn_rowid";
+                String containerCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,metadata,data,amount,action,rolled_back,0 as entity_spawn_rowid";
+                String entityContainerCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,metadata,data,amount,action,rolled_back,entity_spawn_rowid";
+                String itemCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,data as metadata,0 as data,amount,action,rolled_back,0 as entity_spawn_rowid";
+                querySnapshotBatches(statement, clickHouseLookup, "block", InventorySources.BLOCK, blockCols, snapshot.batchedBlockIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                querySnapshotBatches(statement, clickHouseLookup, "container", InventorySources.CONTAINER, containerCols, snapshot.batchedContainerIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                querySnapshotBatches(statement, clickHouseLookup, "entity_container", InventorySources.ENTITY_CONTAINER, entityContainerCols, snapshot.batchedEntityContainerIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                querySnapshotBatches(statement, clickHouseLookup, "item", InventorySources.ITEM, itemCols, snapshot.batchedItemIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                sortSnapshotRows(list, true);
+                return list;
+            }
+
+            if (containerOnlyQuery) {
+                boolean includeEntityContainers = entityContainerId != null || actionList.contains(LookupActions.CONTAINER);
+                if (entityContainerId == null) {
+                    String containerCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,metadata,data,amount,action,rolled_back,0 as entity_spawn_rowid";
+                    querySnapshotBatches(statement, clickHouseLookup, "container", 0, containerCols, snapshot.batchedContainerIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                }
+                if (includeEntityContainers) {
+                    String entityContainerCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,metadata,data,amount,action,rolled_back,entity_spawn_rowid";
+                    querySnapshotBatches(statement, clickHouseLookup, "entity_container", InventorySources.ENTITY_CONTAINER, entityContainerCols, snapshot.batchedEntityContainerIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                }
+                sortSnapshotRows(list, true);
+                return list;
+            }
+
+            if (itemOnlyQuery) {
+                String itemCols = "rowid as id,time," + userColumn + ",wid,x,y,z,type,data as metadata,0 as data,amount,action,rolled_back,0 as entity_spawn_rowid";
+                querySnapshotBatches(statement, clickHouseLookup, "item", 0, itemCols, snapshot.batchedItemIds(), chTimePredicate, true, lookup, invalidRollbackActions, list);
+                sortSnapshotRows(list, false);
+                return list;
+            }
+
+            String blockCols = "rowid as id,time," + userColumn + ",wid,x,y,z,action,type,data,meta,blockdata,rolled_back";
+            querySnapshotBatches(statement, clickHouseLookup, "block", 0, blockCols, snapshot.batchedBlockIds(), chTimePredicate, false, lookup, invalidRollbackActions, list);
+            sortSnapshotRows(list, false);
+            return list;
+        }
+        catch (Exception e) {
+            Database.reportDatabaseFailure(e);
+            return null;
+        }
+        finally {
+            if (paused) {
+                Consumer.releaseOperationPause();
+            }
+        }
+    }
+
+    private static void querySnapshotBatches(Statement statement, ClickHouseLookup clickHouseLookup, String table, int tblValue, String columns, List<String> batches, String chTimePredicate, boolean hasTbl, boolean lookup, List<Integer> invalidRollbackActions, List<Object[]> out) throws Exception {
+        if (batches.isEmpty()) {
+            return;
+        }
+        for (String batchIds : batches) {
+            String predicate = "rowid IN(" + batchIds + ")";
+            String tableExpr = snapshotSourceTable(table, predicate + chTimePredicate, clickHouseLookup);
+            String sql = "SELECT " + tblValue + " as tbl," + columns + " FROM " + tableExpr + " WHERE " + predicate;
+            try (ResultSet results = executeSnapshotQuery(statement, clickHouseLookup, sql)) {
+                while (results.next()) {
+                    long eventTime = results.getLong("time");
+                    Number resultTime = lookup ? (Number) Long.valueOf(eventTime) : Integer.valueOf(Math.toIntExact(eventTime));
+                    long resultId = results.getLong("id");
+                    int resultUserId = results.getInt("user");
+                    int resultAction = results.getInt("action");
+                    int resultRolledBack = results.getInt("rolled_back");
+                    int resultType = results.getInt("type");
+                    int resultX = results.getInt("x");
+                    int resultY = results.getInt("y");
+                    int resultZ = results.getInt("z");
+                    int resultWorldId = results.getInt("wid");
+                    int resultData = results.getInt("data");
+                    int resultAmount = -1;
+                    int resultTable = 0;
+                    int resultEntitySpawnId = 0;
+                    byte[] resultMeta = null;
+                    byte[] resultBlockData = null;
+                    if (hasTbl) {
+                        resultAmount = results.getInt("amount");
+                        resultMeta = DatabaseUtils.getBytes(results, "metadata");
+                        resultTable = results.getInt("tbl");
+                        resultEntitySpawnId = results.getInt("entity_spawn_rowid");
+                    }
+                    else {
+                        resultMeta = DatabaseUtils.getBytes(results, "meta");
+                        resultBlockData = DatabaseUtils.getBytes(results, "blockdata");
+                    }
+                    if (!lookup && invalidRollbackActions.contains(resultAction)) {
+                        continue;
+                    }
+                    out.add(new Object[] { resultId, resultTime, resultUserId, resultX, resultY, resultZ, resultType, resultData, resultAction, resultRolledBack, resultWorldId, resultAmount, resultMeta, resultBlockData, resultTable, resultEntitySpawnId });
+                }
+            }
+        }
+    }
+
+    private static String snapshotSourceTable(String table, String keyPredicate, ClickHouseLookup clickHouseLookup) {
+        if (clickHouseLookup != null) {
+            return clickHouseLookup.lookupTable(table, keyPredicate);
+        }
+        return ConfigHandler.prefix + table;
+    }
+
+    private static ResultSet executeSnapshotQuery(Statement statement, ClickHouseLookup clickHouseLookup, String sql) throws Exception {
+        if (clickHouseLookup == null) {
+            return statement.executeQuery(sql);
+        }
+        try {
+            return statement.executeQuery(clickHouseLookup.query(statement, sql, false));
+        }
+        catch (SQLException exception) {
+            if (!clickHouseLookup.shouldRetry(exception)) {
+                throw exception;
+            }
+            return statement.executeQuery(clickHouseLookup.query(statement, sql, true));
+        }
+    }
+
+    private static void sortSnapshotRows(List<Object[]> rows, boolean multiTable) {
+        if (rows.size() <= 1) {
+            return;
+        }
+        boolean orderByTime = multiTable || ConfigHandler.databaseType.isClickHouse();
+        rows.sort((first, second) -> {
+            if (orderByTime) {
+                int timeCmp = Long.compare(((Number) second[1]).longValue(), ((Number) first[1]).longValue());
+                if (timeCmp != 0) {
+                    return timeCmp;
+                }
+            }
+            if (multiTable) {
+                int tblCmp = Integer.compare(((Number) second[14]).intValue(), ((Number) first[14]).intValue());
+                if (tblCmp != 0) {
+                    return tblCmp;
+                }
+            }
+            return Long.compare(((Number) second[0]).longValue(), ((Number) first[0]).longValue());
+        });
+    }
+
+    public static int resolveLookupBranch(List<Integer> actionList, Integer entityContainerId, boolean lookup) {
+        List<Integer> actions = actionList == null ? Collections.emptyList() : actionList;
+        boolean containerLookup = actions.contains(LookupActions.CONTAINER) || actions.contains(LookupActions.INSPECT_CONTAINER);
+        boolean chatLookup = actions.contains(LookupActions.CHAT);
+        boolean commandLookup = actions.contains(LookupActions.COMMAND);
+        boolean messageLookup = !containerLookup && (chatLookup || commandLookup);
+        boolean sessionLookup = !containerLookup && !messageLookup && actions.contains(LookupActions.SESSION);
+        boolean usernameLookup = !containerLookup && !messageLookup && !sessionLookup && actions.contains(LookupActions.USERNAME);
+        boolean signLookup = !containerLookup && !messageLookup && !sessionLookup && !usernameLookup && actions.contains(LookupActions.SIGN);
+        boolean inventoryQuery = LookupActions.isInventoryLookup(actions);
+        boolean itemOnly = actions.contains(LookupActions.ITEM) && !containerLookup;
+        boolean standardActionLookup = !containerLookup && !actions.contains(LookupActions.ITEM)
+                && !chatLookup && !commandLookup && !sessionLookup && !usernameLookup && !signLookup;
+        boolean includeEntityInteractions = lookup && standardActionLookup && (actions.isEmpty() || actions.contains(LookupActions.INTERACTION));
+        boolean includeEntityContainers = entityContainerId != null || actions.contains(LookupActions.CONTAINER) || inventoryQuery || (lookup && actions.isEmpty());
+
+        int branch = 0;
+        if (lookup) {
+            branch |= 1 << 0;
+        }
+        if (entityContainerId != null) {
+            branch |= 1 << 1;
+        }
+        if (containerLookup) {
+            branch |= 1 << 2;
+        }
+        if (inventoryQuery) {
+            branch |= 1 << 3;
+        }
+        if (itemOnly) {
+            branch |= 1 << 4;
+        }
+        if (chatLookup && !containerLookup) {
+            branch |= 1 << 5;
+        }
+        if (commandLookup && !containerLookup) {
+            branch |= 1 << 6;
+        }
+        if (sessionLookup) {
+            branch |= 1 << 7;
+        }
+        if (usernameLookup) {
+            branch |= 1 << 8;
+        }
+        if (signLookup) {
+            branch |= 1 << 9;
+        }
+        if (includeEntityInteractions) {
+            branch |= 1 << 10;
+        }
+        if (includeEntityContainers) {
+            branch |= 1 << 11;
+        }
+        if (standardActionLookup && actions.isEmpty()) {
+            branch |= 1 << 12;
+        }
+        if (standardActionLookup && !actions.isEmpty()) {
+            branch |= 1 << 13;
+        }
+        if (actions.contains(LookupActions.BLOCK_BREAK)) {
+            branch |= 1 << 14;
+        }
+        if (actions.contains(LookupActions.BLOCK_PLACE)) {
+            branch |= 1 << 15;
+        }
+        if (actions.contains(LookupActions.INTERACTION)) {
+            branch |= 1 << 16;
+        }
+        if (actions.contains(LookupActions.ENTITY_KILL)) {
+            branch |= 1 << 17;
+        }
+        if (actions.contains(LookupActions.ENTITY_SPAWN)) {
+            branch |= 1 << 18;
+        }
+        return branch;
+    }
+
+    private static List<Object[]> performLookupRaw(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, Integer entityContainerId, LookupRollbackState rollbackState, Map<Integer, List<PageRow>> pageRows, boolean managePause, int explicitWorldId) {
         List<Object[]> list = new ArrayList<>();
         List<Integer> invalidRollbackActions = new ArrayList<>();
         invalidRollbackActions.add(LookupActions.INTERACTION);
@@ -188,7 +556,8 @@ public class LookupRaw extends Queue {
 
             if (ConfigHandler.databaseType.isClickHouse() && pageRows == null && limitOffset >= 0 && limitCount > 0) {
                 pageRows = new HashMap<>();
-                try (ResultSet pageResults = rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, false, entityContainerId, false, false, false, rollbackState, null, true)) {
+                try (ResultSet pageResults = queryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime,
+                        QueryOptions.page(limitOffset, limitCount, -1L, null, restrictWorld, lookup, entityContainerId, rollbackState, explicitWorldId))) {
                     if (pageResults == null) {
                         return null;
                     }
@@ -205,7 +574,8 @@ public class LookupRaw extends Queue {
                 limitCount = -1;
             }
 
-            results = rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, false, entityContainerId, false, false, false, rollbackState, pageRows, false);
+            results = queryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime,
+                    QueryOptions.rows(QueryMode.ROWS, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, explicitWorldId, pageRows));
             if (results == null) {
                 return null;
             }
@@ -213,9 +583,16 @@ public class LookupRaw extends Queue {
             List<?> signIncludes = !lookup && actionList.contains(LookupActions.SIGN) ? List.copyOf(restrictList) : List.of();
             List<?> signExcludes = !lookup && actionList.contains(LookupActions.SIGN) ? List.copyOf(excludeList.keySet()) : List.of();
             while (results.next()) {
+                long eventTime = results.getLong("time");
+                Number resultTime;
+                if (lookup) {
+                    resultTime = eventTime;
+                }
+                else {
+                    resultTime = Math.toIntExact(eventTime);
+                }
                 if (actionList.contains(LookupActions.CHAT) || actionList.contains(LookupActions.COMMAND)) {
                     long resultId = results.getLong("id");
-                    int resultTime = results.getInt("time");
                     int resultUserId = results.getInt("user");
                     String resultMessage = results.getString("message");
 
@@ -231,7 +608,6 @@ public class LookupRaw extends Queue {
                 }
                 else if (actionList.contains(LookupActions.SESSION)) {
                     long resultId = results.getLong("id");
-                    int resultTime = results.getInt("time");
                     int resultUserId = results.getInt("user");
                     int resultWorldId = results.getInt("wid");
                     int resultX = results.getInt("x");
@@ -244,7 +620,6 @@ public class LookupRaw extends Queue {
                 }
                 else if (actionList.contains(LookupActions.USERNAME)) {
                     long resultId = results.getLong("id");
-                    int resultTime = results.getInt("time");
                     String resultUuid = results.getString("uuid");
                     String resultUser = results.getString("user");
 
@@ -253,7 +628,6 @@ public class LookupRaw extends Queue {
                 }
                 else if (actionList.contains(LookupActions.SIGN)) {
                     long resultId = results.getLong("id");
-                    int resultTime = results.getInt("time");
                     int resultUserId = results.getInt("user");
                     int resultWorldId = results.getInt("wid");
                     int resultX = results.getInt("x");
@@ -265,66 +639,8 @@ public class LookupRaw extends Queue {
                         list.add(new Object[] { resultId, resultTime, resultUserId, resultX, resultY, resultZ, 0, 0, LookupActions.SIGN, results.getInt("rolled_back"), resultWorldId, -1, null, null, change, 0 });
                         continue;
                     }
-                    String line1 = results.getString("line_1");
-                    String line2 = results.getString("line_2");
-                    String line3 = results.getString("line_3");
-                    String line4 = results.getString("line_4");
-                    String line5 = results.getString("line_5");
-                    String line6 = results.getString("line_6");
-                    String line7 = results.getString("line_7");
-                    String line8 = results.getString("line_8");
-
-                    StringBuilder message = new StringBuilder();
-                    if (isFront && line1 != null && line1.length() > 0) {
-                        message.append(line1);
-                        if (!line1.endsWith(" ")) {
-                            message.append(" ");
-                        }
-                    }
-                    if (isFront && line2 != null && line2.length() > 0) {
-                        message.append(line2);
-                        if (!line2.endsWith(" ")) {
-                            message.append(" ");
-                        }
-                    }
-                    if (isFront && line3 != null && line3.length() > 0) {
-                        message.append(line3);
-                        if (!line3.endsWith(" ")) {
-                            message.append(" ");
-                        }
-                    }
-                    if (isFront && line4 != null && line4.length() > 0) {
-                        message.append(line4);
-                        if (!line4.endsWith(" ")) {
-                            message.append(" ");
-                        }
-                    }
-                    if (!isFront && line5 != null && line5.length() > 0) {
-                        message.append(line5);
-                        if (!line5.endsWith(" ")) {
-                            message.append(" ");
-                        }
-                    }
-                    if (!isFront && line6 != null && line6.length() > 0) {
-                        message.append(line6);
-                        if (!line6.endsWith(" ")) {
-                            message.append(" ");
-                        }
-                    }
-                    if (!isFront && line7 != null && line7.length() > 0) {
-                        message.append(line7);
-                        if (!line7.endsWith(" ")) {
-                            message.append(" ");
-                        }
-                    }
-                    if (!isFront && line8 != null && line8.length() > 0) {
-                        message.append(line8);
-                        if (!line8.endsWith(" ")) {
-                            message.append(" ");
-                        }
-                    }
-
-                    Object[] dataArray = new Object[] { resultId, resultTime, resultUserId, resultWorldId, resultX, resultY, resultZ, message.toString() };
+                    String message = SignLookupText.read(results, isFront);
+                    Object[] dataArray = new Object[] { resultId, resultTime, resultUserId, resultWorldId, resultX, resultY, resultZ, message };
                     list.add(dataArray);
                 }
                 else {
@@ -339,14 +655,13 @@ public class LookupRaw extends Queue {
                     int resultAction = results.getInt("action");
                     int resultRolledBack = results.getInt("rolled_back");
                     int resultType = results.getInt("type");
-                    int resultTime = results.getInt("time");
                     int resultX = results.getInt("x");
                     int resultY = results.getInt("y");
                     int resultZ = results.getInt("z");
                     int resultWorldId = results.getInt("wid");
 
                     boolean hasTbl = false;
-                    if ((lookup && actionList.size() == 0) || actionList.contains(LookupActions.INTERACTION) || actionList.contains(LookupActions.CONTAINER) || actionList.contains(5) || actionList.contains(LookupActions.ITEM)) {
+                    if ((lookup && actionList.size() == 0) || actionList.contains(LookupActions.INTERACTION) || actionList.contains(LookupActions.CONTAINER) || actionList.contains(LookupActions.INSPECT_CONTAINER) || actionList.contains(LookupActions.ITEM)) {
                         resultData = results.getInt("data");
                         resultAmount = results.getInt("amount");
                         resultMeta = DatabaseUtils.getBytes(results, "metadata");
@@ -404,11 +719,13 @@ public class LookupRaw extends Queue {
         private final long totalRows;
         private final List<Object[]> rows;
         private final LookupCursor nextCursor;
+        private final long oldestRowTime;
 
-        private RawLookupPage(long totalRows, List<Object[]> rows, LookupCursor nextCursor) {
+        private RawLookupPage(long totalRows, List<Object[]> rows, LookupCursor nextCursor, long oldestRowTime) {
             this.totalRows = totalRows;
             this.rows = rows;
             this.nextCursor = nextCursor;
+            this.oldestRowTime = Math.max(0L, oldestRowTime);
         }
 
         long getTotalRows() {
@@ -422,89 +739,87 @@ public class LookupRaw extends Queue {
         LookupCursor getNextCursor() {
             return nextCursor;
         }
+
+        long getOldestRowTime() {
+            return oldestRowTime;
+        }
     }
 
     static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, Collections.emptyList(), location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count);
-    }
-
-    static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, List<String> messageFilters, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, messageFilters, Collections.emptySet(), Collections.emptySet(), location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count);
-    }
-
-    static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, List<String> messageFilters, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, EntityActionFilter.DEFAULT, messageFilters, loadedEntityUuids, loadedEntityCandidates, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count);
-    }
-
-    static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, loadedEntityUuids, loadedEntityCandidates, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count, null);
-    }
-
-    static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count, Integer entityContainerId) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, loadedEntityUuids, loadedEntityCandidates, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count, entityContainerId, LookupRollbackState.ANY);
-    }
-
-    static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count, Integer entityContainerId, LookupRollbackState rollbackState) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, loadedEntityUuids, loadedEntityCandidates, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count, entityContainerId, false, false, false, rollbackState, null, false);
+        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList,
+                EntityActionFilter.DEFAULT, Collections.emptyList(), EntityLookupContext.legacy(Collections.emptySet(), Collections.emptySet()), location, radius, rowData, startTime, endTime,
+                limitOffset, limitCount, restrictWorld, lookup, count, null, LookupRollbackState.ANY, 0);
     }
 
     static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count, Integer entityContainerId, LookupRollbackState rollbackState) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count, entityContainerId, false, false, false, rollbackState, null, false);
+        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count, entityContainerId, rollbackState, 0);
     }
 
-    static ResultSet rawSummaryResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, Integer entityContainerId, boolean countGroups) {
-        return rawSummaryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, loadedEntityUuids, loadedEntityCandidates, location, radius, startTime, endTime, limitOffset, limitCount, restrictWorld, entityContainerId, countGroups, LookupRollbackState.ANY);
-    }
-
-    static ResultSet rawSummaryResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, Integer entityContainerId, boolean countGroups, LookupRollbackState rollbackState) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, Collections.emptyList(), loadedEntityUuids, loadedEntityCandidates, location, radius, null, startTime, endTime, limitOffset, limitCount, restrictWorld, true, false, entityContainerId, true, countGroups, false, rollbackState, null, false);
+    static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count, Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId) {
+        return queryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime,
+                QueryOptions.rows(count ? QueryMode.COUNT : QueryMode.ROWS, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, explicitWorldId, null));
     }
 
     static ResultSet rawSummaryResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, EntityLookupContext entityContext, Location location, Integer[] radius, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, Integer entityContainerId, boolean countGroups, LookupRollbackState rollbackState) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, Collections.emptyList(), entityContext, location, radius, null, startTime, endTime, limitOffset, limitCount, restrictWorld, true, false, entityContainerId, true, countGroups, false, rollbackState, null, false);
+        return rawSummaryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, entityContext, location, radius, startTime, endTime, limitOffset, limitCount, restrictWorld, entityContainerId, countGroups, rollbackState, 0);
     }
 
-    static ResultSet rawSummaryPageResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, Integer entityContainerId) {
-        return rawSummaryPageResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, loadedEntityUuids, loadedEntityCandidates, location, radius, startTime, endTime, limitOffset, limitCount, restrictWorld, entityContainerId, LookupRollbackState.ANY);
+    static ResultSet rawSummaryResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, EntityLookupContext entityContext, Location location, Integer[] radius, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, Integer entityContainerId, boolean countGroups, LookupRollbackState rollbackState, int explicitWorldId) {
+        return queryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, Collections.emptyList(), entityContext, location, radius, null, startTime, endTime,
+                QueryOptions.rows(countGroups ? QueryMode.SUMMARY_COUNT : QueryMode.SUMMARY, limitOffset, limitCount, restrictWorld, true, entityContainerId, rollbackState, explicitWorldId, null));
     }
 
-    static ResultSet rawSummaryPageResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, Integer entityContainerId, LookupRollbackState rollbackState) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, Collections.emptyList(), loadedEntityUuids, loadedEntityCandidates, location, radius, null, startTime, endTime, limitOffset, limitCount, restrictWorld, true, false, entityContainerId, true, false, true, rollbackState, null, false);
+    static ResultSet rawSummaryPageResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, EntityLookupContext entityContext, Location location, Integer[] radius, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId) {
+        return queryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, Collections.emptyList(), entityContext, location, radius, null, startTime, endTime,
+                QueryOptions.rows(QueryMode.SUMMARY_PAGE, limitOffset, limitCount, restrictWorld, true, entityContainerId, rollbackState, explicitWorldId, null));
     }
 
-    static ResultSet rawSummaryPageResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, EntityLookupContext entityContext, Location location, Integer[] radius, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, Integer entityContainerId, LookupRollbackState rollbackState) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, Collections.emptyList(), entityContext, location, radius, null, startTime, endTime, limitOffset, limitCount, restrictWorld, true, false, entityContainerId, true, false, true, rollbackState, null, false);
-    }
-
-    private static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, Set<UUID> loadedEntityUuids, Set<UUID> loadedEntityCandidates, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count, Integer entityContainerId, boolean summary, boolean countGroups, boolean includeGroupCount, LookupRollbackState rollbackState, Map<Integer, List<PageRow>> pageRows, boolean selectPageRows) {
-        EntityLookupContext entityContext = EntityLookupContext.legacy(loadedEntityUuids, loadedEntityCandidates);
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count, entityContainerId, summary, countGroups, includeGroupCount, rollbackState, pageRows, selectPageRows);
-    }
-
-    private static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count, Integer entityContainerId, boolean summary, boolean countGroups, boolean includeGroupCount, LookupRollbackState rollbackState, Map<Integer, List<PageRow>> pageRows, boolean selectPageRows) {
-        return rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, rowData, startTime, endTime, limitOffset, limitCount, restrictWorld, lookup, count, entityContainerId, summary, countGroups, includeGroupCount, rollbackState, pageRows, selectPageRows, limitOffset, -1L, null);
-    }
-
-    private static ResultSet rawLookupResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup, boolean count, Integer entityContainerId, boolean summary, boolean countGroups, boolean includeGroupCount, LookupRollbackState rollbackState, Map<Integer, List<PageRow>> pageRows, boolean selectPageRows, int pageOffset, long knownTotalRows, LookupCursor cursor) {
+    private static ResultSet queryResultSet(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, List<String> messageFilters, EntityLookupContext entityContext, Location location, Integer[] radius, Long[] rowData, long startTime, long endTime, QueryOptions options) {
+        boolean restrictWorld = options.restrictWorld;
+        boolean lookup = options.lookup;
+        boolean count = options.mode == QueryMode.COUNT;
+        boolean countGroups = options.mode == QueryMode.SUMMARY_COUNT;
+        boolean includeGroupCount = options.mode == QueryMode.SUMMARY_PAGE;
+        boolean summary = options.mode == QueryMode.SUMMARY || countGroups || includeGroupCount;
+        boolean selectPageRows = options.mode == QueryMode.PAGE_IDS;
+        Integer entityContainerId = options.entityContainerId;
+        LookupRollbackState rollbackState = options.rollbackState;
+        int explicitWorldId = options.explicitWorldId;
+        int limitOffset = options.limitOffset;
+        int limitCount = options.limitCount;
+        int pageOffset = limitOffset;
+        long knownTotalRows = selectPageRows ? options.page.knownTotalRows : -1L;
+        LookupCursor cursor = selectPageRows ? options.page.cursor : null;
+        Map<Integer, List<PageRow>> pageRows = options.selectedRows;
         ResultSet results = null;
 
         try {
             Set<UUID> loadedEntityUuids = entityContext.getLoadedEntityUuids();
             Set<UUID> loadedEntityCandidates = entityContext.getLoadedEntityCandidates();
             List<Integer> validActions = Arrays.asList(LookupActions.BLOCK_BREAK, LookupActions.BLOCK_PLACE, LookupActions.INTERACTION, LookupActions.ENTITY_KILL, LookupActions.ENTITY_SPAWN);
-            if (radius != null) {
+            boolean containerLookup = actionList.contains(LookupActions.CONTAINER) || actionList.contains(LookupActions.INSPECT_CONTAINER);
+            boolean messageLookup = !containerLookup && (actionList.contains(LookupActions.CHAT) || actionList.contains(LookupActions.COMMAND));
+            boolean sessionLookup = !containerLookup && !messageLookup && actionList.contains(LookupActions.SESSION);
+            boolean usernameLookup = !containerLookup && !messageLookup && !sessionLookup && actionList.contains(LookupActions.USERNAME);
+            boolean unsupportedLocation = usernameLookup && (restrictWorld || radius != null || explicitWorldId > 0);
+            if (usernameLookup) {
+                restrictWorld = false;
+                radius = null;
+                explicitWorldId = 0;
+            }
+            if (radius != null || explicitWorldId > 0) {
                 restrictWorld = true;
             }
-            boolean requiresLocationWorld = restrictWorld || (radius == null && actionList.contains(5) && entityContainerId == null);
-            int locationWorldId = -1;
-            if (requiresLocationWorld) {
+            boolean requiresLocationWorld = restrictWorld || (radius == null && actionList.contains(LookupActions.INSPECT_CONTAINER) && entityContainerId == null);
+            int locationWorldId = explicitWorldId > 0 ? explicitWorldId : -1;
+            if (requiresLocationWorld && locationWorldId < 0) {
                 if (location == null || location.getWorld() == null) {
                     throw new IllegalArgumentException("Unable to resolve lookup world");
                 }
                 locationWorldId = WorldUtils.getWorldId(location.getWorld().getName());
             }
             Integer[] sourceBounds = radius;
-            if (sourceBounds == null && actionList.contains(5) && entityContainerId == null) {
+            if (sourceBounds == null && actionList.contains(LookupActions.INSPECT_CONTAINER) && entityContainerId == null) {
                 sourceBounds = new Integer[] {
                         0,
                         (int) Math.floor(location.getX()),
@@ -517,7 +832,7 @@ public class LookupRaw extends Queue {
             }
 
             boolean inventoryQuery = LookupActions.isInventoryLookup(actionList);
-            boolean standardActionLookup = !actionList.contains(LookupActions.CONTAINER) && !actionList.contains(5) && !actionList.contains(LookupActions.ITEM) && !actionList.contains(LookupActions.CHAT) && !actionList.contains(LookupActions.COMMAND) && !actionList.contains(LookupActions.SESSION) && !actionList.contains(LookupActions.USERNAME) && !actionList.contains(LookupActions.SIGN);
+            boolean standardActionLookup = !actionList.contains(LookupActions.CONTAINER) && !actionList.contains(LookupActions.INSPECT_CONTAINER) && !actionList.contains(LookupActions.ITEM) && !actionList.contains(LookupActions.CHAT) && !actionList.contains(LookupActions.COMMAND) && !actionList.contains(LookupActions.SESSION) && !actionList.contains(LookupActions.USERNAME) && !actionList.contains(LookupActions.SIGN);
             boolean includeEntityInteractions = !summary && lookup && standardActionLookup && (actionList.isEmpty() || actionList.contains(LookupActions.INTERACTION));
             boolean includeEntityContainers = entityContainerId != null || actionList.contains(LookupActions.CONTAINER) || inventoryQuery || (lookup && actionList.isEmpty());
             boolean includeEntitySpawnLocations = entityActionFilter.includesAnySpawn(actionList, lookup || Config.getGlobal().ROLLBACK_ENTITIES);
@@ -544,17 +859,18 @@ public class LookupRaw extends Queue {
             }
             boolean validAction = false;
             String queryBlock = "";
-            String queryEntity = "";
             String queryLimit = "";
             String queryTable = "block";
             String action = "";
             String actionExclude = "";
             String includeBlock = "";
             String includeEntity = "";
+            boolean restrictTypes = false;
             String excludeBlock = "";
             String excludeEntity = "";
+            boolean hasExcludeMaterial = false;
+            boolean hasExcludeEntity = false;
             String users = "";
-            String uuids = "";
             String excludeUsers = "";
             String userColumn = ConfigHandler.databaseType.getUserColumn();
             String unionLimit = "";
@@ -568,22 +884,7 @@ public class LookupRaw extends Queue {
             String entityLocationCte = "";
             List<String> messageFilterBindings = new ArrayList<>();
 
-            if (checkUuids.size() > 0) {
-                String list = "";
-
-                for (String value : checkUuids) {
-                    if (list.length() == 0) {
-                        list = "'" + value + "'";
-                    }
-                    else {
-                        list = list + ",'" + value + "'";
-                    }
-                }
-
-                uuids = list;
-            }
-
-            if (!checkUsers.contains("#global")) {
+            if (!usernameLookup && !checkUsers.contains("#global")) {
                 StringBuilder checkUserText = new StringBuilder();
 
                 for (String checkUser : checkUsers) {
@@ -600,45 +901,22 @@ public class LookupRaw extends Queue {
                 users = checkUserText.toString();
             }
 
-            if (restrictList.size() > 0) {
-                StringBuilder includeListMaterial = new StringBuilder();
-                StringBuilder includeListEntity = new StringBuilder();
+            if (!restrictList.isEmpty()) {
+                StringJoiner includeListMaterial = new StringJoiner(",");
+                StringJoiner includeListEntity = new StringJoiner(",");
 
                 for (Object restrictTarget : restrictList) {
-                    String targetName = "";
-
                     if (restrictTarget instanceof Material) {
-                        targetName = ((Material) restrictTarget).name();
-                        if (includeListMaterial.length() == 0) {
-                            includeListMaterial = includeListMaterial.append(MaterialUtils.getBlockId(targetName, false));
-                        }
-                        else {
-                            includeListMaterial.append(",").append(MaterialUtils.getBlockId(targetName, false));
-                        }
-
-                        /* Include legacy IDs */
-                        int legacyId = BukkitAdapter.ADAPTER.getLegacyBlockId((Material) restrictTarget);
-                        if (legacyId > 0) {
-                            includeListMaterial.append(",").append(legacyId);
-                        }
+                        restrictTypes = true;
+                        addMaterialTypeIds(includeListMaterial, (Material) restrictTarget);
                     }
                     else if (restrictTarget instanceof EntityType) {
-                        targetName = ((EntityType) restrictTarget).name();
-                        if (includeListEntity.length() == 0) {
-                            includeListEntity = includeListEntity.append(EntityUtils.getEntityId(targetName, false));
-                        }
-                        else {
-                            includeListEntity.append(",").append(EntityUtils.getEntityId(targetName, false));
-                        }
+                        restrictTypes = true;
+                        addEntityTypeIds(includeListEntity, (EntityType) restrictTarget);
                     }
                     else if (restrictTarget instanceof String) {
-                        int blockId = MaterialUtils.getBlockId((String) restrictTarget, false);
-                        if (includeListMaterial.length() == 0) {
-                            includeListMaterial = includeListMaterial.append(blockId);
-                        }
-                        else {
-                            includeListMaterial.append(",").append(blockId);
-                        }
+                        restrictTypes = true;
+                        addTypeId(includeListMaterial, MaterialUtils.getBlockId((String) restrictTarget, false));
                     }
                 }
 
@@ -646,47 +924,22 @@ public class LookupRaw extends Queue {
                 includeEntity = includeListEntity.toString();
             }
 
-            if (excludeList.size() > 0) {
-                StringBuilder excludeListMaterial = new StringBuilder();
-                StringBuilder excludeListEntity = new StringBuilder();
+            if (!excludeList.isEmpty()) {
+                StringJoiner excludeListMaterial = new StringJoiner(",");
+                StringJoiner excludeListEntity = new StringJoiner(",");
 
                 for (Object restrictTarget : excludeList.keySet()) {
-                    String targetName = "";
-
                     if (restrictTarget instanceof Material) {
-                        targetName = ((Material) restrictTarget).name();
-                        if (excludeListMaterial.length() == 0) {
-                            excludeListMaterial = excludeListMaterial.append(MaterialUtils.getBlockId(targetName, false));
-                        }
-                        else {
-                            excludeListMaterial.append(",").append(MaterialUtils.getBlockId(targetName, false));
-                        }
-
-                        /* Include legacy IDs */
-                        int legacyId = BukkitAdapter.ADAPTER.getLegacyBlockId((Material) restrictTarget);
-                        if (legacyId > 0) {
-                            excludeListMaterial.append(",").append(legacyId);
-                        }
+                        hasExcludeMaterial = true;
+                        addMaterialTypeIds(excludeListMaterial, (Material) restrictTarget);
                     }
                     else if (restrictTarget instanceof EntityType) {
-                        targetName = ((EntityType) restrictTarget).name();
-                        if (excludeListEntity.length() == 0) {
-                            excludeListEntity = excludeListEntity.append(EntityUtils.getEntityId(targetName, false));
-                        }
-                        else {
-                            excludeListEntity.append(",").append(EntityUtils.getEntityId(targetName, false));
-                        }
+                        hasExcludeEntity = true;
+                        addEntityTypeIds(excludeListEntity, (EntityType) restrictTarget);
                     }
                     else if (restrictTarget instanceof String) {
-                        int blockId = MaterialUtils.getBlockId((String) restrictTarget, false);
-                        if (blockId > -1) {
-                            if (excludeListMaterial.length() == 0) {
-                                excludeListMaterial = excludeListMaterial.append(blockId);
-                            }
-                            else {
-                                excludeListMaterial.append(",").append(blockId);
-                            }
-                        }
+                        hasExcludeMaterial = true;
+                        addTypeId(excludeListMaterial, MaterialUtils.getBlockId((String) restrictTarget, false));
                     }
                 }
 
@@ -694,7 +947,7 @@ public class LookupRaw extends Queue {
                 excludeEntity = excludeListEntity.toString();
             }
 
-            if (excludeUserList.size() > 0) {
+            if (!usernameLookup && !excludeUserList.isEmpty()) {
                 StringBuilder excludeUserText = new StringBuilder();
 
                 for (String excludeTarget : excludeUserList) {
@@ -875,7 +1128,7 @@ public class LookupRaw extends Queue {
                 }
             }
 
-            if (radius == null && actionList.contains(5) && entityContainerId == null) {
+            if (radius == null && actionList.contains(LookupActions.INSPECT_CONTAINER) && entityContainerId == null) {
                 int worldId = locationWorldId;
                 int x = sourceBounds[1];
                 int z = sourceBounds[5];
@@ -892,20 +1145,18 @@ public class LookupRaw extends Queue {
                 actionPredicate = standardActionLookup ? buildActionPredicate(action, actionList, entityActionFilter) : "action IN(" + action + ")";
                 queryBlock = queryBlock + " " + actionPredicate + " AND";
             }
-            else if (inventoryQuery || actionExclude.length() > 0 || includeBlock.length() > 0 || includeEntity.length() > 0 || excludeBlock.length() > 0 || excludeEntity.length() > 0) {
+            else if (inventoryQuery || actionExclude.length() > 0) {
                 queryBlock = queryBlock + " action NOT IN(-1) AND";
             }
 
-            if ((lookup || !actionList.contains(LookupActions.SIGN)) && (includeBlock.length() > 0 || includeEntity.length() > 0)) {
-                queryBlock = queryBlock + " type IN(" + (includeBlock.length() > 0 ? includeBlock : "0") + ") AND";
+            if (usernameLookup) {
+                queryBlock += usernamePredicates(statement, checkUuids, checkUsers, excludeUserList, messageFilterBindings);
+                if (unsupportedLocation) {
+                    queryBlock += " 1=0 AND";
+                }
             }
-
-            if ((lookup || !actionList.contains(LookupActions.SIGN)) && (excludeBlock.length() > 0 || excludeEntity.length() > 0)) {
-                queryBlock = queryBlock + " type NOT IN(" + (excludeBlock.length() > 0 ? excludeBlock : "0") + ") AND";
-            }
-
-            if (uuids.length() > 0) {
-                queryBlock = queryBlock + " uuid IN(" + uuids + ") AND";
+            else if (!checkUuids.isEmpty()) {
+                queryBlock += " 1=0 AND";
             }
 
             if (users.length() > 0) {
@@ -914,6 +1165,9 @@ public class LookupRaw extends Queue {
 
             if (excludeUsers.length() > 0) {
                 queryBlock = queryBlock + " " + userColumn + " NOT IN(" + excludeUsers + ") AND";
+            }
+            else if (!usernameLookup && !excludeUserList.isEmpty()) {
+                queryBlock = queryBlock + " " + userColumn + " IS NOT NULL AND";
             }
 
             StringJoiner timeConditions = new StringJoiner(" AND ");
@@ -930,12 +1184,13 @@ public class LookupRaw extends Queue {
 
             String rollbackPredicate = buildRollbackPredicate(rollbackState, actionList.contains(LookupActions.ITEM));
             if (!rollbackPredicate.isEmpty()) {
-                queryBlock = queryBlock + " " + rollbackPredicate + " AND";
+                boolean hasRollbackColumn = !usernameLookup && !messageLookup && !sessionLookup;
+                queryBlock += " " + (hasRollbackColumn ? rollbackPredicate : "1=0") + " AND";
             }
 
             if (actionList.contains(LookupActions.SIGN)) {
                 if (lookup) {
-                    queryBlock = queryBlock + " action = " + SignActions.PLACE + " AND (LENGTH(line_1) > 0 OR LENGTH(line_2) > 0 OR LENGTH(line_3) > 0 OR LENGTH(line_4) > 0 OR LENGTH(line_5) > 0 OR LENGTH(line_6) > 0 OR LENGTH(line_7) > 0 OR LENGTH(line_8) > 0) AND";
+                    queryBlock = queryBlock + " action = " + SignActions.PLACE + " AND " + SignLookupText.HAS_VISIBLE_TEXT + " AND";
                 }
                 else {
                     queryBlock = queryBlock + " action IN(" + SignActions.PLACE + "," + SignActions.EDIT + ") AND";
@@ -959,17 +1214,12 @@ public class LookupRaw extends Queue {
                 queryEntityContainer = queryEntityContainer.replace(standardLocationQuery, entityContainerLocationQuery);
             }
             if (entityContainerId != null) {
-                queryEntityContainer = "(" + queryEntityContainer + ") AND entity_spawn_rowid=" + entityContainerId;
+                queryEntityContainer += " AND entity_spawn_rowid=" + entityContainerId;
             }
+            queryEntityContainer += sourceTypePredicate(restrictTypes, includeBlock, excludeBlock, hasExcludeMaterial);
+            queryNonBlock += sourceTypePredicate(restrictTypes, includeBlock, excludeBlock, hasExcludeMaterial);
 
-            queryEntity = queryBlock;
-            if (includeBlock.length() > 0 || includeEntity.length() > 0) {
-                queryEntity = queryEntity.replace("type IN(" + (includeBlock.length() > 0 ? includeBlock : "0") + ")", "type IN(" + (includeEntity.length() > 0 ? includeEntity : "0") + ")");
-            }
-            if (excludeBlock.length() > 0 || excludeEntity.length() > 0) {
-                queryEntity = queryEntity.replace("type NOT IN(" + (excludeBlock.length() > 0 ? excludeBlock : "0") + ")", "type NOT IN(" + (excludeEntity.length() > 0 ? excludeEntity : "0") + ")");
-            }
-            String queryEntityInteraction = queryEntity;
+            String queryEntityInteraction = queryBlock;
             if (!entitySpawnLocationQuery.isEmpty()) {
                 queryEntityInteraction = queryEntityInteraction.replace(entitySpawnLocationQuery, standardLocationQuery);
             }
@@ -979,17 +1229,17 @@ public class LookupRaw extends Queue {
             if (!actionPredicate.isEmpty()) {
                 queryEntityInteraction = queryEntityInteraction.replace(actionPredicate, "1");
             }
-            String baseQuery = ((!includeEntity.isEmpty() || !excludeEntity.isEmpty()) ? queryEntity : queryBlock);
-            String blockSourceQuery = actionList.size() == 1 && actionList.contains(LookupActions.INTERACTION) ? queryBlock : baseQuery;
+            queryEntityInteraction += sourceTypePredicate(restrictTypes, includeEntity, excludeEntity, hasExcludeEntity);
+            String blockSourceQuery = queryBlock + blockTypePredicate(restrictTypes, includeBlock, includeEntity, excludeBlock, excludeEntity, hasExcludeMaterial, hasExcludeEntity);
             if (!summary && !selectPageRows && limitOffset > -1 && limitCount > -1) {
                 queryLimit = " LIMIT " + limitCount + " OFFSET " + limitOffset;
-                unionLimit = " ORDER BY time DESC, id DESC LIMIT " + (limitOffset + limitCount) + "";
+                unionLimit = " ORDER BY time DESC, id DESC LIMIT " + ((long) limitOffset + limitCount);
             }
 
             String rows = summary ? "rowid as id,time," + userColumn + ",wid,x,y,z,type,meta as metadata,data,-1 as amount,action,rolled_back,0 as entity_spawn_rowid" : "rowid as id,time," + userColumn + ",wid,x,y,z,action,type,data,meta,blockdata,rolled_back";
             String queryOrder = " ORDER BY " + ConfigHandler.getDescendingEventOrder();
 
-            if (actionList.contains(LookupActions.CONTAINER) || actionList.contains(5)) {
+            if (actionList.contains(LookupActions.CONTAINER) || actionList.contains(LookupActions.INSPECT_CONTAINER)) {
                 queryTable = "container";
                 rows = "rowid as id,time," + userColumn + ",wid,x,y,z,action,type,data,rolled_back,amount,metadata,0 as entity_spawn_rowid";
             }
@@ -1024,13 +1274,24 @@ public class LookupRaw extends Queue {
                 rows = "rowid as id,time," + userColumn + ",wid,x,y,z,type,data as metadata,0 as data,amount,action,rolled_back,0 as entity_spawn_rowid";
             }
 
+            String baseQuery = queryBlock;
+            if (queryTable.equals("block")) {
+                baseQuery = blockSourceQuery;
+            }
+            else if (queryTable.equals("container") || queryTable.equals("item")) {
+                baseQuery = queryNonBlock;
+            }
+            else if (restrictTypes && (lookup || !queryTable.equals("sign"))) {
+                baseQuery += " AND 1=0";
+            }
+
             if (selectPageRows) {
                 rows = "rowid as id,time" + (ConfigHandler.databaseType.isClickHouse() ? ",_key_time,_key_wid,_key_x,_key_z" : "");
                 queryLimit = "";
                 unionLimit = "";
             }
             if (count) {
-                rows = "COUNT(*) as count";
+                rows = "COUNT(*) as count,MIN(time) as min_time";
                 queryLimit = " LIMIT 5 OFFSET 0";
                 queryOrder = "";
                 unionLimit = "";
@@ -1039,7 +1300,7 @@ public class LookupRaw extends Queue {
             String unionSelect = "SELECT * FROM (";
             if (ConfigHandler.databaseType.isMySQL()) {
                 if (queryTable.equals("block")) {
-                    if (!entitySpawnRadius && radius != null && (radius[2] - radius[1]) <= 50 && (radius[6] - radius[5]) <= 50) {
+                    if (!entitySpawnRadius && radius != null && ((long) radius[2] - radius[1]) <= 50 && ((long) radius[6] - radius[5]) <= 50) {
                         index = "USE INDEX(wid) ";
                     }
                     else if (users.length() > 0) {
@@ -1063,7 +1324,7 @@ public class LookupRaw extends Queue {
                     if (users.length() > 0) {
                         index = "INDEXED BY block_user_index ";
                     }
-                    if (!entitySpawnRadius && radius != null && (radius[2] - radius[1]) <= 50 && (radius[6] - radius[5]) <= 50) {
+                    if (!entitySpawnRadius && radius != null && ((long) radius[2] - radius[1]) <= 50 && ((long) radius[6] - radius[5]) <= 50) {
                         index = "INDEXED BY block_index ";
                     }
                     if ((restrictWorld && (users.length() > 0 || includeBlock.length() > 0 || includeEntity.length() > 0))) {
@@ -1126,12 +1387,13 @@ public class LookupRaw extends Queue {
                     rows = "rowid as id,time," + userColumn + ",wid,x,y,z,type,meta as metadata,data,-1 as amount,action,rolled_back,0 as entity_spawn_rowid";
                 }
 
+                String inventoryBlockQuery = blockSourceQuery;
                 if (inventoryQuery) {
                     if (validAction) {
-                        baseQuery = baseQuery.replace("action IN(" + action + ")", "action IN(" + LookupActions.BLOCK_PLACE + ")");
+                        inventoryBlockQuery = inventoryBlockQuery.replace("action IN(" + action + ")", "action IN(" + LookupActions.BLOCK_PLACE + ")");
                     }
                     else {
-                        baseQuery = baseQuery.replace("action NOT IN(-1)", "action IN(" + LookupActions.BLOCK_PLACE + ")");
+                        inventoryBlockQuery = inventoryBlockQuery.replace("action NOT IN(-1)", "action IN(" + LookupActions.BLOCK_PLACE + ")");
                     }
 
                     if (!count && !selectPageRows) {
@@ -1139,11 +1401,7 @@ public class LookupRaw extends Queue {
                     }
                 }
 
-                if (includeBlock.length() > 0 || excludeBlock.length() > 0) {
-                    baseQuery = baseQuery.replace("action NOT IN(-1)", "action NOT IN(" + LookupActions.ENTITY_KILL + "," + LookupActions.ENTITY_SPAWN + ")"); // if block specified for include/exclude, filter out entity data
-                }
-
-                String sourceQuery = restrictSource(baseQuery, pageRows, InventorySources.BLOCK);
+                String sourceQuery = restrictSource(inventoryBlockQuery, pageRows, InventorySources.BLOCK);
                 String sourceTable = sourceTable(statement, "block", locationWorldId, sourceBounds, entityContext, entitySpawnLocation, pageRows, clickHouseLookup, pageRows == null ? timeQuery : sourceQuery.trim());
                 query = unionSelect + blockQuery(rows, sourceTable, index, sourceQuery, entitySpawnLocationQuery, originalBlockLocationQuery, currentBlockLocationQuery, count) + unionLimit + ") UNION ALL ";
                 itemLookup = true;
@@ -1180,7 +1438,7 @@ public class LookupRaw extends Queue {
                 query = query + unionSelect + "SELECT 2 as tbl," + rows + " FROM " + itemTable + " WHERE" + itemSourceQuery + unionLimit + ")";
             }
 
-            if (!itemLookup && (actionList.contains(LookupActions.CONTAINER) || actionList.contains(5))) {
+            if (!itemLookup && (actionList.contains(LookupActions.CONTAINER) || actionList.contains(LookupActions.INSPECT_CONTAINER))) {
                 if (!count && !selectPageRows) {
                     rows = "rowid as id,time," + userColumn + ",wid,x,y,z,type,metadata,data,amount,action,rolled_back,0 as entity_spawn_rowid";
                 }
@@ -1284,6 +1542,96 @@ public class LookupRaw extends Queue {
         return results;
     }
 
+    private static String usernamePredicates(Statement statement, List<String> checkUuids, List<String> checkUsers, List<String> excludeUsers, List<String> bindings) throws SQLException {
+        StringBuilder sql = new StringBuilder();
+        appendUuidPredicate(sql, checkUuids, false, bindings);
+        if (!checkUsers.contains("#global") && checkUsers.stream().anyMatch(name -> !"#container".equals(name))) {
+            Set<String> included = resolveUsernameUuids(statement, checkUsers);
+            if (included.isEmpty()) {
+                sql.append(" 1=0 AND");
+            }
+            else {
+                appendUuidPredicate(sql, included, false, bindings);
+            }
+        }
+        appendUuidPredicate(sql, resolveUsernameUuids(statement, excludeUsers), true, bindings);
+        return sql.toString();
+    }
+
+    private static Set<String> resolveUsernameUuids(Statement statement, List<String> users) throws SQLException {
+        Set<String> result = new LinkedHashSet<>();
+        for (String name : users) {
+            if ("#container".equals(name) || "#global".equals(name)) {
+                continue;
+            }
+            String uuid = UserStatement.getUuid(statement.getConnection(), name);
+            if (uuid != null && !uuid.isEmpty()) {
+                result.add(uuid);
+            }
+        }
+        return result;
+    }
+
+    private static void appendUuidPredicate(StringBuilder sql, Collection<String> values, boolean exclude, List<String> bindings) {
+        if (!values.isEmpty()) {
+            sql.append(exclude ? " uuid NOT IN(" : " uuid IN(")
+                    .append(String.join(",", Collections.nCopies(values.size(), "?"))).append(") AND");
+            bindings.addAll(values);
+        }
+    }
+
+    private enum QueryMode {
+        ROWS, COUNT, SUMMARY, SUMMARY_COUNT, SUMMARY_PAGE, PAGE_IDS
+    }
+
+    private static final class QueryOptions {
+        private final QueryMode mode;
+        private final int limitOffset;
+        private final int limitCount;
+        private final boolean restrictWorld;
+        private final boolean lookup;
+        private final Integer entityContainerId;
+        private final LookupRollbackState rollbackState;
+        private final int explicitWorldId;
+        private final Map<Integer, List<PageRow>> selectedRows;
+        private final PageSelection page;
+
+        private QueryOptions(QueryMode mode, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup,
+                Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId, Map<Integer, List<PageRow>> selectedRows, PageSelection page) {
+            this.mode = mode;
+            this.limitOffset = limitOffset;
+            this.limitCount = limitCount;
+            this.restrictWorld = restrictWorld;
+            this.lookup = lookup;
+            this.entityContainerId = entityContainerId;
+            this.rollbackState = rollbackState;
+            this.explicitWorldId = explicitWorldId;
+            this.selectedRows = selectedRows;
+            this.page = page;
+        }
+
+        private static QueryOptions rows(QueryMode mode, int limitOffset, int limitCount, boolean restrictWorld, boolean lookup,
+                Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId, Map<Integer, List<PageRow>> selectedRows) {
+            return new QueryOptions(mode, limitOffset, limitCount, restrictWorld, lookup, entityContainerId, rollbackState, explicitWorldId, selectedRows, null);
+        }
+
+        private static QueryOptions page(int offset, int limit, long knownTotalRows, LookupCursor cursor, boolean restrictWorld, boolean lookup,
+                Integer entityContainerId, LookupRollbackState rollbackState, int explicitWorldId) {
+            return new QueryOptions(QueryMode.PAGE_IDS, offset, limit, restrictWorld, lookup, entityContainerId, rollbackState, explicitWorldId, null,
+                    new PageSelection(knownTotalRows, cursor));
+        }
+    }
+
+    private static final class PageSelection {
+        private final long knownTotalRows;
+        private final LookupCursor cursor;
+
+        private PageSelection(long knownTotalRows, LookupCursor cursor) {
+            this.knownTotalRows = knownTotalRows;
+            this.cursor = cursor;
+        }
+    }
+
     private static String blockQuery(String rows, String table, String index, String predicate, String entityLocation, String originalLocation, String currentLocation, boolean count) {
         String select = "SELECT 0 as tbl," + rows + " FROM " + table + " ";
         if (originalLocation.isEmpty()) {
@@ -1293,7 +1641,7 @@ public class LookupRaw extends Queue {
         String originalQuery = select + index + "WHERE" + predicate.replace(entityLocation, originalLocation);
         String currentIndex = ConfigHandler.databaseType.isMySQL() ? "USE INDEX(PRIMARY) " : "NOT INDEXED ";
         String currentQuery = select + currentIndex + "WHERE" + predicate.replace(entityLocation, currentLocation);
-        return (count ? "SELECT 0 as tbl,SUM(count) as count" : "SELECT *")
+        return (count ? "SELECT 0 as tbl,SUM(count) as count,MIN(min_time) as min_time" : "SELECT *")
                 + " FROM (" + originalQuery + " UNION ALL " + currentQuery + ") AS coreprotect_block";
     }
 
@@ -1458,7 +1806,7 @@ public class LookupRaw extends Queue {
         String aggregateSource = cursor == null ? "candidate_rows" : "page_candidates";
         query.append("page_aggregate AS (SELECT ");
         if (countRows) {
-            query.append("COUNT(*) AS total_count");
+            query.append("COUNT(*) AS total_count,MIN(time) AS min_time");
             for (int source = 0; source <= InventorySources.ENTITY_INTERACTION; source++) {
                 query.append(",COUNT_IF(tbl=").append(source).append(") AS count_").append(source);
             }
@@ -1476,7 +1824,8 @@ public class LookupRaw extends Queue {
             throw new IllegalArgumentException("DuckDB lookup page is too deep");
         }
         query.append(',').append(requestedRows).append(") AS newest FROM ").append(aggregateSource).append(") ")
-                .append("SELECT ").append(countRows ? "total_count" : Long.toString(knownTotalRows)).append(" AS total_count");
+                .append("SELECT ").append(countRows ? "total_count" : Long.toString(knownTotalRows)).append(" AS total_count,")
+                .append(countRows ? "min_time" : "0").append(" AS min_time");
         for (int source = 0; source <= InventorySources.ENTITY_INTERACTION; source++) {
             query.append(',').append(countRows ? "count_" + source : "0").append(" AS count_").append(source);
         }
@@ -1565,12 +1914,76 @@ public class LookupRaw extends Queue {
             predicates.add("action=" + action);
         }
         else if (includePlaced || includeOther) {
-            String negation = includePlaced ? "" : "NOT ";
-            String typePredicate = ConfigHandler.databaseType.isDuckDB()
-                    ? negation + "list_contains([" + placedEntityTypes + "],type)"
-                    : "type " + negation + "IN(" + placedEntityTypes + ")";
+            String typePredicate;
+            if (ConfigHandler.databaseType.isDuckDB()) {
+                typePredicate = includePlaced
+                        ? "list_position([" + placedEntityTypes + "],type) IS NOT NULL"
+                        : "(type IS NOT NULL AND list_position([" + placedEntityTypes + "],type) IS NULL)";
+            }
+            else {
+                String negation = includePlaced ? "" : "NOT ";
+                typePredicate = "type " + negation + "IN(" + placedEntityTypes + ")";
+            }
             predicates.add("(action=" + action + " AND " + typePredicate + ")");
         }
+    }
+
+    private static void addEntityTypeIds(StringJoiner filter, EntityType type) {
+        for (int id : EntityUtils.getEntityIds(type)) {
+            addTypeId(filter, id);
+        }
+    }
+
+    private static void addMaterialTypeIds(StringJoiner filter, Material material) {
+        addTypeId(filter, MaterialUtils.getBlockId(material.name(), false));
+        int legacyId = BukkitAdapter.ADAPTER.getLegacyBlockId(material);
+        if (legacyId > 0) {
+            addTypeId(filter, legacyId);
+        }
+    }
+
+    private static void addTypeId(StringJoiner filter, int id) {
+        if (id >= 0) {
+            filter.add(Integer.toString(id));
+        }
+    }
+
+    private static String sourceTypePredicate(boolean restrictTypes, String include, String exclude, boolean hasExclude) {
+        String predicate = restrictTypes ? (include.isEmpty() ? " AND 1=0" : " AND type IN(" + include + ")") : "";
+        if (!exclude.isEmpty()) {
+            return predicate + " AND type NOT IN(" + exclude + ")";
+        }
+        return hasExclude ? predicate + " AND type IS NOT NULL" : predicate;
+    }
+
+    private static String blockTypePredicate(boolean restrictTypes, String includeMaterial, String includeEntity, String excludeMaterial, String excludeEntity, boolean hasExcludeMaterial, boolean hasExcludeEntity) {
+        String entityActions = "(" + LookupActions.ENTITY_KILL + "," + LookupActions.ENTITY_SPAWN + ")";
+        String materialAction = "action NOT IN" + entityActions;
+        String entityAction = "action IN" + entityActions;
+        StringBuilder predicate = new StringBuilder();
+        if (restrictTypes) {
+            StringJoiner allowed = new StringJoiner(" OR ");
+            if (!includeMaterial.isEmpty()) {
+                allowed.add("(" + materialAction + " AND type IN(" + includeMaterial + "))");
+            }
+            if (!includeEntity.isEmpty()) {
+                allowed.add("(" + entityAction + " AND type IN(" + includeEntity + "))");
+            }
+            predicate.append(" AND ").append(allowed.length() == 0 ? "1=0" : "(" + allowed + ")");
+        }
+        if (!excludeMaterial.isEmpty()) {
+            predicate.append(" AND (").append(entityAction).append(" OR type NOT IN(").append(excludeMaterial).append("))");
+        }
+        else if (hasExcludeMaterial) {
+            predicate.append(" AND (").append(entityAction).append(" OR type IS NOT NULL)");
+        }
+        if (!excludeEntity.isEmpty()) {
+            predicate.append(" AND (").append(materialAction).append(" OR type NOT IN(").append(excludeEntity).append("))");
+        }
+        else if (hasExcludeEntity) {
+            predicate.append(" AND (").append(materialAction).append(" OR type IS NOT NULL)");
+        }
+        return predicate.toString();
     }
 
     private static String placedEntityTypeIds() {
@@ -1620,9 +2033,11 @@ public class LookupRaw extends Queue {
     }
 
     public static String appendMessageFilters(String baseQuery, List<String> included, List<String> excluded, String table, List<String> bindings) {
+        List<String> safeIncluded = included == null ? Collections.emptyList() : included;
+        List<String> safeExcluded = excluded == null ? Collections.emptyList() : excluded;
         boolean sign = table.equals("sign");
-        String query = sign ? appendSignMessagePrefixes(baseQuery, included, bindings) : appendMessagePrefixes(baseQuery, included, table, bindings);
-        return appendMessageExclusions(query, excluded, sign, bindings);
+        String query = sign ? appendSignMessagePrefixes(baseQuery, safeIncluded, bindings) : appendMessagePrefixes(baseQuery, safeIncluded, table, bindings);
+        return appendMessageExclusions(query, safeExcluded, sign, bindings);
     }
 
     private static String appendMessagePrefixes(String baseQuery, List<String> messageFilters, String table, List<String> bindings) {
@@ -1630,22 +2045,40 @@ public class LookupRaw extends Queue {
             return baseQuery;
         }
 
-        if (ConfigHandler.databaseType.isDuckDB()) {
+        if (ConfigHandler.databaseType.isColumnar()) {
+            String match = ConfigHandler.databaseType.isClickHouse() ? "message ILIKE ?" : "message ILIKE ? ESCAPE '~'";
             StringBuilder query = new StringBuilder(baseQuery).append(" AND (");
             for (int index = 0; index < messageFilters.size(); index++) {
                 if (index > 0) {
                     query.append(" OR ");
                 }
-                query.append("message ILIKE ? ESCAPE '~'");
+                query.append(match);
                 String filter = messageFilters.get(index) == null ? "" : messageFilters.get(index);
                 bindings.add(escapeLike(filter) + "%");
             }
             return query.append(')').toString();
         }
 
+        if (ConfigHandler.databaseType.isSQLite() && MessageFilterSql.anyHasUnicodeCase(messageFilters)) {
+            StringBuilder query = new StringBuilder(baseQuery).append(" AND (");
+            for (int index = 0; index < messageFilters.size(); index++) {
+                if (index > 0) {
+                    query.append(" OR ");
+                }
+                String filter = messageFilters.get(index) == null ? "" : messageFilters.get(index);
+                if (MessageFilterSql.hasUnicodeCase(filter)) {
+                    query.append(MessageFilterSql.sqliteLike("message"));
+                }
+                else {
+                    query.append("message LIKE ? ESCAPE '~'");
+                }
+                bindings.add(escapeLike(filter) + "%");
+            }
+            return query.append(')').toString();
+        }
+
         String alias = table + "FilterRows";
-        String likeOperator = ConfigHandler.databaseType.isColumnar() ? " ILIKE " : " LIKE ";
-        String escapeClause = ConfigHandler.databaseType.isClickHouse() ? "" : " ESCAPE '~'";
+        String match = " LIKE ? ESCAPE '~'";
         StringBuilder query = new StringBuilder(baseQuery)
                 .append(" AND rowid IN (SELECT ").append(alias).append(".rowid FROM ")
                 .append(ConfigHandler.prefix).append(table).append(" ").append(alias).append(" WHERE (");
@@ -1655,8 +2088,8 @@ public class LookupRaw extends Queue {
             }
 
             String prefixExpression = messagePrefix(alias + ".message");
-            query.append("(").append(prefixExpression).append(likeOperator).append("?").append(escapeClause).append(" AND ")
-                    .append(alias).append(".message").append(likeOperator).append("?").append(escapeClause).append(")");
+            query.append("(").append(prefixExpression).append(match).append(" AND ")
+                    .append(alias).append(".message").append(match).append(")");
 
             String filter = messageFilters.get(index) == null ? "" : messageFilters.get(index);
             bindings.add(escapeLike(firstCodePoints(filter, 16)) + "%");
@@ -1671,14 +2104,17 @@ public class LookupRaw extends Queue {
         }
 
         // Inline line predicates keep the outer restrictions usable. MySQL can still index merge the line prefix indexes when unrestricted.
-        if (ConfigHandler.databaseType.isDuckDB() || ConfigHandler.databaseType.isMySQL()) {
-            String match = ConfigHandler.databaseType.isDuckDB() ? " ILIKE ? ESCAPE '~'" : " LIKE ? ESCAPE '~'";
+        if (ConfigHandler.databaseType.isColumnar() || ConfigHandler.databaseType.isMySQL()) {
+            String match = ConfigHandler.databaseType.isColumnar() ? " ILIKE ?" : " LIKE ?";
+            if (!ConfigHandler.databaseType.isClickHouse()) {
+                match += " ESCAPE '~'";
+            }
             StringBuilder query = new StringBuilder(baseQuery).append(" AND (");
             for (int filterIndex = 0; filterIndex < messageFilters.size(); filterIndex++) {
                 if (filterIndex > 0) {
                     query.append(" OR ");
                 }
-                query.append("((face=0 AND (");
+                query.append("((").append(SignLookupText.frontFace("face")).append(" AND (");
                 appendSignLines(query, 1, 4, match);
                 query.append(")) OR (face<>0 AND (");
                 appendSignLines(query, 5, 8, match);
@@ -1693,12 +2129,34 @@ public class LookupRaw extends Queue {
             return query.append(')').toString();
         }
 
+        if (ConfigHandler.databaseType.isSQLite() && MessageFilterSql.anyHasUnicodeCase(messageFilters)) {
+            StringBuilder query = new StringBuilder(baseQuery).append(" AND (");
+            for (int filterIndex = 0; filterIndex < messageFilters.size(); filterIndex++) {
+                if (filterIndex > 0) {
+                    query.append(" OR ");
+                }
+                String filter = messageFilters.get(filterIndex) == null ? "" : messageFilters.get(filterIndex);
+                boolean unicodeCase = MessageFilterSql.hasUnicodeCase(filter);
+                query.append("((").append(SignLookupText.frontFace("face")).append(" AND (");
+                appendSqliteSignLines(query, 1, 4, unicodeCase);
+                query.append(")) OR (face<>0 AND (");
+                appendSqliteSignLines(query, 5, 8, unicodeCase);
+                query.append(")))");
+
+                String message = escapeLike(filter) + "%";
+                for (int line = 1; line <= 8; line++) {
+                    bindings.add(message);
+                }
+            }
+            return query.append(')').toString();
+        }
+
         String alias = "signFilterRows";
-        String likeOperator = ConfigHandler.databaseType.isColumnar() ? " ILIKE " : " LIKE ";
-        String escapeClause = ConfigHandler.databaseType.isClickHouse() ? "" : " ESCAPE '~'";
+        String match = " LIKE ? ESCAPE '~'";
         StringBuilder query = new StringBuilder(baseQuery).append(" AND rowid IN (");
         boolean union = false;
-        for (String filter : messageFilters) {
+        for (String rawFilter : messageFilters) {
+            String filter = rawFilter == null ? "" : rawFilter;
             String prefix = escapeLike(firstCodePoints(filter, 16)) + "%";
             String message = escapeLike(filter) + "%";
             for (int line = 1; line <= 8; line++) {
@@ -1710,9 +2168,9 @@ public class LookupRaw extends Queue {
                 String prefixExpression = messagePrefix(alias + "." + column);
                 query.append("SELECT ").append(alias).append(".rowid FROM ")
                         .append(ConfigHandler.prefix).append("sign ").append(alias)
-                        .append(" WHERE ").append(alias).append(line <= 4 ? ".face = 0" : ".face <> 0")
-                        .append(" AND (").append(prefixExpression).append(likeOperator).append("?").append(escapeClause).append(" AND ")
-                        .append(alias).append(".").append(column).append(likeOperator).append("?").append(escapeClause).append(")");
+                        .append(" WHERE ").append(line <= 4 ? SignLookupText.frontFace(alias + ".face") : alias + ".face <> 0")
+                        .append(" AND (").append(prefixExpression).append(match).append(" AND ")
+                        .append(alias).append(".").append(column).append(match).append(")");
                 bindings.add(prefix);
                 bindings.add(message);
                 union = true;
@@ -1728,33 +2186,47 @@ public class LookupRaw extends Queue {
 
         String match = (ConfigHandler.databaseType.isColumnar() ? " NOT ILIKE ?" : " NOT LIKE ?")
                 + (ConfigHandler.databaseType.isClickHouse() ? "" : " ESCAPE '~'");
+        boolean sqlite = ConfigHandler.databaseType.isSQLite();
         StringBuilder query = new StringBuilder(baseQuery);
-        for (String filter : excluded) {
+        for (String rawFilter : excluded) {
+            String filter = rawFilter == null ? "" : rawFilter;
             String pattern = escapeLike(filter) + "%";
+            boolean sqliteUnicode = sqlite && MessageFilterSql.hasUnicodeCase(filter);
             if (sign) {
-                query.append(" AND (face IS NULL OR (face=0 AND (");
-                appendExcludedSignLines(query, 1, 4, match);
+                query.append(" AND ((").append(SignLookupText.frontFace("face")).append(" AND (");
+                appendExcludedSignLines(query, 1, 4, match, sqliteUnicode);
                 query.append(")) OR (face<>0 AND (");
-                appendExcludedSignLines(query, 5, 8, match);
+                appendExcludedSignLines(query, 5, 8, match, sqliteUnicode);
                 query.append(")))");
                 for (int line = 1; line <= 8; line++) {
                     bindings.add(pattern);
                 }
             }
             else {
-                query.append(" AND (message IS NULL OR message").append(match).append(')');
+                if (sqliteUnicode) {
+                    query.append(" AND (message IS NULL OR ").append(MessageFilterSql.sqliteNotLike("message")).append(')');
+                }
+                else {
+                    query.append(" AND (message IS NULL OR message").append(match).append(')');
+                }
                 bindings.add(pattern);
             }
         }
         return query.toString();
     }
 
-    private static void appendExcludedSignLines(StringBuilder query, int firstLine, int lastLine, String match) {
+    private static void appendExcludedSignLines(StringBuilder query, int firstLine, int lastLine, String match, boolean sqliteUnicode) {
         for (int line = firstLine; line <= lastLine; line++) {
             if (line > firstLine) {
                 query.append(" AND ");
             }
-            query.append("(line_").append(line).append(" IS NULL OR line_").append(line).append(match).append(')');
+            String column = "line_" + line;
+            if (sqliteUnicode) {
+                query.append('(').append(column).append(" IS NULL OR ").append(MessageFilterSql.sqliteNotLike(column)).append(')');
+            }
+            else {
+                query.append('(').append(column).append(" IS NULL OR ").append(column).append(match).append(')');
+            }
         }
     }
 
@@ -1764,6 +2236,21 @@ public class LookupRaw extends Queue {
                 query.append(" OR ");
             }
             query.append("line_").append(line).append(match);
+        }
+    }
+
+    private static void appendSqliteSignLines(StringBuilder query, int firstLine, int lastLine, boolean unicodeCase) {
+        for (int line = firstLine; line <= lastLine; line++) {
+            if (line > firstLine) {
+                query.append(" OR ");
+            }
+            String column = "line_" + line;
+            if (unicodeCase) {
+                query.append(MessageFilterSql.sqliteLike(column));
+            }
+            else {
+                query.append(column).append(" LIKE ? ESCAPE '~'");
+            }
         }
     }
 
@@ -1781,9 +2268,6 @@ public class LookupRaw extends Queue {
     private static String messagePrefix(String column) {
         if (ConfigHandler.databaseType.isMySQL()) {
             return column;
-        }
-        if (ConfigHandler.databaseType.isClickHouse()) {
-            return "substringUTF8(" + column + ",1,16)";
         }
         return "substr(" + column + ",1,16)";
     }

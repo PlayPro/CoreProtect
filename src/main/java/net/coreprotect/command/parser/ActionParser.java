@@ -66,7 +66,7 @@ public class ActionParser {
             String argument = ParserUtils.normalize(inputArguments[index]);
 
             if (next == 1 && MessageFilterParser.isLookupTerminator(argument)) {
-                next = 0;
+                return invalidAction();
             }
             if (ParserUtils.equalsAny(argument, ACTION_PREFIXES)) {
                 next = 1;
@@ -85,24 +85,54 @@ public class ActionParser {
                     for (String action : actionSpec.split(",", -1)) {
                         if (!action.isEmpty()) {
                             ParseResult parsedAction = parseActions(new String[] { "lookup", "a:" + action }, false);
-                            result.addAll(parsedAction.getActions());
+                            List<Integer> selectedActions = parsedAction.getActions();
+                            if (selectedActions.contains(-1)) {
+                                return invalidAction();
+                            }
+                            if (!result.isEmpty() && lookupFamily(result.get(0)) != lookupFamily(selectedActions.get(0))) {
+                                return new ParseResult(List.of(-1), EntityActionFilter.NONE, action);
+                            }
+                            result.addAll(selectedActions);
                             entityActionFilter = entityActionFilter.merge(parsedAction.getEntityActionFilter());
                         }
                     }
                     if (result.isEmpty()) {
-                        result.add(-1);
+                        return invalidAction();
                     }
                     next = 0;
                     continue;
                 }
                 entityActionFilter = applySingleAction(actionSpec, result);
+                if (result.contains(-1)) {
+                    return invalidAction();
+                }
                 next = 0;
             }
             else {
                 next = 0;
             }
         }
-        return new ParseResult(result, entityActionFilter);
+        return next == 1 ? invalidAction() : new ParseResult(result, entityActionFilter);
+    }
+
+    private static ParseResult invalidAction() {
+        return new ParseResult(List.of(-1), EntityActionFilter.NONE);
+    }
+
+    private static int lookupFamily(int action) {
+        switch (action) {
+            case LookupActions.BLOCK_PLACE:
+            case LookupActions.INTERACTION:
+            case LookupActions.ENTITY_KILL:
+            case LookupActions.ENTITY_SPAWN:
+                return LookupActions.BLOCK_BREAK;
+            case LookupActions.ITEM:
+                return LookupActions.CONTAINER;
+            case LookupActions.COMMAND:
+                return LookupActions.CHAT;
+            default:
+                return action;
+        }
     }
 
     private static EntityActionFilter applySingleAction(String argument, List<Integer> result) {
@@ -198,10 +228,16 @@ public class ActionParser {
 
         private final List<Integer> actions;
         private final EntityActionFilter entityActionFilter;
+        private final String incompatibleAction;
 
         private ParseResult(List<Integer> actions, EntityActionFilter entityActionFilter) {
+            this(actions, entityActionFilter, null);
+        }
+
+        private ParseResult(List<Integer> actions, EntityActionFilter entityActionFilter, String incompatibleAction) {
             this.actions = actions;
             this.entityActionFilter = entityActionFilter;
+            this.incompatibleAction = incompatibleAction;
         }
 
         public List<Integer> getActions() {
@@ -210,6 +246,10 @@ public class ActionParser {
 
         public EntityActionFilter getEntityActionFilter() {
             return entityActionFilter;
+        }
+
+        public String getIncompatibleAction() {
+            return incompatibleAction;
         }
     }
 

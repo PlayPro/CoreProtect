@@ -6,11 +6,22 @@ import org.bukkit.command.ConsoleCommandSender;
 
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
-import java.text.SimpleDateFormat;
-import java.util.Date;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 public class ChatUtils {
+
+    private static final DecimalFormatSymbols ROOT_DECIMAL_SYMBOLS = DecimalFormatSymbols.getInstance(Locale.ROOT);
+    private static final ThreadLocal<DecimalFormat> TIME_DECIMAL_FORMAT = ThreadLocal.withInitial(() -> new DecimalFormat("0.00", ROOT_DECIMAL_SYMBOLS));
+    private static final ThreadLocal<DecimalFormat> COORDINATE_DECIMAL_FORMAT = ThreadLocal.withInitial(() -> new DecimalFormat("#.##", ROOT_DECIMAL_SYMBOLS));
+    private static final DateTimeFormatter TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z", Locale.ROOT);
+    private static final Pattern HEX_FORMATTING_PATTERN = Pattern.compile("(?i)\u00A7x(?:\u00A7[0-9a-f]){6}");
+    private static final Pattern LEGACY_FORMATTING_PATTERN = Pattern.compile("(?i)\u00A7[0-9a-fk-orx]");
 
     private ChatUtils() {
         throw new IllegalStateException("Utility class");
@@ -33,35 +44,37 @@ public class ChatUtils {
 
     private static String getCoordinateComponent(String command, int worldId, int x, int y, int z, String display) {
         StringBuilder message = new StringBuilder(Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND);
-        DecimalFormat decimalFormat = new DecimalFormat("#.##", new DecimalFormatSymbols(Locale.ROOT));
-        message.append("|/" + command + " teleport wid:" + worldId + " " + decimalFormat.format(x + 0.50) + " " + y + " " + decimalFormat.format(z + 0.50) + "|");
-        message.append(display);
+        DecimalFormat decimalFormat = COORDINATE_DECIMAL_FORMAT.get();
+        String commandText = "/" + command + " teleport wid:" + worldId + " " + decimalFormat.format(x + 0.50) + " " + y + " " + decimalFormat.format(z + 0.50);
+        message.append("|").append(Chat.escapeComponent(commandText)).append("|");
+        message.append(Chat.escapeComponentTags(display));
 
         return message.append(Chat.COMPONENT_TAG_CLOSE).toString();
     }
 
     public static String getPageNavigation(String command, int page, int totalPages) {
         StringBuilder message = new StringBuilder();
+        String escapedCommand = Chat.escapeComponent(command);
 
         // back arrow
         String backArrow = "";
         if (page > 1) {
             backArrow = "◀ ";
-            backArrow = Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + command + " l " + (page - 1) + "|" + backArrow + Chat.COMPONENT_TAG_CLOSE;
+            backArrow = Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + escapedCommand + " l " + (page - 1) + "|" + backArrow + Chat.COMPONENT_TAG_CLOSE;
         }
 
         // next arrow
         String nextArrow = " ";
         if (page < totalPages) {
             nextArrow = " ▶ ";
-            nextArrow = Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + command + " l " + (page + 1) + "|" + nextArrow + Chat.COMPONENT_TAG_CLOSE;
+            nextArrow = Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + escapedCommand + " l " + (page + 1) + "|" + nextArrow + Chat.COMPONENT_TAG_CLOSE;
         }
 
         StringBuilder pagination = new StringBuilder();
         if (totalPages > 1) {
             pagination.append(Color.GREY + "(");
             if (page > 3) {
-                pagination.append(Color.WHITE + Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + command + " l " + 1 + "|" + "1 " + Chat.COMPONENT_TAG_CLOSE);
+                pagination.append(Color.WHITE + Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + escapedCommand + " l " + 1 + "|" + "1 " + Chat.COMPONENT_TAG_CLOSE);
                 if (page > 4 && totalPages > 7) {
                     pagination.append(Color.GREY + "... ");
                 }
@@ -71,7 +84,7 @@ public class ChatUtils {
             }
 
             int displayStart = (page - 2) < 1 ? 1 : (page - 2);
-            int displayEnd = (page + 2) > totalPages ? totalPages : (page + 2);
+            int displayEnd = (int) Math.min(totalPages, page + 2L);
             if (page > 999 || (page > 101 && totalPages > 99999)) { // limit to max 5 page numbers
                 displayStart = (displayStart + 1) < displayEnd ? (displayStart + 1) : displayStart;
                 displayEnd = (displayEnd - 1) > displayStart ? (displayEnd - 1) : displayEnd;
@@ -103,9 +116,9 @@ public class ChatUtils {
                 displayStart = 2;
             }
 
-            for (int displayPage = displayStart; displayPage <= displayEnd; displayPage++) {
+            for (long displayPage = displayStart; displayPage <= displayEnd; displayPage++) {
                 if (page != displayPage) {
-                    pagination.append(Color.WHITE + Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + command + " l " + displayPage + "|" + displayPage + (displayPage < totalPages ? " " : "") + Chat.COMPONENT_TAG_CLOSE);
+                    pagination.append(Color.WHITE + Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + escapedCommand + " l " + displayPage + "|" + displayPage + (displayPage < totalPages ? " " : "") + Chat.COMPONENT_TAG_CLOSE);
                 }
                 else {
                     pagination.append(Color.WHITE + Color.UNDERLINE + displayPage + Color.RESET + (displayPage < totalPages ? " " : ""));
@@ -123,7 +136,7 @@ public class ChatUtils {
                     pagination.append(Color.GREY + "| ");
                 }
                 if (page != totalPages) {
-                    pagination.append(Color.WHITE + Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + command + " l " + totalPages + "|" + totalPages + Chat.COMPONENT_TAG_CLOSE);
+                    pagination.append(Color.WHITE + Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + escapedCommand + " l " + totalPages + "|" + totalPages + Chat.COMPONENT_TAG_CLOSE);
                 }
                 else {
                     pagination.append(Color.WHITE + Color.UNDERLINE + totalPages);
@@ -143,7 +156,7 @@ public class ChatUtils {
             timeSince = 0.00;
         }
 
-        DecimalFormat decimalFormat = new DecimalFormat("0.00");
+        DecimalFormat decimalFormat = TIME_DECIMAL_FORMAT.get();
 
         // minutes
         timeSince = timeSince / 60;
@@ -166,29 +179,61 @@ public class ChatUtils {
         }
 
         if (component) {
-            Date logDate = new Date(resultTime * 1000L);
-            String formattedTimestamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss z").format(logDate);
+            String formattedTimestamp = TIMESTAMP_FORMATTER.format(Instant.ofEpochSecond(resultTime).atZone(ZoneId.systemDefault()));
 
-            return Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_POPUP + "|" + Color.GREY + formattedTimestamp + "|" + Color.GREY + message.toString() + Chat.COMPONENT_TAG_CLOSE;
+            return Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_POPUP + "|" + Chat.escapeComponent(Color.GREY + formattedTimestamp) + "|" + Chat.escapeComponentTags(Color.GREY + message.toString()) + Chat.COMPONENT_TAG_CLOSE;
         }
 
         return message.toString();
     }
 
     public static String createTooltip(String phrase, String tooltip) {
-        if (tooltip.isEmpty()) {
-            return phrase;
+        String safePhrase = phrase == null ? "" : phrase;
+        if (tooltip == null || tooltip.isBlank()) {
+            return Chat.escapeComponentTags(safePhrase);
         }
 
         StringBuilder message = new StringBuilder(Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_POPUP);
 
         // tooltip
-        message.append("|" + tooltip.replace("|", Chat.COMPONENT_PIPE) + "|");
+        message.append("|").append(Chat.escapeComponent(tooltip)).append("|");
 
         // chat output
-        message.append(phrase);
+        message.append(Chat.escapeComponentTags(safePhrase));
 
         return message.append(Chat.COMPONENT_TAG_CLOSE).toString();
+    }
+
+    public static String normalizeTooltipType(String typeName) {
+        if (typeName == null || typeName.isEmpty()) {
+            return null;
+        }
+        String normalized = typeName.toLowerCase(Locale.ROOT);
+        if ("unknown".equals(normalized)) {
+            return normalized;
+        }
+        return normalized.indexOf(':') >= 0 ? normalized : "minecraft:" + normalized;
+    }
+
+    public static String buildDetailsTooltip(String itemTooltip, String typeName, Integer slot, String dataText, boolean rolledBack) {
+        List<String> lines = new ArrayList<>();
+        if (itemTooltip != null && !itemTooltip.isEmpty()) {
+            lines.add(itemTooltip);
+        }
+        if (typeName != null && !typeName.isEmpty()) {
+            lines.add(Color.GREY + Phrase.build(Phrase.LOOKUP_TOOLTIP_TYPE, Color.WHITE + typeName));
+        }
+        if (slot != null && slot >= 0) {
+            lines.add(Color.GREY + Phrase.build(Phrase.LOOKUP_TOOLTIP_SLOT, Color.WHITE + slot));
+        }
+        if (dataText != null && !dataText.isEmpty()) {
+            String safeData = dataText.length() > 240 ? dataText.substring(0, 240) + "..." : dataText;
+            lines.add(Color.GREY + Phrase.build(Phrase.LOOKUP_TOOLTIP_DATA, Color.WHITE + safeData));
+        }
+        if (rolledBack) {
+            lines.add(Color.GREY + Phrase.build(Phrase.LOOKUP_TOOLTIP_ROLLED_BACK, Color.WHITE));
+        }
+        return String.join("\n", lines);
     }
 
     public static String createGiveItemComponent(String phrase, String command, Integer itemId) {
@@ -196,7 +241,7 @@ public class ChatUtils {
             return "";
         }
 
-        return Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|/" + command + " give #" + itemId + "|" + phrase + Chat.COMPONENT_TAG_CLOSE;
+        return Chat.COMPONENT_TAG_OPEN + Chat.COMPONENT_COMMAND + "|" + Chat.escapeComponent("/" + command + " give #" + itemId) + "|" + Chat.escapeComponentTags(phrase) + Chat.COMPONENT_TAG_CLOSE;
     }
 
     // This theoretically initializes the component code, to prevent gson adapter errors
@@ -206,5 +251,20 @@ public class ChatUtils {
 
     public static String filterComponent(boolean condition, String component) {
         return condition ? component : "";
+    }
+
+    public static String stripFormatting(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        String current = text;
+        while (true) {
+            String stripped = HEX_FORMATTING_PATTERN.matcher(current).replaceAll("");
+            stripped = LEGACY_FORMATTING_PATTERN.matcher(stripped).replaceAll("");
+            if (stripped.equals(current)) {
+                return stripped;
+            }
+            current = stripped;
+        }
     }
 }

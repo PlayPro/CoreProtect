@@ -6,10 +6,15 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
 
+import net.coreprotect.command.CommandHandler;
+import net.coreprotect.command.CommandThrottle;
+import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.config.Config;
+import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
+import net.coreprotect.services.UpdateCheckService;
 
-public final class PlayerQuitListener extends Queue implements Listener {
+public final class PlayerQuitListener implements Listener {
 
     public static void queuePlayerQuit(Player player) {
         if (Config.getConfig(player.getWorld()).PLAYER_SESSIONS) {
@@ -20,7 +25,16 @@ public final class PlayerQuitListener extends Queue implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent event) {
-        queuePlayerQuit(event.getPlayer());
+        Player player = event.getPlayer();
+        queuePlayerQuit(player);
+        String playerName = player.getName();
+        ConfigHandler.clearPlayerState(playerName);
+        ConfigHandler.clearRollbackConnection(player);
+        UiTokenStore.clearPlayer(player);
+        CommandThrottle.clearConnection(player);
+        PlayerInteractListener.clearInspectorEvent(player.getUniqueId());
+        CommandHandler.clearVersionAlert(playerName);
+        UpdateCheckService.clearConnection(player);
     }
 
 }

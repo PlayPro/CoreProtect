@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.sql.SQLException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 
@@ -33,6 +34,7 @@ final class ClickHouseNativeClient implements AutoCloseable {
                 .compressClientRequest(true)
                 .serverSetting("network_compression_method", "LZ4")
                 .serverSetting("async_insert", "0")
+                .serverSetting("optimize_on_insert", "0")
                 .serverSetting("max_insert_block_size", "1000000")
                 .serverSetting("max_insert_block_size_bytes", "0")
                 .serverSetting("wait_end_of_query", "1")
@@ -49,6 +51,7 @@ final class ClickHouseNativeClient implements AutoCloseable {
                 .setQueryId(identity.getBatchId() + "-" + stream)
                 .compressClientRequest(true)
                 .serverSetting("async_insert", "0")
+                .serverSetting("optimize_on_insert", "0")
                 .serverSetting("max_insert_block_size", "1000000")
                 .serverSetting("max_insert_block_size_bytes", "0")
                 .serverSetting("wait_end_of_query", "1");
@@ -65,6 +68,10 @@ final class ClickHouseNativeClient implements AutoCloseable {
             Throwable cause = exception instanceof ExecutionException && exception.getCause() != null ? exception.getCause() : exception;
             throw new SQLException("ClickHouse batch publication failed", cause);
         }
+    }
+
+    Map<String, String> clientConfiguration() {
+        return client.getConfiguration();
     }
 
     @Override

@@ -1,17 +1,17 @@
 package net.coreprotect;
 
 import java.io.File;
-import java.io.IOException;
 
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.services.PluginInitializationService;
-import net.coreprotect.services.PluginDataGuard;
 import net.coreprotect.services.ShutdownService;
 import net.coreprotect.utility.Chat;
+import net.coreprotect.utility.ErrorReporter;
 
 /**
  * Main class for the CoreProtect plugin
@@ -28,8 +28,8 @@ public final class CoreProtect extends JavaPlugin {
         return instance;
     }
 
-    private final CoreProtectAPI api = new CoreProtectAPI();
-    private PluginDataGuard dataGuard;
+    private final CoreProtectAPI api = new CoreProtectAPI(this);
+    private volatile CoreProtectRuntime runtime = CoreProtectRuntime.forPlugin(this);
 
     /**
      * Get the CoreProtect API
@@ -40,20 +40,23 @@ public final class CoreProtect extends JavaPlugin {
         return api;
     }
 
+    /**
+     * Get the instance-scoped CoreProtect runtime.
+     *
+     * @return The plugin runtime
+     */
+    public CoreProtectRuntime getRuntime() {
+        return runtime;
+    }
+
     @Override
     public void onEnable() {
         // Set plugin instance and data folder path
         instance = this;
+        if (this.runtime == null) {
+            this.runtime = CoreProtectRuntime.forPlugin(this);
+        }
         ConfigHandler.path = this.getDataFolder().getPath() + File.separator;
-
-        try {
-            dataGuard = PluginDataGuard.acquire(getDataFolder().toPath());
-        }
-        catch (IOException e) {
-            getLogger().severe("CoreProtect cannot safely load: " + e.getMessage());
-            getServer().getPluginManager().disablePlugin(this);
-            return;
-        }
 
         // Initialize plugin using the initialization service
         boolean initialized = PluginInitializationService.initializePlugin(this);
@@ -67,24 +70,20 @@ public final class CoreProtect extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (dataGuard == null) {
-            return;
+        CoreProtectRuntime activeRuntime = this.runtime;
+        if (activeRuntime != null) {
+            activeRuntime.beginShutdown();
         }
-        boolean clean = false;
         try {
-            clean = ShutdownService.safeShutdown(this);
+            ShutdownService.safeShutdown(this);
+            ErrorReporter.shutdownAndDrain(2_000L);
         }
         finally {
-            try {
-                dataGuard.close(clean);
-                if (!clean) {
-                    getLogger().severe("CoreProtect did not finish draining its data; the next load will be blocked. Inspect the logs and backups.");
-                }
+            if (activeRuntime != null) {
+                activeRuntime.markEnableFailed();
+                activeRuntime.completeLegacyShutdownCleanup();
+                CoreProtectRuntime.unbindActive(activeRuntime);
             }
-            catch (IOException e) {
-                getLogger().severe("CoreProtect could not finish its data-directory guard: " + e.getMessage());
-            }
-            dataGuard = null;
         }
     }
 

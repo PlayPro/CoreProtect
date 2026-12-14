@@ -72,7 +72,11 @@ public class BlockTypeUtils {
             return null;
         }
 
-        return normalizeBlockData(BukkitAdapter.ADAPTER.createBlockDataFromString(blockData));
+        BlockData parsed = BukkitAdapter.ADAPTER.createBlockDataFromString(blockData);
+        if (getBlockDataStates(blockData) != null) {
+            return parsed;
+        }
+        return normalizeBlockData(parsed);
     }
 
     public static boolean isAir(String key) {

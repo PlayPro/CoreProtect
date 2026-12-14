@@ -2,26 +2,32 @@ package net.coreprotect.patch.script;
 
 import java.sql.Statement;
 
-import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_17_0 {
+public class __2_17_0 implements PatchScript {
 
-    protected static boolean patch(Statement statement) {
+    @Override
+    public String version() {
+        return "2.17.0";
+    }
+
+    @Override
+    public boolean apply(Statement statement, DatabaseType databaseType) {
         try {
-            if (Config.getGlobal().MYSQL) {
-                statement.executeUpdate("ALTER TABLE " + ConfigHandler.prefix + "sign ADD COLUMN color int");
-            }
-            else {
-                statement.executeUpdate("ALTER TABLE " + ConfigHandler.prefix + "sign ADD COLUMN color INTEGER");
-            }
+            boolean mysql = databaseType != null && databaseType.isMySQL();
+            LegacyPatchSchema.ensureColumn(statement, databaseType, ConfigHandler.prefix + "sign", "color", mysql ? "INT" : "INTEGER");
+            return true;
         }
         catch (Exception e) {
             ErrorReporter.report(e);
+            return false;
         }
+    }
 
-        return true;
+    protected static boolean patch(Statement statement) {
+        return new __2_17_0().apply(statement);
     }
 
 }

@@ -14,7 +14,12 @@ import java.util.Map.Entry;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -24,11 +29,11 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import net.coreprotect.CoreProtect;
+import net.coreprotect.command.LookupCommand;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.consumer.Queue;
-import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.Lookup;
 import net.coreprotect.database.LookupConverter;
 import net.coreprotect.database.statement.EntitySpawnStatement;
@@ -42,9 +47,8 @@ import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.model.entity.EntitySpawnRecord;
 import net.coreprotect.model.item.InventorySources;
 import net.coreprotect.model.lookup.EntityLookupContext;
-import net.coreprotect.model.rollback.RollbackUpdateTargets;
+import net.coreprotect.model.rollback.RollbackRowSnapshot;
 import net.coreprotect.paper.PaperAdapter;
-import net.coreprotect.slimefun.MachineBreakSnapshot;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.thread.TickTimeMonitor;
 import net.coreprotect.utility.Chat;
@@ -68,14 +72,50 @@ public class Rollback extends RollbackUtil {
     }
 
     public static List<String[]> performRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, final int preview) {
+        return performRollbackRestore(statement, user, checkUuids, checkUsers, timeString, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, location, radius, startTime, endTime, restrictWorld, lookup, verbose, rollbackType, preview, null);
+    }
+
+    public static List<String[]> performRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, final int preview, BooleanSupplier admission) {
+        return performRollbackRestore(statement, user, checkUuids, checkUsers, timeString, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, location, radius, startTime, endTime, restrictWorld, lookup, verbose, rollbackType, preview, admission, null, null);
+    }
+
+    public static List<String[]> performRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, final int preview, BooleanSupplier admission, RollbackRowSnapshot replaySnapshot, RollbackRowSnapshot.Builder captureBuilder) {
+        return performRollbackRestore(statement, user, checkUuids, checkUsers, timeString, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, location, radius, startTime, endTime, restrictWorld, lookup, verbose, rollbackType, preview, admission, replaySnapshot, captureBuilder, null);
+    }
+
+    public static List<String[]> performRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, final int preview, BooleanSupplier admission, RollbackRowSnapshot replaySnapshot, RollbackRowSnapshot.Builder captureBuilder, Runnable beforeCompletionOutput) {
         List<String[]> list = new ArrayList<>();
         EntitySpawnRollbackHandler.Context entitySpawnContext = null;
+        String userString = user == null ? "#server" : user.getName();
+        RollbackDiagnostics diagnostics = new RollbackDiagnostics(userString, rollbackType, preview);
 
         try {
             long timeStart = System.currentTimeMillis();
+            if (replaySnapshot != null && replaySnapshot.isEmpty()) {
+                if (preview == 0 && Consumer.isPersistenceHalted()) {
+                    diagnostics.report("Database persistence halted before rollback updates could be queued.", location, null);
+                    sendAborted(user);
+                    return null;
+                }
+                if (admission != null && !admission.getAsBoolean()) {
+                    return null;
+                }
+                long timeFinish = System.currentTimeMillis();
+                double totalSeconds = (timeFinish - timeStart) / 1000.0;
+                if (beforeCompletionOutput != null) {
+                    beforeCompletionOutput.run();
+                }
+                if (user != null) {
+                    RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, 0, totalSeconds, 0, 0, 0, rollbackType, radius, verbose, restrictWorld, preview);
+                }
+                return list;
+            }
+
             List<Object[]> lookupList = new ArrayList<>();
             EntityLookupContext entityContext = EntityLookupContext.legacy(Collections.emptySet(), Collections.emptySet());
-            Integer exactEntityContainerId = user == null || !actionList.contains(5) ? null : ConfigHandler.lookupEntityContainer.get(user.getName());
+            Integer exactEntityContainerId = replaySnapshot != null
+                    ? (actionList.contains(5) && replaySnapshot.entityContainerRowIds().length > 0 && replaySnapshot.containerRowIds().length == 0 ? 0 : null)
+                    : (user == null || !actionList.contains(5) ? null : LookupCommand.resolveContainerEntityId(user.getName()));
             boolean rollbackContainerItems = false;
             List<Object> itemRestrictList = new ArrayList<>(restrictList);
             Map<Object, Boolean> itemExcludeList = new HashMap<>(excludeList);
@@ -95,7 +135,7 @@ public class Rollback extends RollbackUtil {
 
             if ((!actionList.contains(LookupActions.CONTAINER) && !actionList.contains(5) && !checkUsers.contains("#container")) || exactEntityContainerId != null) {
                 boolean includeEntitySpawns = entityActionFilter.includesAnySpawn(actionList, Config.getGlobal().ROLLBACK_ENTITIES);
-                if (!ConfigHandler.databaseType.isDuckDB() && !lookup && rollbackType == 0 && radius != null && includeEntitySpawns) {
+                if (replaySnapshot == null && !ConfigHandler.databaseType.isDuckDB() && !lookup && rollbackType == 0 && radius != null && includeEntitySpawns) {
                     Set<UUID> databaseCandidates = includeItemLookup
                             ? EntitySpawnStatement.loadActiveUuids(statement.getConnection(), location, radius)
                             : EntitySpawnStatement.loadActiveUuids(statement.getConnection(), location, radius, startTime, endTime);
@@ -103,7 +143,12 @@ public class Rollback extends RollbackUtil {
                     entityContext = EntityLookupContext.legacy(loadedEntities.getInside(), loadedEntities.getLoadedCandidates());
                     entityLocationsReconciled = true;
                 }
-                lookupList = Lookup.performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, entityContext, location, radius, null, startTime, endTime, -1, -1, restrictWorld, lookup, exactEntityContainerId);
+                if (replaySnapshot != null) {
+                    lookupList = Lookup.performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, entityContext, location, radius, null, startTime, endTime, -1, -1, restrictWorld, lookup, exactEntityContainerId, replaySnapshot);
+                }
+                else {
+                    lookupList = Lookup.performLookupRaw(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, entityContext, location, radius, null, startTime, endTime, -1, -1, restrictWorld, lookup, exactEntityContainerId);
+                }
             }
 
             if (lookupList == null) {
@@ -119,13 +164,11 @@ public class Rollback extends RollbackUtil {
             Set<Integer> entitySpawnRowIds = new HashSet<>();
             Set<Integer> entityKillRowIds = new HashSet<>();
             Set<Integer> entityContainerTrackingRowIds = new HashSet<>();
-            Set<Integer> entityContainerInventoryTrackingRowIds = new HashSet<>();
             boolean inventoryRollback = actionList.contains(LookupActions.ITEM);
             for (Object[] row : lookupList) {
                 if (row.length > 15 && row[14] instanceof Integer && (Integer) row[14] == InventorySources.ENTITY_CONTAINER) {
                     if (inventoryRollback) {
                         entityContainerInventoryList.add(row);
-                        entityContainerInventoryTrackingRowIds.add((Integer) row[15]);
                     }
                     else {
                         entityContainerList.add(row);
@@ -182,12 +225,21 @@ public class Rollback extends RollbackUtil {
                 }
 
                 itemExcludeList.entrySet().removeIf(entry -> Boolean.TRUE.equals(entry.getValue()));
-                if (!ConfigHandler.databaseType.isDuckDB() && !lookup && radius != null && !entityLocationsReconciled) {
-                    Set<UUID> databaseCandidates = EntitySpawnStatement.loadActiveUuids(statement.getConnection(), location, radius);
-                    EntitySpawnTracking.LoadedEntityRadius loadedEntities = EntitySpawnTracking.findLoadedEntities(location, radius, databaseCandidates);
-                    entityContext = EntityLookupContext.legacy(loadedEntities.getInside(), loadedEntities.getLoadedCandidates());
+                if (replaySnapshot != null) {
+                    if (replaySnapshot.containerRowIds().length > 0
+                            || replaySnapshot.entityContainerRowIds().length > 0
+                            || (inventoryRollback && (replaySnapshot.itemRowIds().length > 0 || replaySnapshot.blockRowIds().length > 0))) {
+                        itemList = Lookup.performLookupRaw(statement, user, checkUuids, checkUsers, itemRestrictList, itemExcludeList, excludeUserList, itemActionList, EntityActionFilter.DEFAULT, entityContext, location, radius, null, startTime, endTime, -1, -1, restrictWorld, lookup, null, replaySnapshot);
+                    }
                 }
-                itemList = Lookup.performLookupRaw(statement, user, checkUuids, checkUsers, itemRestrictList, itemExcludeList, excludeUserList, itemActionList, EntityActionFilter.DEFAULT, entityContext, location, radius, null, startTime, endTime, -1, -1, restrictWorld, lookup, null);
+                else {
+                    if (!ConfigHandler.databaseType.isDuckDB() && !lookup && radius != null && !entityLocationsReconciled) {
+                        Set<UUID> databaseCandidates = EntitySpawnStatement.loadActiveUuids(statement.getConnection(), location, radius);
+                        EntitySpawnTracking.LoadedEntityRadius loadedEntities = EntitySpawnTracking.findLoadedEntities(location, radius, databaseCandidates);
+                        entityContext = EntityLookupContext.legacy(loadedEntities.getInside(), loadedEntities.getLoadedCandidates());
+                    }
+                    itemList = Lookup.performLookupRaw(statement, user, checkUuids, checkUsers, itemRestrictList, itemExcludeList, excludeUserList, itemActionList, EntityActionFilter.DEFAULT, entityContext, location, radius, null, startTime, endTime, -1, -1, restrictWorld, lookup, null);
+                }
                 if (itemList == null) {
                     sendAborted(user, "Unable to load container rollback records from the database.");
                     return null;
@@ -195,10 +247,7 @@ public class Rollback extends RollbackUtil {
 
                 itemList.removeIf(row -> {
                     if (row.length > 15 && row[14] instanceof Integer && (Integer) row[14] == InventorySources.ENTITY_CONTAINER) {
-                        if (inventoryRollback) {
-                            entityContainerInventoryTrackingRowIds.add((Integer) row[15]);
-                        }
-                        else {
+                        if (!inventoryRollback) {
                             entityContainerList.add(row);
                             entityContainerTrackingRowIds.add((Integer) row[15]);
                             return true;
@@ -208,10 +257,6 @@ public class Rollback extends RollbackUtil {
                 });
             }
             itemList.addAll(entityContainerInventoryList);
-            if (inventoryRollback && !entityContainerInventoryTrackingRowIds.isEmpty()) {
-                Map<Integer, EntitySpawnRecord> containerLocations = EntitySpawnStatement.loadLocationRecords(statement.getConnection(), entityContainerInventoryTrackingRowIds);
-                itemList = routeEntityContainerInventoryRows(itemList, containerLocations, location);
-            }
 
             if (!entityContainerTrackingRowIds.isEmpty()) {
                 Map<Integer, EntitySpawnRecord> containerRecords = EntitySpawnStatement.loadRecords(statement.getConnection(), entityContainerTrackingRowIds);
@@ -226,6 +271,8 @@ public class Rollback extends RollbackUtil {
             HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList = new HashMap<>();
             HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList = new HashMap<>();
             Set<Integer> inventoryUserUuids = new HashSet<>();
+            List<World> loadedWorlds = inventoryRollback ? Bukkit.getWorlds() : Collections.emptyList();
+            Integer inventoryDispatchWorld = loadedWorlds.isEmpty() ? null : WorldUtils.getWorldId(loadedWorlds.get(0).getName());
             int listC = 0;
             while (listC < 2) {
                 List<Object[]> scanList = rollbackLookupList;
@@ -239,7 +286,7 @@ public class Rollback extends RollbackUtil {
                     int rowX = (Integer) result[3];
                     int rowY = (Integer) result[4];
                     int rowZ = (Integer) result[5];
-                    int rowWorldId = (Integer) result[10];
+                    int rowWorldId = inventoryDispatchWorld != null && listC == 1 ? inventoryDispatchWorld : (Integer) result[10];
                     int chunkX = rowX >> 4;
                     int chunkZ = rowZ >> 4;
                     long chunkKey = inventoryRollback ? 0 : (chunkX & 0xffffffffL | (chunkZ & 0xffffffffL) << 32);
@@ -297,15 +344,20 @@ public class Rollback extends RollbackUtil {
             }
 
             Integer chunkCount = 0;
-            String userString = "#server";
-            if (user != null) {
-                userString = user.getName();
-            }
-
-            ConfigHandler.rollbackHash.put(userString, new int[] { 0, 0, 0, 0, 0 });
-            entitySpawnContext = EntitySpawnRollbackHandler.prepare(spawnList, entitySpawnRecords, trackedKillList, entityKillRecords, entityKillData, entityContainerList, rollbackType, inventoryRollback, preview, userString, location, radius);
+            entitySpawnContext = EntitySpawnRollbackHandler.prepare(spawnList, entitySpawnRecords, trackedKillList, entityKillRecords, entityKillData, entityContainerList, rollbackType, inventoryRollback, preview, userString, location, replaySnapshot != null ? null : radius, diagnostics, preview == 0 ? captureBuilder : null);
             if (rollbackType == 1) {
                 entitySpawnContext.reverseWork();
+            }
+            else if (preview == 0) {
+                Set<Integer> legacyKillIds = new HashSet<>();
+                for (Object[] row : rollbackLookupList) {
+                    if ((Integer) row[8] == LookupActions.ENTITY_KILL && (Integer) row[7] > 0 && MaterialUtils.rolledBack((Integer) row[9], false) == 0) {
+                        legacyKillIds.add((Integer) row[7]);
+                    }
+                }
+                if (!legacyKillIds.isEmpty()) {
+                    entitySpawnContext.setLegacyKillData(EntityStatement.loadData(statement.getConnection(), legacyKillIds));
+                }
             }
             addEntitySpawnChunks(entitySpawnContext, worldList, chunkList, location);
 
@@ -316,84 +368,27 @@ public class Rollback extends RollbackUtil {
 
             final String finalUserString = userString;
             RollbackBlockDataCache blockDataCache = new RollbackBlockDataCache();
-            List<Entry<Long, Integer>> sortedChunks = new ArrayList<>(DatabaseUtils.entriesSortedByValues(chunkList));
+            List<Entry<Long, Integer>> sortedChunks = DatabaseUtils.entriesSortedByValues(chunkList);
             if (entitySpawnContext.isCancelled()) {
                 sendAborted(user);
                 return null;
             }
-            // Do not publish machine-location updates before the machine is restored.
-            Set<String> machineLocations = new HashSet<>();
-            if (!inventoryRollback && preview == 0) {
-                for (Object[] row : rollbackLookupList) {
-                    if (MachineBreakSnapshot.isMachineRow(row)) {
-                        machineLocations.add(MachineBreakSnapshot.rowLocation(row));
-                    }
-                }
+            if (preview == 0 && Consumer.isPersistenceHalted()) {
+                entitySpawnContext.reportFailure("Database persistence halted before rollback updates could be queued.", null);
+                entitySpawnContext.cancel();
+                sendAborted(user);
+                return null;
             }
-            // Perform update transaction(s) in consumer
-            if (preview == 0) {
-                if (Consumer.isPersistenceHalted()) {
-                    entitySpawnContext.reportFailure("Database persistence halted before rollback updates could be queued.", null);
-                    entitySpawnContext.cancel();
-                    sendAborted(user);
-                    return null;
-                }
-                if (actionList.contains(LookupActions.ITEM)) {
-                    List<Object[]> blockList = new ArrayList<>();
-                    List<Object[]> inventoryList = new ArrayList<>();
-                    List<Object[]> containerList = new ArrayList<>();
-                    List<Object[]> entityContainerInventoryUpdates = new ArrayList<>();
-                    for (Object[] data : itemList) {
-                        int table = (Integer) data[14];
-                        if (table == RollbackUpdateTargets.INVENTORY_ITEM) {
-                            inventoryList.add(data);
-                        }
-                        else if (table == RollbackUpdateTargets.CONTAINER) {
-                            containerList.add(data);
-                        }
-                        else if (table == InventorySources.ENTITY_CONTAINER) {
-                            entityContainerInventoryUpdates.add(data);
-                        }
-                        else {
-                            blockList.add(data);
-                        }
-                    }
-                    if (!inventoryList.isEmpty()) {
-                        Queue.queueRollbackUpdate(userString, location, inventoryList, Process.INVENTORY_ROLLBACK_UPDATE, rollbackType);
-                    }
-                    if (!containerList.isEmpty()) {
-                        Queue.queueRollbackUpdate(userString, location, containerList, Process.INVENTORY_CONTAINER_ROLLBACK_UPDATE, rollbackType);
-                    }
-                    if (!entityContainerInventoryUpdates.isEmpty()) {
-                        Queue.queueEntityContainerRollbackUpdate(userString, location, entityContainerInventoryUpdates, rollbackType, true);
-                    }
-                    if (!blockList.isEmpty()) {
-                        Queue.queueRollbackUpdate(userString, location, blockList, Process.BLOCK_INVENTORY_ROLLBACK_UPDATE, rollbackType);
-                    }
+            if (admission != null && !admission.getAsBoolean()) {
+                return null;
+            }
+            try (RollbackSectionLoader sectionLoader = new RollbackSectionLoader(CoreProtect.getInstance())) {
+                if (ConfigHandler.isFolia) {
+                    chunkCount += processFoliaChunks(sortedChunks, worldList, dataList, itemDataList, rollbackType, preview, finalUserString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext, sectionLoader, diagnostics);
                 }
                 else {
-                    if (!rollbackLookupList.isEmpty() && !actionList.contains(LookupActions.SIGN)) {
-                        List<Object[]> ordinaryBlocks = new ArrayList<>(rollbackLookupList);
-                        ordinaryBlocks.removeIf(row -> machineLocations.contains(MachineBreakSnapshot.rowLocation(row)));
-                        if (!ordinaryBlocks.isEmpty()) {
-                            Queue.queueRollbackUpdate(userString, location, ordinaryBlocks, Process.ROLLBACK_UPDATE, rollbackType);
-                        }
-                    }
-                    if (!itemList.isEmpty()) {
-                        List<Object[]> ordinaryItems = new ArrayList<>(itemList);
-                        ordinaryItems.removeIf(row -> machineLocations.contains(MachineBreakSnapshot.rowLocation(row)));
-                        if (!ordinaryItems.isEmpty()) {
-                            Queue.queueRollbackUpdate(userString, location, ordinaryItems, Process.CONTAINER_ROLLBACK_UPDATE, rollbackType);
-                        }
-                    }
+                    chunkCount += processBukkitChunks(sortedChunks, worldList, dataList, itemDataList, rollbackType, preview, finalUserString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext, sectionLoader, diagnostics);
                 }
-            }
-
-            if (ConfigHandler.isFolia) {
-                chunkCount += processFoliaChunks(sortedChunks, worldList, dataList, itemDataList, rollbackType, preview, finalUserString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext);
-            }
-            else {
-                chunkCount += processBukkitChunks(sortedChunks, worldList, dataList, itemDataList, rollbackType, preview, finalUserString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext);
             }
             if (!entitySpawnContext.completeDirectTransitions()) {
                 entitySpawnContext.cancel();
@@ -403,20 +398,19 @@ public class Rollback extends RollbackUtil {
             dataList.clear();
             itemDataList.clear();
 
-            int[] rollbackHashData = ConfigHandler.rollbackHash.get(finalUserString);
-            rollbackHashData[0] += entitySpawnContext.getItemCount();
-            rollbackHashData[2] += entitySpawnContext.getEntityCount();
-            ConfigHandler.rollbackHash.put(finalUserString, rollbackHashData);
             if (entitySpawnContext.isCancelled()) {
                 sendAborted(user);
                 return null;
             }
-            int itemCount = rollbackHashData[0];
-            int blockCount = rollbackHashData[1];
-            int entityCount = rollbackHashData[2];
+            int itemCount = entitySpawnContext.getItemCount();
+            int blockCount = entitySpawnContext.getBlockCount();
+            int entityCount = entitySpawnContext.getEntityCount();
             long timeFinish = System.currentTimeMillis();
             double totalSeconds = (timeFinish - timeStart) / 1000.0;
 
+            if (beforeCompletionOutput != null) {
+                beforeCompletionOutput.run();
+            }
             if (user != null) {
                 RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, chunkCount, totalSeconds, itemCount, blockCount, entityCount, rollbackType, radius, verbose, restrictWorld, preview);
             }
@@ -425,7 +419,7 @@ public class Rollback extends RollbackUtil {
             return list;
         }
         catch (Exception e) {
-            ErrorReporter.report(e);
+            diagnostics.report("Rollback or restore execution failed", location, e);
         }
         finally {
             if (entitySpawnContext != null) {
@@ -492,81 +486,22 @@ public class Rollback extends RollbackUtil {
         sendAborted(user);
     }
 
-    private static List<Object[]> routeEntityContainerInventoryRows(List<Object[]> rows, Map<Integer, EntitySpawnRecord> records, Location commandLocation) {
-        World fallbackWorld = commandLocation == null ? null : commandLocation.getWorld();
-        List<World> loadedWorlds = Bukkit.getWorlds();
-        if (fallbackWorld == null && !loadedWorlds.isEmpty()) {
-            fallbackWorld = loadedWorlds.get(0);
-        }
-
-        Map<Integer, Location> currentLocations = new HashMap<>(records.size());
-        for (Entry<Integer, EntitySpawnRecord> entry : records.entrySet()) {
-            EntitySpawnRecord record = entry.getValue();
-            Location currentLocation = EntitySpawnTracking.getCachedLocation(record.getUuid());
-            if (currentLocation == null) {
-                World currentWorld = Bukkit.getWorld(WorldUtils.getWorldName(record.getWorldId()));
-                if (currentWorld != null) {
-                    currentLocation = new Location(currentWorld, record.getX(), record.getY(), record.getZ());
-                }
-            }
-            if (currentLocation == null && commandLocation != null && commandLocation.getWorld() != null) {
-                currentLocation = commandLocation;
-            }
-            if (currentLocation == null && fallbackWorld != null) {
-                currentLocation = new Location(fallbackWorld, record.getX(), record.getY(), record.getZ());
-            }
-            if (currentLocation != null) {
-                currentLocations.put(entry.getKey(), currentLocation);
-            }
-        }
-
-        List<Object[]> routedRows = new ArrayList<>(rows.size());
-        for (Object[] row : rows) {
-            if (row.length <= 15 || !(row[14] instanceof Integer) || (Integer) row[14] != InventorySources.ENTITY_CONTAINER) {
-                routedRows.add(row);
-                continue;
-            }
-
-            Object[] routedRow = row.clone();
-            EntitySpawnRecord record = records.get((Integer) row[15]);
-            Location currentLocation = currentLocations.get((Integer) row[15]);
-            if (currentLocation == null && commandLocation != null && commandLocation.getWorld() != null) {
-                currentLocation = commandLocation;
-            }
-            if (currentLocation == null && fallbackWorld != null) {
-                double currentX = record == null ? (Integer) row[3] : record.getX();
-                double currentY = record == null ? (Integer) row[4] : record.getY();
-                double currentZ = record == null ? (Integer) row[5] : record.getZ();
-                currentLocation = new Location(fallbackWorld, currentX, currentY, currentZ);
-            }
-            if (currentLocation != null) {
-                routedRow[3] = currentLocation.getBlockX();
-                routedRow[4] = currentLocation.getBlockY();
-                routedRow[5] = currentLocation.getBlockZ();
-                routedRow[10] = WorldUtils.getWorldId(currentLocation.getWorld().getName());
-            }
-            routedRows.add(routedRow);
-        }
-        return routedRows;
-    }
-
-    private static int processFoliaChunks(List<Entry<Long, Integer>> sortedChunks, LinkedHashSet<Integer> worldList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, boolean verbose, List<Integer> actionList, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext) throws InterruptedException {
+    private static int processFoliaChunks(List<Entry<Long, Integer>> sortedChunks, LinkedHashSet<Integer> worldList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, boolean verbose, List<Integer> actionList, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext, RollbackSectionLoader sectionLoader, RollbackDiagnostics diagnostics) throws InterruptedException {
         FoliaRollbackBatchState batchState = new FoliaRollbackBatchState(buildFoliaChunkWork(sortedChunks, worldList, dataList, itemDataList, entitySpawnContext), sortedChunks.size());
+        Collection<World> batchWorlds = collectFoliaWorlds(batchState);
         while (batchState.hasNext()) {
             if (entitySpawnContext.isCancelled()) {
                 break;
             }
-            if (!processFoliaEmptyChunks(batchState, userString, verbose, user, preview, actionList)) {
-                Chat.console(Phrase.build(Phrase.ROLLBACK_ABORTED));
-                entitySpawnContext.cancel();
-                break;
-            }
+            processFoliaEmptyChunks(batchState, verbose, user, preview, actionList);
             if (!batchState.hasNext()) {
                 break;
             }
 
-            CompletableFuture<Boolean> batchFuture = scheduleFoliaChunkBatchTask(batchState, rollbackType, preview, userString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext);
-            if (!awaitChunkTasks(Collections.singletonList(batchFuture), preview, entitySpawnContext) || !awaitChunkTasks(entitySpawnContext.drainPending(), preview, entitySpawnContext)) {
+            CompletableFuture<Boolean> batchFuture = new CompletableFuture<>();
+            WorldBatch<Boolean> worldBatch = new WorldBatch<>(batchFuture, batchWorlds, diagnostics, entitySpawnContext::isCancelled);
+            scheduleFoliaChunkBatchTask(batchState, batchFuture, worldBatch, sectionLoader, rollbackType, preview, userString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext, diagnostics);
+            if (!awaitChunkTasks(Collections.singletonList(batchFuture), preview, entitySpawnContext, worldBatch, diagnostics) || !awaitChunkTasks(entitySpawnContext.drainPending(), preview, entitySpawnContext, null, diagnostics)) {
                 Chat.console(Phrase.build(Phrase.ROLLBACK_ABORTED));
                 entitySpawnContext.cancel();
                 break;
@@ -574,6 +509,16 @@ public class Rollback extends RollbackUtil {
         }
 
         return batchState.chunkCount;
+    }
+
+    private static Collection<World> collectFoliaWorlds(FoliaRollbackBatchState batchState) {
+        Set<World> worlds = new LinkedHashSet<>();
+        for (FoliaChunkWork work : batchState.work) {
+            if (work.world != null) {
+                worlds.add(work.world);
+            }
+        }
+        return worlds;
     }
 
     private static List<FoliaChunkWork> buildFoliaChunkWork(List<Entry<Long, Integer>> sortedChunks, LinkedHashSet<Integer> worldList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, EntitySpawnRollbackHandler.Context entitySpawnContext) {
@@ -611,61 +556,55 @@ public class Rollback extends RollbackUtil {
         return work;
     }
 
-    private static boolean processFoliaEmptyChunks(FoliaRollbackBatchState batchState, String userString, boolean verbose, CommandSender user, int preview, List<Integer> actionList) {
+    private static void processFoliaEmptyChunks(FoliaRollbackBatchState batchState, boolean verbose, CommandSender user, int preview, List<Integer> actionList) {
         while (batchState.hasNext() && batchState.peek().world == null) {
             FoliaChunkWork work = batchState.next();
-            prepareChunkCounters(userString);
+
             if (work.lastWorldForChunk) {
                 batchState.chunkCount++;
-                if (!completeChunk(userString, batchState.chunkCount, batchState.totalChunks, verbose, user, preview, actionList)) {
-                    return false;
-                }
+                completeChunk(batchState.chunkCount, batchState.totalChunks, verbose, user, preview, actionList);
             }
         }
 
-        return true;
     }
 
-    private static CompletableFuture<Boolean> scheduleFoliaChunkBatchTask(FoliaRollbackBatchState batchState, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, boolean verbose, List<Integer> actionList, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext) {
-        CompletableFuture<Boolean> future = new CompletableFuture<>();
+    private static void scheduleFoliaChunkBatchTask(FoliaRollbackBatchState batchState, CompletableFuture<Boolean> future, WorldBatch<Boolean> worldBatch, RollbackSectionLoader sectionLoader, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, boolean verbose, List<Integer> actionList, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext, RollbackDiagnostics diagnostics) {
         FoliaChunkWork firstWork = batchState.peek();
         Location chunkLocation = new Location(firstWork.world, (firstWork.chunkX << 4), 0, (firstWork.chunkZ << 4));
 
         Scheduler.scheduleSyncDelayedTask(CoreProtect.getInstance(), () -> {
+            if (future.isDone() || (worldBatch != null && !worldBatch.canRun())) {
+                future.complete(false);
+                return;
+            }
             try {
                 long batchStart = System.nanoTime();
                 do {
                     FoliaChunkWork work = batchState.next();
 
-                    prepareChunkCounters(userString);
-                    if (!processChunkWorld(work.chunkX, work.chunkZ, work.chunkKey, work.worldId, work.blockList, work.itemList, rollbackType, preview, userString, user, work.world, inventoryRollback, blockDataCache, entitySpawnContext)) {
+                    if (!processChunkWorld(work.chunkX, work.chunkZ, work.chunkKey, work.worldId, work.blockList, work.itemList, rollbackType, preview, userString, user, work.world, inventoryRollback, blockDataCache, entitySpawnContext, sectionLoader, diagnostics)) {
                         future.complete(false);
                         return;
                     }
 
                     if (work.lastWorldForChunk) {
                         batchState.chunkCount++;
-                        if (!completeChunk(userString, batchState.chunkCount, batchState.totalChunks, verbose, user, preview, actionList)) {
-                            future.complete(false);
-                            return;
-                        }
+                        completeChunk(batchState.chunkCount, batchState.totalChunks, verbose, user, preview, actionList);
                     }
                 }
-                while (canContinueFoliaBatch(batchState, batchStart));
+                while (canContinueFoliaBatch(batchState, batchStart, worldBatch));
 
                 future.complete(true);
             }
             catch (Exception e) {
                 entitySpawnContext.cancel();
-                ErrorReporter.report(e);
+                diagnostics.report("Folia rollback chunk task failed", chunkLocation, e);
                 future.complete(false);
             }
         }, chunkLocation, 0);
-
-        return future;
     }
 
-    private static int processBukkitChunks(List<Entry<Long, Integer>> sortedChunks, LinkedHashSet<Integer> worldList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, boolean verbose, List<Integer> actionList, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext) throws InterruptedException {
+    private static int processBukkitChunks(List<Entry<Long, Integer>> sortedChunks, LinkedHashSet<Integer> worldList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, boolean verbose, List<Integer> actionList, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext, RollbackSectionLoader sectionLoader, RollbackDiagnostics diagnostics) throws InterruptedException {
         HashMap<Integer, World> worldMap = getRollbackWorlds(worldList);
         RollbackBatchState batchState = new RollbackBatchState(sortedChunks);
         if (!batchState.hasNext()) {
@@ -673,8 +612,9 @@ public class Rollback extends RollbackUtil {
         }
 
         CompletableFuture<Boolean> completion = new CompletableFuture<>();
-        scheduleChunkBatchTask(batchState, worldMap, dataList, itemDataList, rollbackType, preview, userString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext, completion, 0);
-        if (!awaitRollbackCompletion(completion, batchState, preview, entitySpawnContext) || !awaitChunkTasks(entitySpawnContext.drainPending(), preview, entitySpawnContext)) {
+        WorldBatch<Boolean> worldBatch = new WorldBatch<>(completion, worldMap.values(), diagnostics, entitySpawnContext::isCancelled);
+        scheduleChunkBatchTask(batchState, worldMap, dataList, itemDataList, rollbackType, preview, userString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext, worldBatch, sectionLoader, diagnostics, completion, 0);
+        if (!awaitRollbackCompletion(completion, batchState, preview, entitySpawnContext, worldBatch, diagnostics) || !awaitChunkTasks(entitySpawnContext.drainPending(), preview, entitySpawnContext, null, diagnostics)) {
             Chat.console(Phrase.build(Phrase.ROLLBACK_ABORTED));
             entitySpawnContext.cancel();
         }
@@ -682,36 +622,37 @@ public class Rollback extends RollbackUtil {
         return batchState.chunkCount;
     }
 
-    private static void scheduleChunkBatchTask(RollbackBatchState batchState, HashMap<Integer, World> worldMap, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, boolean verbose, List<Integer> actionList, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext, CompletableFuture<Boolean> completion, int delay) {
+    private static void scheduleChunkBatchTask(RollbackBatchState batchState, HashMap<Integer, World> worldMap, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, boolean verbose, List<Integer> actionList, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext, WorldBatch<Boolean> worldBatch, RollbackSectionLoader sectionLoader, RollbackDiagnostics diagnostics, CompletableFuture<Boolean> completion, int delay) {
         Scheduler.scheduleSyncDelayedTask(CoreProtect.getInstance(), () -> {
             if (completion.isDone()) {
                 return;
             }
 
             try {
-                if (entitySpawnContext.isCancelled()) {
+                if (entitySpawnContext.isCancelled() || (worldBatch != null && !worldBatch.canRun())) {
                     completion.complete(false);
                     return;
                 }
                 long batchBudget = adaptiveBatchBudgetNanos();
                 long batchStart = System.nanoTime();
                 do {
-                    prefetchUpcomingChunks(batchState, worldMap, dataList, itemDataList, entitySpawnContext, inventoryRollback);
+                    prefetchUpcomingChunks(batchState, worldMap, dataList, itemDataList, entitySpawnContext, inventoryRollback, sectionLoader);
                     Entry<Long, Integer> entry = batchState.next();
                     batchState.chunkCount++;
 
-                    if (!processChunkEntry(entry, worldMap, dataList, itemDataList, rollbackType, preview, userString, user, inventoryRollback, blockDataCache, entitySpawnContext)) {
+                    if (!processChunkEntry(entry, worldMap, dataList, itemDataList, rollbackType, preview, userString, user, inventoryRollback, blockDataCache, entitySpawnContext, sectionLoader, diagnostics)) {
                         completion.complete(false);
                         return;
                     }
 
-                    if (!completeChunk(userString, batchState.chunkCount, batchState.totalChunks(), verbose, user, preview, actionList)) {
-                        completion.complete(false);
-                        return;
-                    }
+                    completeChunk(batchState.chunkCount, batchState.totalChunks(), verbose, user, preview, actionList);
                 }
-                while (batchState.hasNext() && (System.nanoTime() - batchStart) < batchBudget);
+                while (batchState.hasNext() && (System.nanoTime() - batchStart) < batchBudget && (worldBatch == null || worldBatch.canRun()));
 
+                if (worldBatch != null && !worldBatch.canRun()) {
+                    completion.complete(false);
+                    return;
+                }
                 if (batchState.hasNext()) {
                     batchState.nanosSinceTickYield += (System.nanoTime() - batchStart);
                     int nextDelay = 0;
@@ -719,7 +660,7 @@ public class Rollback extends RollbackUtil {
                         batchState.nanosSinceTickYield = 0;
                         nextDelay = 1;
                     }
-                    scheduleChunkBatchTask(batchState, worldMap, dataList, itemDataList, rollbackType, preview, userString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext, completion, nextDelay);
+                    scheduleChunkBatchTask(batchState, worldMap, dataList, itemDataList, rollbackType, preview, userString, user, inventoryRollback, verbose, actionList, blockDataCache, entitySpawnContext, worldBatch, sectionLoader, diagnostics, completion, nextDelay);
                 }
                 else {
                     completion.complete(true);
@@ -727,13 +668,50 @@ public class Rollback extends RollbackUtil {
             }
             catch (Exception e) {
                 entitySpawnContext.cancel();
-                ErrorReporter.report(e);
+                diagnostics.report("Rollback chunk task failed", e);
                 completion.complete(false);
             }
         }, delay);
     }
 
     private static boolean awaitRollbackCompletion(CompletableFuture<Boolean> completion, RollbackBatchState batchState, int preview, EntitySpawnRollbackHandler.Context context) throws InterruptedException {
+        return awaitRollbackCompletion(completion, batchState, preview, context, null, null);
+    }
+
+    private static boolean awaitRollbackCompletion(CompletableFuture<Boolean> completion, RollbackBatchState batchState, int preview, EntitySpawnRollbackHandler.Context context, WorldBatch<Boolean> worldBatch, RollbackDiagnostics diagnostics) throws InterruptedException {
+        if (worldBatch != null) {
+            try {
+                Boolean result = worldBatch.await(300_000L, () -> batchState.chunkCount);
+                return Boolean.TRUE.equals(result);
+            }
+            catch (CancellationException cancelled) {
+                return false;
+            }
+            catch (TimeoutException timeout) {
+                String message = "Rollback chunk processing made no progress for 300 seconds (chunk " + batchState.chunkCount + " of " + batchState.totalChunks() + ").";
+                if (diagnostics != null) {
+                    diagnostics.report(message, timeout);
+                }
+                else if (context != null) {
+                    context.reportFailure(message, null);
+                }
+                completion.complete(false);
+                return false;
+            }
+            catch (ExecutionException e) {
+                if (diagnostics != null) {
+                    diagnostics.report("A scheduled rollback chunk task completed exceptionally.", e);
+                }
+                else {
+                    if (context != null) {
+                        context.reportFailure("A scheduled rollback chunk task completed exceptionally.", null);
+                    }
+                    ErrorReporter.report(e);
+                }
+                return false;
+            }
+        }
+
         int delay = preview == 1 ? 1 : 5;
         int lastChunkCount = -1;
         long stalledTime = 0;
@@ -784,8 +762,9 @@ public class Rollback extends RollbackUtil {
         return Math.max(ROLLBACK_BATCH_BUDGET_FLOOR_NANOS, Math.min(ROLLBACK_BATCH_BUDGET_CEILING_NANOS, budgetNanos));
     }
 
-    private static boolean canContinueFoliaBatch(FoliaRollbackBatchState batchState, long batchStart) {
-        if (!batchState.hasNext() || (System.nanoTime() - batchStart) >= ROLLBACK_BATCH_BUDGET_BASELINE_NANOS) {
+    private static boolean canContinueFoliaBatch(FoliaRollbackBatchState batchState, long batchStart, WorldBatch<Boolean> worldBatch) {
+        if (!batchState.hasNext() || (System.nanoTime() - batchStart) >= ROLLBACK_BATCH_BUDGET_BASELINE_NANOS
+                || (worldBatch != null && !worldBatch.canRun())) {
             return false;
         }
 
@@ -793,11 +772,11 @@ public class Rollback extends RollbackUtil {
         return nextWork.world != null && PaperAdapter.ADAPTER.isOwnedByCurrentRegion(nextWork.world, nextWork.chunkX, nextWork.chunkZ);
     }
 
-    private static boolean processChunkEntry(Entry<Long, Integer> entry, HashMap<Integer, World> worldMap, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext) {
+    private static boolean processChunkEntry(Entry<Long, Integer> entry, HashMap<Integer, World> worldMap, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, int rollbackType, int preview, String userString, CommandSender user, boolean inventoryRollback, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext, RollbackSectionLoader sectionLoader, RollbackDiagnostics diagnostics) {
         long chunkKey = entry.getKey();
         int chunkX = getChunkX(entry);
         int chunkZ = getChunkZ(entry);
-        prepareChunkCounters(userString);
+
 
         for (Entry<Integer, World> rollbackWorlds : worldMap.entrySet()) {
             int rollbackWorldId = rollbackWorlds.getKey();
@@ -808,15 +787,22 @@ public class Rollback extends RollbackUtil {
             if (!hasChunkWork(rollbackWorldId, chunkKey, dataList, itemDataList, entitySpawnContext)) {
                 continue;
             }
-            if (!processChunkWorld(chunkX, chunkZ, chunkKey, rollbackWorldId, blockList, itemList, rollbackType, preview, userString, user, bukkitRollbackWorld, inventoryRollback, blockDataCache, entitySpawnContext)) {
-                return false;
+            try {
+                if (!processChunkWorld(chunkX, chunkZ, chunkKey, rollbackWorldId, blockList, itemList, rollbackType, preview, userString, user, bukkitRollbackWorld, inventoryRollback, blockDataCache, entitySpawnContext, sectionLoader, diagnostics)) {
+                    return false;
+                }
+            }
+            finally {
+                if (sectionLoader != null) {
+                    sectionLoader.releasePrefetch(bukkitRollbackWorld, chunkX, chunkZ);
+                }
             }
         }
 
         return true;
     }
 
-    private static void prefetchUpcomingChunks(RollbackBatchState batchState, HashMap<Integer, World> worldMap, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, EntitySpawnRollbackHandler.Context entitySpawnContext, boolean inventoryRollback) {
+    private static void prefetchUpcomingChunks(RollbackBatchState batchState, HashMap<Integer, World> worldMap, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> dataList, HashMap<Integer, HashMap<Long, ArrayList<Object[]>>> itemDataList, EntitySpawnRollbackHandler.Context entitySpawnContext, boolean inventoryRollback, RollbackSectionLoader sectionLoader) {
         if (inventoryRollback) {
             return;
         }
@@ -831,7 +817,12 @@ public class Rollback extends RollbackUtil {
                 boolean standardWork = containsChunk(dataList.get(worldId), entry.getKey()) || containsChunk(itemDataList.get(worldId), entry.getKey());
                 List<EntitySpawnRollbackHandler.Work> entityWork = entitySpawnContext.getWork(worldId, entry.getKey());
                 if (standardWork || EntitySpawnRollbackHandler.requiresChunk(entitySpawnContext, entityWork)) {
-                    PaperAdapter.ADAPTER.prefetchChunk(worldEntry.getValue(), chunkX, chunkZ);
+                    if (sectionLoader != null) {
+                        sectionLoader.prefetchAndPin(worldEntry.getValue(), chunkX, chunkZ);
+                    }
+                    else {
+                        PaperAdapter.ADAPTER.prefetchChunk(worldEntry.getValue(), chunkX, chunkZ);
+                    }
                 }
             }
             batchState.prefetchIndex++;
@@ -874,37 +865,14 @@ public class Rollback extends RollbackUtil {
         return rows != null && !rows.isEmpty();
     }
 
-    private static void prepareChunkCounters(String userString) {
-        int[] rollbackHashData = ConfigHandler.rollbackHash.get(userString);
-        int itemCount = rollbackHashData[0];
-        int blockCount = rollbackHashData[1];
-        int entityCount = rollbackHashData[2];
-        int scannedWorlds = rollbackHashData[4];
-        ConfigHandler.rollbackHash.put(userString, new int[] { itemCount, blockCount, entityCount, 0, scannedWorlds });
-    }
-
-    private static boolean completeChunk(String userString, Integer chunkCount, int totalChunks, boolean verbose, CommandSender user, int preview, List<Integer> actionList) {
-        int[] rollbackHashData = ConfigHandler.rollbackHash.get(userString);
-        int itemCount = rollbackHashData[0];
-        int blockCount = rollbackHashData[1];
-        int entityCount = rollbackHashData[2];
-        int next = rollbackHashData[3];
-
-        if (next == 2) {
-            return false;
-        }
-
-        ConfigHandler.rollbackHash.put(userString, new int[] { itemCount, blockCount, entityCount, 0, 0 });
-
+    private static void completeChunk(Integer chunkCount, int totalChunks, boolean verbose, CommandSender user, int preview, List<Integer> actionList) {
         if (verbose && user != null && preview == 0 && !actionList.contains(LookupActions.ITEM)) {
             Integer chunks = totalChunks;
             Chat.sendMessage(user, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.ROLLBACK_CHUNKS_MODIFIED, chunkCount.toString(), chunks.toString(), (chunks == 1 ? Selector.FIRST : Selector.SECOND)));
         }
-
-        return true;
     }
 
-    private static boolean processChunkWorld(int chunkX, int chunkZ, long chunkKey, int worldId, HashMap<Long, ArrayList<Object[]>> blockList, HashMap<Long, ArrayList<Object[]>> itemList, int rollbackType, int preview, String userString, CommandSender user, World world, boolean inventoryRollback, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext) {
+    private static boolean processChunkWorld(int chunkX, int chunkZ, long chunkKey, int worldId, HashMap<Long, ArrayList<Object[]>> blockList, HashMap<Long, ArrayList<Object[]>> itemList, int rollbackType, int preview, String userString, CommandSender user, World world, boolean inventoryRollback, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context entitySpawnContext, RollbackSectionLoader sectionLoader, RollbackDiagnostics diagnostics) {
         if (preview == 0 && Consumer.isPersistenceHalted()) {
             entitySpawnContext.reportFailure("Database persistence halted during rollback chunk processing.", null);
             return false;
@@ -912,20 +880,43 @@ public class Rollback extends RollbackUtil {
         ArrayList<Object[]> blockData = blockList != null ? blockList.getOrDefault(chunkKey, new ArrayList<>()) : new ArrayList<>();
         ArrayList<Object[]> itemData = itemList != null ? itemList.getOrDefault(chunkKey, new ArrayList<>()) : new ArrayList<>();
         List<EntitySpawnRollbackHandler.Work> entitySpawnWork = entitySpawnContext.getWork(worldId, chunkKey);
-        if (!entitySpawnWork.isEmpty()) {
-            CompletableFuture<Boolean> entitySpawnFuture = EntitySpawnRollbackHandler.processChunk(entitySpawnContext, world, chunkX, chunkZ, entitySpawnWork);
-            entitySpawnContext.addPending(entitySpawnFuture);
-            if (entitySpawnFuture.isDone() && !Boolean.TRUE.equals(entitySpawnFuture.getNow(Boolean.FALSE))) {
+        RollbackSectionLoader.Pin chunkPin = (!inventoryRollback && sectionLoader != null) ? sectionLoader.pin(world, chunkX, chunkZ) : null;
+        CompletableFuture<Boolean> entitySpawnFuture = null;
+        try {
+            if (!entitySpawnWork.isEmpty()) {
+                entitySpawnFuture = EntitySpawnRollbackHandler.processChunk(entitySpawnContext, world, chunkX, chunkZ, entitySpawnWork);
+                entitySpawnContext.addPending(entitySpawnFuture);
+                if (entitySpawnFuture.isDone() && !Boolean.TRUE.equals(entitySpawnFuture.getNow(Boolean.FALSE))) {
+                    return false;
+                }
+            }
+            if (blockData.isEmpty() && itemData.isEmpty()) {
+                return true;
+            }
+            Player rollbackPlayer = user instanceof Player ? (Player) user : null;
+            // On Folia, player inventories are changed on each player's entity scheduler as mutations of this rollback's context
+            if (!entitySpawnContext.beginMutation()) {
                 return false;
             }
+            RollbackCounters counters = new RollbackCounters();
+            try {
+                return RollbackProcessor.processChunk(chunkX, chunkZ, chunkKey, blockData, itemData, rollbackType, preview, userString, rollbackPlayer, world, inventoryRollback, blockDataCache, entitySpawnContext, counters, entitySpawnContext.snapshotBuilder(), diagnostics);
+            }
+            finally {
+                entitySpawnContext.addChunkCounts(counters);
+                entitySpawnContext.endMutation();
+            }
         }
-        if (blockData.isEmpty() && itemData.isEmpty()) {
-            return true;
+        finally {
+            if (chunkPin != null) {
+                if (entitySpawnFuture != null && !entitySpawnFuture.isDone()) {
+                    entitySpawnFuture.whenComplete((ignored, error) -> chunkPin.close());
+                }
+                else {
+                    chunkPin.close();
+                }
+            }
         }
-        Player rollbackPlayer = user instanceof Player ? (Player) user : null;
-        // On Folia, player inventories are changed on each player's entity scheduler as mutations of this rollback's context
-        EntitySpawnRollbackHandler.Context inventoryContext = ConfigHandler.isFolia ? entitySpawnContext : null;
-        return RollbackProcessor.processChunk(chunkX, chunkZ, chunkKey, blockData, itemData, rollbackType, preview, userString, rollbackPlayer, world, inventoryRollback, blockDataCache, inventoryContext);
     }
 
     private static final class RollbackBatchState {
@@ -999,31 +990,71 @@ public class Rollback extends RollbackUtil {
     }
 
     private static boolean awaitChunkTasks(List<CompletableFuture<Boolean>> futures, int preview, EntitySpawnRollbackHandler.Context context) throws InterruptedException {
+        return awaitChunkTasks(futures, preview, context, null, null);
+    }
+
+    private static boolean awaitChunkTasks(List<CompletableFuture<Boolean>> futures, int preview, EntitySpawnRollbackHandler.Context context, WorldBatch<Boolean> worldBatch, RollbackDiagnostics diagnostics) throws InterruptedException {
         if (futures.isEmpty()) {
             return true;
         }
 
-        int sleepTime = 0;
-        while (true) {
-            boolean allDone = true;
-            for (CompletableFuture<Boolean> future : futures) {
-                if (!future.isDone()) {
-                    allDone = false;
-                    break;
-                }
+        if (worldBatch != null && futures.size() == 1) {
+            try {
+                return Boolean.TRUE.equals(worldBatch.await(300_000L, null));
             }
-
-            if (allDone) {
-                break;
-            }
-
-            int delay = preview == 1 ? 1 : 5;
-            sleepTime += delay;
-            if (sleepTime > 300000) {
-                context.reportFailure("Timed out after 300 seconds waiting for scheduled rollback tasks.", null);
+            catch (CancellationException cancelled) {
                 return false;
             }
-            Thread.sleep(delay);
+            catch (TimeoutException timeout) {
+                String message = "Timed out after 300 seconds waiting for scheduled rollback tasks.";
+                if (diagnostics != null) {
+                    diagnostics.report(message, timeout);
+                }
+                else if (context != null) {
+                    context.reportFailure(message, null);
+                }
+                return false;
+            }
+            catch (ExecutionException e) {
+                if (diagnostics != null) {
+                    diagnostics.report("A scheduled rollback task completed exceptionally.", e);
+                }
+                else {
+                    if (context != null) {
+                        context.reportFailure("A scheduled rollback task completed exceptionally.", null);
+                    }
+                    ErrorReporter.report(e);
+                }
+                return false;
+            }
+        }
+
+        CompletableFuture<Void> all = CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0]));
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(300L);
+        while (!all.isDone()) {
+            if (context != null && context.isCancelled()) {
+                return false;
+            }
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                String message = "Timed out after 300 seconds waiting for scheduled rollback tasks.";
+                if (diagnostics != null) {
+                    diagnostics.report(message, null);
+                }
+                else if (context != null) {
+                    context.reportFailure(message, null);
+                }
+                return false;
+            }
+            try {
+                all.get(Math.min(WorldBatch.WATCHDOG_INTERVAL_MILLIS, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos))), TimeUnit.MILLISECONDS);
+            }
+            catch (TimeoutException ignored) {
+                // Re-check cancellation and remaining budget on each watchdog interval.
+            }
+            catch (ExecutionException ignored) {
+                break;
+            }
         }
 
         for (CompletableFuture<Boolean> future : futures) {
@@ -1032,8 +1063,15 @@ public class Rollback extends RollbackUtil {
                 result = future.getNow(Boolean.FALSE);
             }
             catch (Exception e) {
-                context.reportFailure("A scheduled rollback task completed exceptionally.", null);
-                ErrorReporter.report(e);
+                if (diagnostics != null) {
+                    diagnostics.report("A scheduled rollback task completed exceptionally.", e);
+                }
+                else {
+                    if (context != null) {
+                        context.reportFailure("A scheduled rollback task completed exceptionally.", null);
+                    }
+                    ErrorReporter.report(e);
+                }
                 return false;
             }
 

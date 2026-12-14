@@ -808,7 +808,7 @@ public class RollbackRestoreCommand {
         for (int index = 1; index < args.length; index++) {
             String raw = args[index];
             String argument = ParserUtils.normalize(raw);
-            if (argument.equals("#count") || argument.equals("#sum") || argument.equals("#summary") || argument.equals("count") || argument.equals("sum")
+            if (argument.contains("sf:") || argument.equals("#count") || argument.equals("#sum") || argument.equals("#summary") || argument.equals("count") || argument.equals("sum")
                     || RollbackStateParser.isModifier(argument)) {
                 return raw.trim();
             }

@@ -32,6 +32,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.inventory.ItemStack;
 
 import net.coreprotect.CoreProtect;
@@ -43,6 +44,8 @@ import net.coreprotect.model.BlockGroup;
 import net.coreprotect.model.SignState;
 import net.coreprotect.model.action.SignActions;
 import net.coreprotect.paper.PaperAdapter;
+import net.coreprotect.slimefun.MachineBreakSnapshot;
+import net.coreprotect.slimefun.MachineDropTracker;
 import net.coreprotect.thread.CacheHandler;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.BlockUtils;
@@ -50,6 +53,36 @@ import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.ItemUtils;
 
 public final class BlockBreakListener extends Queue implements Listener {
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void captureSlimefunMachine(BlockBreakEvent event) {
+        MachineBreakSnapshot snapshot = null;
+        try {
+            Block block = event.getBlock();
+            // A different plugin may uncancel the event before Slimefun's
+            // HIGHEST handler, so inspect it even if it starts cancelled.
+            if (!net.coreprotect.config.ConfigHandler.isFolia && Config.getConfig(block.getWorld()).BLOCK_BREAK) {
+                org.bukkit.plugin.Plugin slimefun = event.getPlayer().getServer().getPluginManager().getPlugin("Slimefun");
+                if (slimefun != null && slimefun.isEnabled()) {
+                    snapshot = MachineBreakSnapshot.capture(slimefun, block);
+                }
+            }
+        }
+        catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+            // Even if identification failed, do not later treat this break as a
+            // safely restorable vanilla block when Slimefun capture failed.
+            snapshot = MachineBreakSnapshot.unavailable(null);
+            event.getPlayer().getServer().getLogger().warning("CoreProtect could not capture Slimefun machine before break: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+        finally {
+            MachineDropTracker.begin(event, snapshot);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void trackSlimefunDrop(ItemSpawnEvent event) {
+        MachineDropTracker.spawned(event.getEntity());
+    }
 
     static boolean isAttached(Block block, Block scanBlock, int scanMin) {
         return isAttached(block, scanBlock, scanBlock.getBlockData(), scanMin, null, false);
@@ -152,15 +185,23 @@ public final class BlockBreakListener extends Queue implements Listener {
     }
 
     static void processBlockBreak(Player player, String user, Block block, boolean logBreak, int skipScan, Set<Block> recordedBlocks) {
+        processBlockBreak(player, user, block, logBreak, skipScan, recordedBlocks, null);
+    }
+
+    private static void processBlockBreak(Player player, String user, Block block, boolean logBreak, int skipScan, Set<Block> recordedBlocks, MachineBreakSnapshot snapshot) {
         CoreProtect plugin = CoreProtect.getInstance();
         List<PendingAdjacentBreak> pendingAdjacent = plugin != null ? new ArrayList<>() : null;
-        processBlockBreak(player, user, block, logBreak, skipScan, recordedBlocks, pendingAdjacent, true);
+        processBlockBreak(player, user, block, logBreak, skipScan, recordedBlocks, pendingAdjacent, true, snapshot);
         if (pendingAdjacent != null && !pendingAdjacent.isEmpty()) {
             scheduleAdjacentBreakVerification(plugin, pendingAdjacent);
         }
     }
 
     static void processBlockBreak(Player player, String user, Block block, boolean logBreak, int skipScan, Set<Block> recordedBlocks, List<PendingAdjacentBreak> pendingAdjacent, boolean isRoot) {
+        processBlockBreak(player, user, block, logBreak, skipScan, recordedBlocks, pendingAdjacent, isRoot, null);
+    }
+
+    private static void processBlockBreak(Player player, String user, Block block, boolean logBreak, int skipScan, Set<Block> recordedBlocks, List<PendingAdjacentBreak> pendingAdjacent, boolean isRoot, MachineBreakSnapshot snapshot) {
         Material type = block.getType();
         World world = block.getWorld();
         int x = block.getX();
@@ -272,7 +313,12 @@ public final class BlockBreakListener extends Queue implements Listener {
                     Queue.queueSignText(user, blockState.getLocation(), SignActions.BREAK, signState, true, 5);
                 }
                 Database.containerBreakCheck(user, blockType, blockLog, null, blockLog.getLocation());
-                Queue.queueBlockBreak(user, blockState, blockType, blockDataString, type, 0, scanMin);
+                if (isRoot && scanMin == 7 && snapshot != null) {
+                    Queue.queueBlockBreakWithMachineSnapshot(user, blockState, blockType, blockDataString, type, 0, scanMin, snapshot);
+                }
+                else {
+                    Queue.queueBlockBreak(user, blockState, blockType, blockDataString, type, 0, scanMin);
+                }
                 if (iceBreak) {
                     Queue.queueBlockPlaceValidate(user, blockState, blockLog, null, Material.WATER, -1, 0, null, 0);
                 }
@@ -355,10 +401,11 @@ public final class BlockBreakListener extends Queue implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     protected void onBlockBreak(BlockBreakEvent event) {
+        MachineBreakSnapshot snapshot = MachineDropTracker.finish(event);
         if (!event.isCancelled()) {
             String user = event.getPlayer().getName();
             Block block = event.getBlock();
-            processBlockBreak(event.getPlayer(), user, block, Config.getConfig(block.getWorld()).BLOCK_BREAK, BlockUtil.NONE);
+            processBlockBreak(event.getPlayer(), user, block, Config.getConfig(block.getWorld()).BLOCK_BREAK, BlockUtil.NONE, null, snapshot);
         }
     }
 

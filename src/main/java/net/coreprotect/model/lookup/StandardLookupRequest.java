@@ -60,6 +60,7 @@ public final class StandardLookupRequest {
         public final EntityActionFilter entityActions;
         public final List<String> messages;
         public final boolean implicitNearBlocks;
+        public final String slimefunId;
 
         public Filters(List<String> users, List<Object> includedBlocks, Map<Object, Boolean> excludedBlocks, List<String> excludedUsers,
                 List<Integer> actions, EntityActionFilter entityActions, List<String> messages) {
@@ -68,6 +69,11 @@ public final class StandardLookupRequest {
 
         public Filters(List<String> users, List<Object> includedBlocks, Map<Object, Boolean> excludedBlocks, List<String> excludedUsers,
                 List<Integer> actions, EntityActionFilter entityActions, List<String> messages, boolean implicitNearBlocks) {
+            this(users, includedBlocks, excludedBlocks, excludedUsers, actions, entityActions, messages, implicitNearBlocks, null);
+        }
+
+        public Filters(List<String> users, List<Object> includedBlocks, Map<Object, Boolean> excludedBlocks, List<String> excludedUsers,
+                List<Integer> actions, EntityActionFilter entityActions, List<String> messages, boolean implicitNearBlocks, String slimefunId) {
             this.users = List.copyOf(users);
             this.includedBlocks = List.copyOf(includedBlocks);
             this.excludedBlocks = Map.copyOf(excludedBlocks);
@@ -76,6 +82,7 @@ public final class StandardLookupRequest {
             this.entityActions = entityActions;
             this.messages = List.copyOf(messages);
             this.implicitNearBlocks = implicitNearBlocks;
+            this.slimefunId = slimefunId;
         }
     }
 

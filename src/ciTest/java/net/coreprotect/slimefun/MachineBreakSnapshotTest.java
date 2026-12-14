@@ -66,6 +66,21 @@ class MachineBreakSnapshotTest {
     }
 
     @Test
+    void recognizesOnlyBlockBreakRowsAndKeepsWorldsDistinct() {
+        Map<String, Object> entry = Map.of(MachineBreakSnapshot.METADATA_KEY, Map.of("id", "MACHINE"));
+        byte[] meta = BlockStatement.serializeMetadata(List.of(entry), DatabaseType.SQLITE);
+        Object[] row = new Object[] { 1L, 1, 1, 10, 20, 30, 1, 0, 0, 0, 2, -1, meta, null, 0, 0 };
+        assertTrue(MachineBreakSnapshot.isMachineRow(row));
+        assertEquals("2:10,20,30", MachineBreakSnapshot.rowLocation(row));
+        row[14] = 1;
+        assertFalse(MachineBreakSnapshot.isMachineRow(row));
+        row[14] = 0;
+        row[8] = 1;
+        assertFalse(MachineBreakSnapshot.isMachineRow(row));
+        assertFalse(MachineBreakSnapshot.isMachineRow(null));
+    }
+
+    @Test
     void doesNotLoadAbsentMenuOrClaimOtherBlockTypes() throws Exception {
         Plugin plugin = mock(Plugin.class);
         when(plugin.isEnabled()).thenReturn(true);

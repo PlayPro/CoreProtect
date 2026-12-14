@@ -1,12 +1,9 @@
 package net.coreprotect.database;
 
 import java.io.FileNotFoundException;
-import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
-
-import net.coreprotect.utility.Throwables;
 
 public final class DuckDBNativeSupport {
 
@@ -43,7 +40,7 @@ public final class DuckDBNativeSupport {
     }
 
     public static boolean isNativeUnavailable(Throwable failure) {
-        return Throwables.anyMatch(failure, cause -> {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof UnsatisfiedLinkError) {
                 return true;
             }
@@ -51,19 +48,10 @@ public final class DuckDBNativeSupport {
             if (cause instanceof FileNotFoundException && message != null && message.startsWith("DuckDB JNI library not found, path:")) {
                 return true;
             }
-            if (cause instanceof IOException && isNativeLoadFramePresent(cause)) {
-                return true;
-            }
             if (cause instanceof IllegalStateException && message != null && (message.startsWith("Unsupported OS:") || message.startsWith("Unsupported system architecture:"))) {
                 return true;
             }
-            return cause instanceof NoClassDefFoundError && message != null && message.contains(NATIVE_CLASS);
-        });
-    }
-
-    private static boolean isNativeLoadFramePresent(Throwable failure) {
-        for (StackTraceElement frame : failure.getStackTrace()) {
-            if (frame.getClassName().equals(NATIVE_CLASS) && (frame.getMethodName().equals("unpackAndLoad") || frame.getMethodName().equals("loadFromCurrentJarDir"))) {
+            if (cause instanceof NoClassDefFoundError && message != null && message.contains(NATIVE_CLASS)) {
                 return true;
             }
         }

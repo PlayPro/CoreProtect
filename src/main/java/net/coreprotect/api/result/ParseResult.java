@@ -1,7 +1,8 @@
 package net.coreprotect.api.result;
 
-import java.util.UUID;
+import java.util.Locale;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.EntityType;
@@ -10,22 +11,27 @@ import net.coreprotect.api.SessionLookup;
 import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.model.action.SessionActions;
 import net.coreprotect.model.item.InventorySources;
+import net.coreprotect.utility.BlockUtils;
+import net.coreprotect.utility.BlockTypeUtils;
+import net.coreprotect.utility.EntityUtils;
+import net.coreprotect.utility.MaterialUtils;
+import net.coreprotect.utility.StringUtils;
 import net.coreprotect.utility.WorldUtils;
 
 public class ParseResult implements CoreProtectResult {
     private final String[] parse;
 
     public ParseResult(String[] data) {
-        parse = data == null ? new String[0] : data.clone();
+        parse = data;
     }
 
     public int getActionId() {
-        return isUsernameRow() ? LookupActions.USERNAME : getInt(7, -1);
+        return Integer.parseInt(parse[7]);
     }
 
     public String getActionString() {
-        int actionID = getActionId();
-        if (parse.length < 13 && actionID >= 0 && getInt(6, -1) == SessionLookup.ID) {
+        int actionID = Integer.parseInt(parse[7]);
+        if (parse.length < 13 && Integer.parseInt(parse[6]) == SessionLookup.ID) {
             return SessionActions.getActionString(actionID);
         }
 
@@ -34,26 +40,20 @@ public class ParseResult implements CoreProtectResult {
 
     @Deprecated
     public int getData() {
-        return getInt(6, 0);
+        return Integer.parseInt(parse[6]);
     }
 
     public String getPlayer() {
-        String player = getValue(isUsernameRow() ? 2 : 1);
-        return player == null ? "" : player;
+        return parse[1];
     }
 
     @Deprecated
     public int getTime() {
-        return getInt(0, 0);
+        return Integer.parseInt(parse[0]);
     }
 
     public long getTimestamp() {
-        try {
-            return Math.multiplyExact(Long.parseLong(getValue(0)), 1000L);
-        }
-        catch (NumberFormatException | ArithmeticException ignored) {
-            return 0L;
-        }
+        return Long.parseLong(parse[0]) * 1000L;
     }
 
     public Material getType() {
@@ -66,7 +66,15 @@ public class ParseResult implements CoreProtectResult {
             return null;
         }
 
-        return BlockResultValues.material(getInt(5, -1), getData());
+        int type = Integer.parseInt(parse[5]);
+        Material material = MaterialUtils.getType(type);
+        if (material == null) {
+            return null;
+        }
+
+        String typeName = material.name().toLowerCase(Locale.ROOT);
+        typeName = StringUtils.nameFilter(typeName, this.getData());
+        return MaterialUtils.getType(typeName);
     }
 
     public BlockData getBlockData() {
@@ -78,7 +86,18 @@ public class ParseResult implements CoreProtectResult {
             return null;
         }
 
-        return BlockResultValues.blockData(getInt(5, -1), parse[12], this::getType);
+        String blockData = parse[12];
+        if (blockData == null || blockData.length() == 0) {
+            Material type = getType();
+            if (type != null) {
+                return type.createBlockData();
+            }
+
+            return BlockUtils.createBlockData(Integer.parseInt(parse[5]));
+        }
+
+        BlockData result = BlockTypeUtils.createBlockDataFromString(blockData);
+        return result != null ? result : Bukkit.getServer().createBlockData(blockData);
     }
 
     public EntityType getEntityType() {
@@ -86,19 +105,24 @@ public class ParseResult implements CoreProtectResult {
             return null;
         }
 
-        return BlockResultValues.entityType(getInt(5, -1), getActionId());
+        int type = Integer.parseInt(parse[5]);
+        if (this.getActionId() == LookupActions.ENTITY_KILL && type == 0) {
+            return EntityType.PLAYER;
+        }
+
+        return EntityUtils.getEntityType(type);
     }
 
     public int getX() {
-        return parse.length >= 8 ? getInt(2, 0) : 0;
+        return Integer.parseInt(parse[2]);
     }
 
     public int getY() {
-        return parse.length >= 8 ? getInt(3, 0) : 0;
+        return Integer.parseInt(parse[3]);
     }
 
     public int getZ() {
-        return parse.length >= 8 ? getInt(4, 0) : 0;
+        return Integer.parseInt(parse[4]);
     }
 
     public boolean isRolledBack() {
@@ -106,47 +130,17 @@ public class ParseResult implements CoreProtectResult {
             return false;
         }
 
-        return BlockResultValues.isRolledBack(getInt(8, 0));
+        return (Integer.parseInt(parse[8]) == 1 || Integer.parseInt(parse[8]) == 3);
     }
 
     public String worldName() {
-        int world = parse.length >= 8 ? getInt(parse.length < 13 ? 5 : 9, -1) : -1;
-        return world < 0 ? "" : WorldUtils.getWorldName(world);
+        return WorldUtils.getWorldName(Integer.parseInt(parse.length < 13 ? parse[5] : parse[9]));
     }
 
     private boolean isEntityAction(int actionId) {
         if (actionId == LookupActions.ENTITY_KILL || actionId == LookupActions.ENTITY_SPAWN) {
             return true;
         }
-        return actionId == LookupActions.INTERACTION && parse.length > 14 && getInt(13, -1) == InventorySources.ENTITY_INTERACTION;
-    }
-
-    private boolean isUsernameRow() {
-        if (parse.length != 3 || parse[1] == null || parse[1].length() != 36) {
-            return false;
-        }
-        try {
-            UUID.fromString(parse[1]);
-            return true;
-        }
-        catch (IllegalArgumentException ignored) {
-            return false;
-        }
-    }
-
-    private String getValue(int index) {
-        return index < parse.length ? parse[index] : null;
-    }
-
-    private int getInt(int index, int fallback) {
-        String value = getValue(index);
-        if (value != null) {
-            try {
-                return Integer.parseInt(value);
-            }
-            catch (NumberFormatException ignored) {
-            }
-        }
-        return fallback;
+        return actionId == LookupActions.INTERACTION && parse.length > 14 && parse[13] != null && Integer.parseInt(parse[13]) == InventorySources.ENTITY_INTERACTION;
     }
 }

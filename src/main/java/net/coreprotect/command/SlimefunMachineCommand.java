@@ -13,7 +13,6 @@ import org.bukkit.plugin.Plugin;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.paper.PaperAdapter;
-import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.slimefun.MachineInventorySnapshot;
 import net.coreprotect.utility.BlockUtils;
 import net.coreprotect.utility.Chat;
@@ -35,9 +34,6 @@ public final class SlimefunMachineCommand {
         }
         if (!(sender instanceof Player)) {
             Chat.sendMessage(sender, PREFIX + Phrase.build(Phrase.COMMAND_PLAYERS));
-            return;
-        }
-        if (!CoreProtectRuntime.checkCommandReadiness(sender, false)) {
             return;
         }
         if (args.length > 2 || (args.length == 2 && !SlimefunItemId.safeForDisplay(args[1]))) {

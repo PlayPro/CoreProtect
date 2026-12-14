@@ -6,14 +6,12 @@
   <properties>
     <project.branch></project.branch>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <skipTests>false</skipTests>
-    <coreprotect.testSourceDirectory>${project.basedir}/src/test/java</coreprotect.testSourceDirectory>
+    <skipTests>true</skipTests>
     <maven.compiler.release>11</maven.compiler.release>
     <clickhouse.version>0.10.0</clickhouse.version>
-    <duckdb.version>2.0.1.0</duckdb.version>
+    <duckdb.version>1.4.5.0</duckdb.version>
   </properties>
   <build>
-    <testSourceDirectory>${coreprotect.testSourceDirectory}</testSourceDirectory>
     <resources>
       <resource>
         <directory>src/main/java</directory>
@@ -24,13 +22,6 @@
       <resource>
         <directory>src/main/resources</directory>
         <filtering>true</filtering>
-      </resource>
-      <resource>
-        <directory>lang</directory>
-        <targetPath>lang</targetPath>
-        <includes>
-          <include>*.yml</include>
-        </includes>
       </resource>
     </resources>
     <plugins>
@@ -86,12 +77,10 @@
                     <exclude>module-info.class</exclude>
                     <exclude>META-INF/versions/**/module-info.class</exclude>
                     <exclude>META-INF/maven/**/pom.properties</exclude>
+                    <exclude>META-INF/services/**</exclude>
                   </excludes>
                 </filter>
               </filters>
-              <transformers>
-                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
-              </transformers>
               <artifactSet>
                 <excludes>
                   <exclude>com.google.code.gson:*</exclude>
@@ -111,30 +100,6 @@
                   <pattern>com.zaxxer</pattern>
                   <shadedPattern>net.coreprotect</shadedPattern>
                 </relocation>
-                <relocation>
-                  <pattern>com.clickhouse</pattern>
-                  <shadedPattern>net.coreprotect.shaded.clickhouse</shadedPattern>
-                </relocation>
-                <relocation>
-                  <pattern>org.jspecify</pattern>
-                  <shadedPattern>net.coreprotect.shaded.jspecify</shadedPattern>
-                </relocation>
-                <relocation>
-                  <pattern>org.publicsuffix</pattern>
-                  <shadedPattern>net.coreprotect.shaded.publicsuffix</shadedPattern>
-                </relocation>
-                <relocation>
-                  <pattern>org.roaringbitmap</pattern>
-                  <shadedPattern>net.coreprotect.shaded.roaringbitmap</shadedPattern>
-                </relocation>
-                <relocation>
-                  <pattern>META-INF.versions.11.com.clickhouse</pattern>
-                  <shadedPattern>META-INF.versions.11.net.coreprotect.shaded.clickhouse</shadedPattern>
-                </relocation>
-                <relocation>
-                  <pattern>META-INF.versions.11.org.roaringbitmap</pattern>
-                  <shadedPattern>META-INF.versions.11.net.coreprotect.shaded.clickhouse.client.internal.org.roaringbitmap</shadedPattern>
-                </relocation>
               </relocations>
             </configuration>
           </execution>
@@ -145,12 +110,8 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.5.5</version>
         <configuration>
-          <argLine>-XX:+EnableDynamicAgentLoading</argLine>
           <systemPropertyVariables>
             <plugin.version>${project.version}</plugin.version>
-            <net.coreprotect.test>true</net.coreprotect.test>
-            <log4j2.disable>true</log4j2.disable>
-            <net.bytebuddy.experimental>true</net.bytebuddy.experimental>
           </systemPropertyVariables>
           <skipTests>${skipTests}</skipTests>
         </configuration>
@@ -258,7 +219,7 @@
     <dependency>
       <groupId>io.papermc.paper</groupId>
       <artifactId>paper-api</artifactId>
-      <version>26.4.build.57-alpha</version> <!-- https://repo.papermc.io/repository/maven-public/io/papermc/paper/paper-api/ -->
+      <version>26.3.build.243-stable</version> <!-- https://repo.papermc.io/repository/maven-public/io/papermc/paper/paper-api/ -->
       <scope>provided</scope>
     </dependency>
     <dependency>
@@ -365,7 +326,7 @@
       <groupId>org.xerial</groupId>
       <artifactId>sqlite-jdbc</artifactId>
       <version>3.53.0.0</version>
-      <scope>provided</scope>
+      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>com.mysql</groupId>

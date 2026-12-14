@@ -1,15 +1,17 @@
 package net.coreprotect.services;
 
-import org.bukkit.Server;
+import java.util.Iterator;
+import java.util.Map.Entry;
+
+import org.bukkit.Location;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
-import net.coreprotect.CoreProtect;
 import net.coreprotect.command.PurgeCommand;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.consumer.process.Process;
-import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.listener.entity.VehicleDestroyListener;
 import net.coreprotect.listener.player.EntityInteractionListener;
@@ -18,8 +20,6 @@ import net.coreprotect.listener.player.PlayerQuitListener;
 import net.coreprotect.listener.player.inspector.BaseInspector;
 import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.thread.CacheHandler;
-import net.coreprotect.thread.NetworkHandler;
-import net.coreprotect.thread.TickTimeMonitor;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Extensions;
 import net.coreprotect.utility.EntitySpawnTracking;
@@ -46,16 +46,9 @@ public class ShutdownService {
      * @param plugin
      *            The CoreProtect plugin instance
      */
-    public static void safeShutdown(Plugin plugin) {
-        CoreProtectRuntime runtime = plugin instanceof CoreProtect ? ((CoreProtect) plugin).getRuntime() : null;
-        boolean runtimeActive = runtime != null && runtime.wasEverActivated();
-        boolean wasActive = runtimeActive || ConfigHandler.serverRunning || ConfigHandler.converterRunning || Consumer.isRunning();
-        boolean loggingComplete = false;
+    public static boolean safeShutdown(Plugin plugin) {
         try {
-            if (runtime != null) {
-                runtime.beginShutdown();
-                runtime.runtimeFlags().setShutdownDrainRunning(true);
-            }
+            boolean loggingComplete;
             ConfigHandler.shutdownDrainRunning = true;
             try {
                 Consumer.blockDatabaseReloadForShutdown();
@@ -66,16 +59,16 @@ public class ShutdownService {
                 PluginInitializationService.disableMetrics();
 
                 // Log disconnections of online players if server is stopping
-                Server server = plugin.getServer();
-                boolean serverStopping = server != null && PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.isStopping(server);
-                if (ConfigHandler.serverRunning && serverStopping) {
-                    for (Player player : server.getOnlinePlayers()) {
+                if (ConfigHandler.serverRunning && PaperAdapter.ADAPTER.isStopping(plugin.getServer())) {
+                    for (Player player : plugin.getServer().getOnlinePlayers()) {
                         PlayerQuitListener.queuePlayerQuit(player);
                     }
                 }
 
-                // Revert any temporary teleport blocks
-                revertTeleportBlocks();
+                // Revert any teleport blocks if not using Folia
+                if (!ConfigHandler.isFolia) {
+                    revertTeleportBlocks();
+                }
 
                 if (ConfigHandler.serverRunning) {
                     EntitySpawnTracking.queueLoadedLocationsForShutdown();
@@ -89,53 +82,34 @@ public class ShutdownService {
                 PurgeCommand.cancelForShutdown();
                 waitForMaintenanceCompletion(shutdownTime);
                 ConfigHandler.serverRunning = false;
-                if (runtime != null) {
-                    runtime.runtimeFlags().setServerRunning(false);
-                }
                 long nextAlertTime = System.currentTimeMillis() + ALERT_INTERVAL_MS;
 
-                if (wasActive) {
-                    if (ConfigHandler.converterRunning) {
-                        Chat.console(Phrase.build(Phrase.FINISHING_CONVERSION));
-                    }
-                    else if (!Consumer.isPersistenceHalted()) {
-                        Chat.console(Phrase.build(Phrase.FINISHING_LOGGING));
-                    }
+                if (ConfigHandler.converterRunning) {
+                    Chat.console(Phrase.build(Phrase.FINISHING_CONVERSION));
+                }
+                else {
+                    Chat.console(Phrase.build(Phrase.FINISHING_LOGGING));
                 }
 
                 loggingComplete = waitForPendingOperations(shutdownTime, nextAlertTime);
             }
-            catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                loggingComplete = false;
-            }
-            catch (Exception e) {
-                loggingComplete = false;
-                ErrorReporter.report(e);
-            }
             finally {
                 ConfigHandler.shutdownDrainRunning = false;
-                ConfigHandler.serverRunning = false;
-                if (runtime != null) {
-                    runtime.runtimeFlags().setShutdownDrainRunning(false);
-                    runtime.runtimeFlags().setServerRunning(false);
-                }
-                DuckDBRecovery.shutdown(runtime);
-                TickTimeMonitor.shutdown();
-                CacheHandler.stopThread(2000L);
-                NetworkHandler.stopThreads(2000L);
-                UpdateCheckService.reset();
-                DonationKeyService.reset();
-                BaseInspector.shutdown();
-                ConfigHandler.performDisable();
             }
 
-            if (wasActive && loggingComplete) {
+            CacheHandler.stopThread(2000L);
+            BaseInspector.shutdown();
+            ConfigHandler.performDisable();
+            loggingComplete = loggingComplete && !Consumer.isRunning() && !Consumer.hasPendingConsumerData()
+                    && !Consumer.isPersistenceHalted();
+            if (loggingComplete) {
                 Chat.console(Phrase.build(Phrase.DISABLE_SUCCESS, "CoreProtect v" + plugin.getDescription().getVersion()));
             }
+            return loggingComplete;
         }
         catch (Exception e) {
             ErrorReporter.report(e);
+            return false;
         }
     }
 
@@ -181,24 +155,10 @@ public class ShutdownService {
     }
 
     static void waitForMaintenanceCompletion(long shutdownTime) throws InterruptedException {
-        long nextAlertTime = shutdownTime + ALERT_INTERVAL_MS;
-        while (ConfigHandler.purgeRunning || ConfigHandler.migrationRunning
-                || Consumer.isBackgroundPurgeRunning() || PurgeCommand.isPurgeWorkerRunning()
+        while (ConfigHandler.purgeRunning || Consumer.isBackgroundPurgeRunning() || PurgeCommand.isPurgeWorkerRunning()
                 || Consumer.isDatabaseReloadRunning()) {
-            long currentTime = System.currentTimeMillis();
-            if (!ConfigHandler.databaseReachable && (currentTime - shutdownTime) >= DB_UNREACHABLE_TIMEOUT_MS) {
-                Chat.console(Phrase.build(Phrase.DATABASE_UNREACHABLE));
+            if ((System.currentTimeMillis() - shutdownTime) >= MAX_SHUTDOWN_WAIT_MS) {
                 return;
-            }
-            if ((currentTime - shutdownTime) >= MAX_SHUTDOWN_WAIT_MS) {
-                Chat.console(Phrase.build(Phrase.LOGGING_TIME_LIMIT));
-                return;
-            }
-            if (currentTime >= nextAlertTime) {
-                int consumerId = (Consumer.currentConsumer == 1) ? 1 : 0;
-                int consumerCount = Consumer.getConsumerSize(consumerId) + Process.getCurrentConsumerSize();
-                Chat.console(Phrase.build(Phrase.LOGGING_ITEMS, String.format("%,d", consumerCount)));
-                nextAlertTime = currentTime + ALERT_INTERVAL_MS;
             }
             Thread.sleep(100);
         }
@@ -208,14 +168,11 @@ public class ShutdownService {
      * Reverts any blocks that were temporarily changed during player teleports
      */
     private static void revertTeleportBlocks() {
-        if (Teleport.revertBlocks.isEmpty()) {
-            return;
-        }
-        try {
-            Teleport.revertAllBlocks();
-        }
-        catch (Exception e) {
-            ErrorReporter.report(e);
+        Iterator<Entry<Location, BlockData>> iterator = Teleport.revertBlocks.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Entry<Location, BlockData> entry = iterator.next();
+            entry.getKey().getBlock().setBlockData(entry.getValue());
+            iterator.remove();
         }
     }
 }

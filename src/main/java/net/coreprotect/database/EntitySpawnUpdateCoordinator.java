@@ -16,7 +16,6 @@ import net.coreprotect.consumer.Queue;
 import net.coreprotect.database.rollback.EntitySpawnRollbackHandler;
 import net.coreprotect.model.entity.EntityContainerRollbackUpdate;
 import net.coreprotect.model.entity.EntitySpawnData;
-import net.coreprotect.utility.EntitySpawnSession;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.ErrorReporter;
 
@@ -34,7 +33,6 @@ public final class EntitySpawnUpdateCoordinator {
     private final Map<Integer, EntityContainerRollbackUpdate> combinedTransitionData = new LinkedHashMap<>();
     private final Set<Integer> combinedTransitionRows = new HashSet<>();
     private final Set<Integer> permanentCombinedTransitionRows = new HashSet<>();
-    private final long trackingSession = EntitySpawnSession.current();
 
     public boolean begin(EntitySpawnData data) {
         Objects.requireNonNull(data, "data");
@@ -57,9 +55,6 @@ public final class EntitySpawnUpdateCoordinator {
     public void applied(EntitySpawnData data) {
         if (isLifecycle(data)) {
             appliedLifecycleData.add(data);
-            if (data.getOperation() == EntitySpawnData.Operation.REMOVED) {
-                clearActiveConfirmations(data.getUuid());
-            }
         }
     }
 
@@ -117,7 +112,9 @@ public final class EntitySpawnUpdateCoordinator {
     }
 
     public void verificationMissing(EntitySpawnData data) {
-        entityMissing(data.getUuid(), data.getVerificationEpoch());
+        UUID uuid = data.getUuid();
+        verificationConfirmations.remove(uuid);
+        missingRows.put(uuid, data.getVerificationEpoch());
     }
 
     public void locationFound(EntitySpawnData data) {
@@ -127,7 +124,9 @@ public final class EntitySpawnUpdateCoordinator {
     }
 
     public void locationMissing(EntitySpawnData data) {
-        entityMissing(data.getUuid(), data.getVerificationEpoch());
+        UUID uuid = data.getUuid();
+        locationConfirmations.remove(uuid);
+        missingRows.put(uuid, data.getVerificationEpoch());
     }
 
     public void entityFound(UUID uuid) {
@@ -135,17 +134,7 @@ public final class EntitySpawnUpdateCoordinator {
     }
 
     public void entityMissing(UUID uuid) {
-        entityMissing(uuid, Long.MIN_VALUE);
-    }
-
-    private void entityMissing(UUID uuid, long epoch) {
-        clearActiveConfirmations(uuid);
-        missingRows.put(uuid, epoch);
-    }
-
-    private void clearActiveConfirmations(UUID uuid) {
-        locationConfirmations.remove(uuid);
-        verificationConfirmations.remove(uuid);
+        missingRows.put(uuid, Long.MIN_VALUE);
     }
 
     public void afterCommit(boolean committed) {
@@ -213,7 +202,7 @@ public final class EntitySpawnUpdateCoordinator {
                 }
             }
             retries.addAll(lifecycleRetries);
-            EntitySpawnSession.applyCommit(trackingSession, () -> queueRetries(combinedRetries, retries, transitionRetries, trackingSession));
+            queueRetries(combinedRetries, retries, transitionRetries);
             clearPending();
         }
     }
@@ -238,12 +227,8 @@ public final class EntitySpawnUpdateCoordinator {
             for (Map.Entry<UUID, EntitySpawnData> verification : identityVerifications.entrySet()) {
                 runTrackingConfirmation(() -> {
                     EntitySpawnData data = verification.getValue();
-                    UUID trackedUuid = EntitySpawnTracking.currentTrackingUuid(data.getUuid());
-                    UUID targetUuid = trackedUuid != null ? trackedUuid : data.getUuid();
-                    boolean bounded = ConfigHandler.databaseType != null && ConfigHandler.databaseType.isDuckDB();
-                    EntitySpawnData retry = bounded
-                            ? data.retryVerification(targetUuid, data.getVerificationEpoch())
-                            : data.relocateVerification(targetUuid);
+                    boolean bounded = ConfigHandler.databaseType.isDuckDB();
+                    EntitySpawnData retry = bounded ? data.retryVerification(data.getVerificationEpoch()) : data;
                     if (retry == null) {
                         EntitySpawnTracking.abandonDatabaseIdentityVerification(verification.getKey(), data.getVerificationEpoch());
                         ErrorReporter.report(new IllegalStateException("Dropped entity identity verification after three retries: " + verification.getKey()));
@@ -333,26 +318,26 @@ public final class EntitySpawnUpdateCoordinator {
         }
     }
 
-    private static void queueRetries(List<EntityContainerRollbackUpdate> combinedRetries, List<EntitySpawnData> retries, List<EntitySpawnData> transitionRetries, long trackingSession) {
+    private static void queueRetries(List<EntityContainerRollbackUpdate> combinedRetries, List<EntitySpawnData> retries, List<EntitySpawnData> transitionRetries) {
         try {
             Queue.queueEntityRetriesFirst(combinedRetries, retries);
         }
         catch (Exception exception) {
             for (EntitySpawnData data : transitionRetries) {
-                cleanupFailedRetry(data, exception, trackingSession);
+                cleanupFailedRetry(data, exception);
             }
             for (EntityContainerRollbackUpdate update : combinedRetries) {
-                cleanupFailedRetry(update.getTransition(), exception, trackingSession);
+                cleanupFailedRetry(update.getTransition(), exception);
             }
             ErrorReporter.report(exception);
         }
     }
 
-    private static void cleanupFailedRetry(EntitySpawnData data, Exception failure, long trackingSession) {
+    private static void cleanupFailedRetry(EntitySpawnData data, Exception failure) {
         try {
             EntitySpawnRollbackHandler.releaseTrackingRow(data.getTrackingRowId());
             if (data.getUuid() != null) {
-                EntitySpawnSession.applyCommit(trackingSession, () -> EntitySpawnTracking.clearTracking(data.getUuid()));
+                EntitySpawnTracking.clearTracking(data.getUuid());
             }
         }
         catch (Exception cleanupException) {
@@ -360,7 +345,7 @@ public final class EntitySpawnUpdateCoordinator {
         }
     }
 
-    private void clearTracking(EntitySpawnData data) {
+    private static void clearTracking(EntitySpawnData data) {
         if (data.getUuid() != null) {
             runTrackingConfirmation(() -> EntitySpawnTracking.clearTracking(data.getUuid()));
         }
@@ -389,15 +374,13 @@ public final class EntitySpawnUpdateCoordinator {
         }
     }
 
-    private void runTrackingConfirmation(Runnable confirmation) {
-        EntitySpawnSession.applyCommit(trackingSession, () -> {
-            try {
-                confirmation.run();
-            }
-            catch (Exception exception) {
-                ErrorReporter.report(exception);
-            }
-        });
+    private static void runTrackingConfirmation(Runnable confirmation) {
+        try {
+            confirmation.run();
+        }
+        catch (Exception exception) {
+            ErrorReporter.report(exception);
+        }
     }
 
     private static <K, V> void replace(Map<K, V> target, Map<K, V> source) {

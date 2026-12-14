@@ -2,14 +2,11 @@ package net.coreprotect.utility;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
-import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.Server;
 import org.bukkit.block.Banner;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
@@ -27,13 +24,11 @@ import net.coreprotect.CoreProtect;
 import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.model.PendingBlockChange;
-import net.coreprotect.thread.CacheHandler;
 import net.coreprotect.thread.Scheduler;
-import net.coreprotect.worldedit.WorldEditBlockState;
 
 public class BlockUtils {
 
-    private static final int BLOCK_DATA_CACHE_LIMIT = 16_384;
+    private static final int BLOCK_DATA_CACHE_LIMIT = 4096;
     private static volatile BlockDataCache blockDataCache;
 
     private BlockUtils() {
@@ -46,11 +41,10 @@ public class BlockUtils {
         }
 
         // ClickHouse uncaches identifiers when a batch is discarded, so a cached encoding could point at an unpublished id
-        Map<BlockDataCacheKey, CachedBlockData> cache = ConfigHandler.databaseType.isClickHouse() ? null : blockDataCache();
-        BlockDataCacheKey cacheKey = cache != null ? new BlockDataCacheKey(type, string) : null;
+        Map<String, CachedBlockData> cache = ConfigHandler.databaseType.isClickHouse() ? null : blockDataCache();
         if (cache != null) {
-            CachedBlockData cached = cache.get(cacheKey);
-            if (cached != null) {
+            CachedBlockData cached = cache.get(string);
+            if (cached != null && cached.type == type) {
                 return cached.data;
             }
         }
@@ -69,22 +63,18 @@ public class BlockUtils {
         BlockData defaultBlockData = createBlockData(type);
         if (defaultBlockData != null && !defaultBlockData.getAsString().equals(string) && string.startsWith(blockKey + "[") && string.endsWith("]")) {
             String substring = string.substring(blockKey.length() + 1, string.length() - 1);
-            if (!substring.isEmpty()) {
-                String[] blockDataSplit = substring.split(",");
-                ArrayList<String> blockDataArray = new ArrayList<>();
-                for (String data : blockDataSplit) {
-                    int id = MaterialUtils.getBlockdataId(data, true);
-                    if (id > -1) {
-                        blockDataArray.add(Integer.toString(id));
-                    }
-                    else {
-                        resolved = false;
-                    }
+            String[] blockDataSplit = substring.split(",");
+            ArrayList<String> blockDataArray = new ArrayList<>();
+            for (String data : blockDataSplit) {
+                int id = MaterialUtils.getBlockdataId(data, true);
+                if (id > -1) {
+                    blockDataArray.add(Integer.toString(id));
                 }
-                if (!blockDataArray.isEmpty()) {
-                    result = String.join(",", blockDataArray).getBytes(StandardCharsets.UTF_8);
+                else {
+                    resolved = false;
                 }
             }
+            result = String.join(",", blockDataArray).getBytes(StandardCharsets.UTF_8);
         }
         else if (material != null && !string.contains(":") && (material == Material.PAINTING || BukkitAdapter.ADAPTER.isItemFrame(material))) {
             int id = MaterialUtils.getBlockdataId(string, true);
@@ -96,14 +86,17 @@ public class BlockUtils {
             }
         }
 
-        if (cache != null && resolved && !ConfigHandler.isMappingTransactionActive()) {
-            cache.put(cacheKey, new CachedBlockData(result));
+        if (cache != null && resolved) {
+            if (cache.size() >= BLOCK_DATA_CACHE_LIMIT) {
+                cache.clear();
+            }
+            cache.put(string, new CachedBlockData(type, result));
         }
         return result;
     }
 
     // Loading the material or blockdata maps assigns new map instances, which starts a new cache
-    private static Map<BlockDataCacheKey, CachedBlockData> blockDataCache() {
+    private static Map<String, CachedBlockData> blockDataCache() {
         BlockDataCache cache = blockDataCache;
         Map<Integer, String> materials = ConfigHandler.materialsReversed;
         Map<String, Integer> blockdata = ConfigHandler.blockdata;
@@ -114,22 +107,11 @@ public class BlockUtils {
         return cache.entries;
     }
 
-    public static void invalidateBlockDataCache() {
-        blockDataCache = null;
-    }
-
     private static final class BlockDataCache {
 
         private final Map<Integer, String> materials;
         private final Map<String, Integer> blockdata;
-        private final Map<BlockDataCacheKey, CachedBlockData> entries = Collections.synchronizedMap(new LinkedHashMap<BlockDataCacheKey, CachedBlockData>(16, 0.75f, true) {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<BlockDataCacheKey, CachedBlockData> eldest) {
-                return size() > BLOCK_DATA_CACHE_LIMIT;
-            }
-        });
+        private final Map<String, CachedBlockData> entries = new ConcurrentHashMap<>();
 
         private BlockDataCache(Map<Integer, String> materials, Map<String, Integer> blockdata) {
             this.materials = materials;
@@ -137,39 +119,13 @@ public class BlockUtils {
         }
     }
 
-    private static final class BlockDataCacheKey {
-
-        private final int type;
-        private final String data;
-
-        private BlockDataCacheKey(int type, String data) {
-            this.type = type;
-            this.data = data;
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            if (this == other) {
-                return true;
-            }
-            if (!(other instanceof BlockDataCacheKey)) {
-                return false;
-            }
-            BlockDataCacheKey that = (BlockDataCacheKey) other;
-            return this.type == that.type && this.data.equals(that.data);
-        }
-
-        @Override
-        public int hashCode() {
-            return 31 * this.type + this.data.hashCode();
-        }
-    }
-
     private static final class CachedBlockData {
 
+        private final int type;
         private final byte[] data;
 
-        private CachedBlockData(byte[] data) {
+        private CachedBlockData(int type, byte[] data) {
+            this.type = type;
             this.data = data;
         }
     }
@@ -188,33 +144,20 @@ public class BlockUtils {
 
             result = new String(data, StandardCharsets.UTF_8);
             if (result.length() > 0) {
-                if (isAsciiDigits(result)) {
+                if (result.matches("\\d+")) {
                     result = result + ",";
                 }
                 if (result.contains(",")) {
                     String[] blockDataSplit = result.split(",");
                     ArrayList<String> blockDataArray = new ArrayList<>();
                     for (String blockData : blockDataSplit) {
-                        if (!isAsciiDigits(blockData)) {
-                            continue;
-                        }
-                        int blockDataId;
-                        try {
-                            blockDataId = Integer.parseInt(blockData);
-                        }
-                        catch (NumberFormatException e) {
-                            continue;
-                        }
-                        String block = MaterialUtils.getBlockDataString(blockDataId);
+                        String block = MaterialUtils.getBlockDataString(Integer.parseInt(blockData));
                         if (block.length() > 0) {
                             blockDataArray.add(block);
                         }
                     }
 
-                    if (blockDataArray.isEmpty()) {
-                        result = "";
-                    }
-                    else if (material != null && (material == Material.PAINTING || BukkitAdapter.ADAPTER.isItemFrame(material))) {
+                    if (material != null && (material == Material.PAINTING || BukkitAdapter.ADAPTER.isItemFrame(material))) {
                         result = String.join(",", blockDataArray);
                     }
                     else {
@@ -228,95 +171,6 @@ public class BlockUtils {
         }
 
         return result;
-    }
-
-    private static boolean isAsciiDigits(String value) {
-        if (value == null || value.isEmpty()) {
-            return false;
-        }
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (c < '0' || c > '9') {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    public static BlockData parseBlockDataFromString(String blockDataString) {
-        if (blockDataString == null || blockDataString.isEmpty()) {
-            return null;
-        }
-
-        BlockData blockData = BlockTypeUtils.createBlockDataFromString(blockDataString);
-        if (blockData != null) {
-            return blockData;
-        }
-
-        Server server = Bukkit.getServer();
-        if (server != null) {
-            try {
-                return server.createBlockData(blockDataString);
-            }
-            catch (IllegalArgumentException ignored) {
-            }
-        }
-
-        String states = BlockTypeUtils.getBlockDataStates(blockDataString);
-        if (states == null || states.length() <= 2) {
-            return null;
-        }
-
-        String key = BlockTypeUtils.getBlockDataKey(blockDataString);
-        if (key.isEmpty()) {
-            return null;
-        }
-
-        BlockData baseData = BlockTypeUtils.createBlockData(key);
-        if (baseData == null && server != null) {
-            try {
-                baseData = server.createBlockData(key);
-            }
-            catch (IllegalArgumentException ignored) {
-            }
-        }
-        if (baseData == null) {
-            return null;
-        }
-
-        String properties = states.substring(1, states.length() - 1);
-        for (String property : properties.split(",")) {
-            String trimmedProperty = property.trim();
-            if (trimmedProperty.isEmpty()) {
-                continue;
-            }
-            BlockData propertyData = createPropertyBlockData(server, key + "[" + trimmedProperty + "]");
-            if (propertyData != null) {
-                try {
-                    baseData = baseData.merge(propertyData);
-                }
-                catch (IllegalArgumentException ignored) {
-                }
-            }
-        }
-        return baseData;
-    }
-
-    private static BlockData createPropertyBlockData(Server server, String propertyBlockData) {
-        if (BukkitAdapter.ADAPTER != null) {
-            BlockData adapterData = BukkitAdapter.ADAPTER.createBlockDataFromString(propertyBlockData);
-            if (adapterData != null) {
-                return adapterData;
-            }
-        }
-        if (server != null) {
-            try {
-                return server.createBlockData(propertyBlockData);
-            }
-            catch (IllegalArgumentException ignored) {
-            }
-        }
-        return null;
     }
 
     public static Waterlogged checkWaterlogged(BlockData blockData, BlockState blockReplacedState) {
@@ -334,35 +188,6 @@ public class BlockUtils {
         return (type == Material.AIR || type == Material.CAVE_AIR || type == Material.VOID_AIR);
     }
 
-    public static boolean isSkull(Material type) {
-        if (type == null) {
-            return false;
-        }
-        switch (type.name()) {
-            case "SKELETON_SKULL":
-            case "SKELETON_WALL_SKULL":
-            case "WITHER_SKELETON_SKULL":
-            case "WITHER_SKELETON_WALL_SKULL":
-            case "ZOMBIE_HEAD":
-            case "ZOMBIE_WALL_HEAD":
-            case "PLAYER_HEAD":
-            case "PLAYER_WALL_HEAD":
-            case "CREEPER_HEAD":
-            case "CREEPER_WALL_HEAD":
-            case "DRAGON_HEAD":
-            case "DRAGON_WALL_HEAD":
-            case "PIGLIN_HEAD":
-            case "PIGLIN_WALL_HEAD":
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    public static boolean isBlock(Material type) {
-        return type != null && type.isBlock();
-    }
-
     public static boolean solidBlock(Material type) {
         return type.isSolid();
     }
@@ -371,9 +196,16 @@ public class BlockUtils {
         return block.isPassable();
     }
 
+    public static Material getType(Block block) {
+        // Temp code
+        return block.getType();
+    }
+
     public static boolean iceBreakCheck(BlockState block, String user, Material type) {
         if (type.equals(Material.ICE)) { // Ice block
-            CacheHandler.recordBlockSource(block.getWorld(), block.getX(), block.getY(), block.getZ(), user, Material.WATER);
+            int unixtimestamp = (int) (System.currentTimeMillis() / 1000L);
+            int wid = WorldUtils.getWorldId(block.getWorld().getName());
+            net.coreprotect.thread.CacheHandler.lookupCache.put("" + block.getX() + "." + block.getY() + "." + block.getZ() + "." + wid + "", new Object[] { unixtimestamp, user, Material.WATER });
             return true;
         }
         return false;
@@ -473,8 +305,13 @@ public class BlockUtils {
         Inventory inventory = null;
         try {
             if (blockState instanceof BlockInventoryHolder) {
-                if (singleBlock && blockState instanceof org.bukkit.block.Chest) {
-                    inventory = ((org.bukkit.block.Chest) blockState).getBlockInventory();
+                if (singleBlock) {
+                    List<Material> chests = new java.util.ArrayList<>(java.util.Arrays.asList(Material.CHEST, Material.TRAPPED_CHEST));
+                    chests.addAll(BukkitAdapter.ADAPTER.copperChestMaterials());
+                    Material type = blockState.getType();
+                    if (chests.contains(type)) {
+                        inventory = ((org.bukkit.block.Chest) blockState).getBlockInventory();
+                    }
                 }
                 if (inventory == null) {
                     inventory = ((BlockInventoryHolder) blockState).getInventory();
@@ -488,16 +325,12 @@ public class BlockUtils {
     }
 
     public static List<Object> processMeta(BlockState block) {
-        if (block instanceof WorldEditBlockState) {
-            return ((WorldEditBlockState) block).getCapturedMetadata();
-        }
-
         List<Object> meta = new ArrayList<>();
         try {
             if (block instanceof CommandBlock) {
                 CommandBlock commandBlock = (CommandBlock) block;
                 String command = commandBlock.getCommand();
-                if (command != null) {
+                if (command.length() > 0) {
                     meta.add(command);
                 }
             }

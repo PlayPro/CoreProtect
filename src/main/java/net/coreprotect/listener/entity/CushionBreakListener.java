@@ -15,7 +15,7 @@ import net.coreprotect.listener.player.EntityInteractionListener;
 import net.coreprotect.utility.EntitySpawnTracking;
 import net.coreprotect.utility.EntityUtils;
 
-public final class CushionBreakListener implements Listener {
+public final class CushionBreakListener extends Queue implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onHangingBreak(HangingBreakEvent event) {
@@ -39,6 +39,9 @@ public final class CushionBreakListener implements Listener {
             Queue.queueEntityKill(user, entity.getLocation(), EntitySpawnTracking.serializeKillData(entity), entity.getType());
         }
 
-        EntitySpawnTracking.recordRemoval(entity);
+        if (EntitySpawnTracking.isTrackedOrPendingIdentity(entity)) {
+            Queue.queueEntitySpawnRemoved(entity);
+            EntitySpawnTracking.clearTracking(entity.getUniqueId());
+        }
     }
 }

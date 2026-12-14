@@ -22,12 +22,19 @@ public class MaterialStatement {
     }
 
     public static boolean hasMaterial(Statement statement, String query) {
-        try (ResultSet resultSet = statement.executeQuery(query)) {
-            return resultSet.next();
+        boolean result = false;
+
+        try {
+            ResultSet resultSet = statement.executeQuery(query);
+            if (resultSet.next()) {
+                result = true;
+            }
+            resultSet.close();
         }
         catch (Exception e) {
-            Database.reportDatabaseFailure(e);
-            return false;
+            Database.handleWriteFailure(e);
         }
+
+        return result;
     }
 }

@@ -16,16 +16,8 @@ public class NetworkDebugCommand {
             return;
         }
 
-        PluginChannelListener channelListener = PluginChannelListener.getInstance();
-        if (channelListener == null) {
-            if (player != null) {
-                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NETWORK_DEBUG_UNAVAILABLE));
-            }
-            return;
-        }
-
         try {
-            channelListener.sendTest(player, args != null && args.length == 2 ? args[1] : "");
+            PluginChannelListener.getInstance().sendTest(player, args.length == 2 ? args[1] : "");
         }
         catch (Exception e) {
             ErrorReporter.report(e);

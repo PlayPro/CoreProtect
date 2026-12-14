@@ -7,39 +7,33 @@ import java.util.Locale;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
-import net.coreprotect.database.DatabaseType;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_24_0 implements PatchScript {
+public class __2_24_0 {
 
-    @Override
-    public String version() {
-        return "2.24.0";
+    protected static boolean patchClickHouse(Statement statement) {
+        return true;
     }
 
-    @Override
-    public boolean apply(Statement statement, DatabaseType databaseType) {
-        if (databaseType != null && databaseType.isClickHouse()) {
-            return patchClickHouse(statement);
-        }
-        if (databaseType != null && databaseType.isDuckDB()) {
-            return patchDuckDB(statement);
-        }
+    protected static boolean patchDuckDB(Statement statement) {
+        return true;
+    }
 
+    protected static boolean patch(Statement statement) {
         try {
-            if (databaseType != null && databaseType.isMySQL()) {
+            if (Config.getGlobal().MYSQL) {
                 if (!convertTableCharacterSet(statement, ConfigHandler.prefix + "sign")) {
                     return false;
                 }
 
-                if (!updateItemMetadataColumns(statement, true)) {
+                if (!updateItemMetadataColumns(statement)) {
                     return false;
                 }
 
-                if (!updateSkullSkinColumn(statement, true)) {
+                if (!updateSkullSkinColumn(statement)) {
                     return false;
                 }
             }
@@ -52,28 +46,8 @@ public class __2_24_0 implements PatchScript {
         return true;
     }
 
-    protected static boolean patchClickHouse(Statement statement) {
-        return true;
-    }
-
-    protected static boolean patchDuckDB(Statement statement) {
-        return true;
-    }
-
-    protected static boolean patch(Statement statement) {
-        DatabaseType databaseType = ConfigHandler.databaseType;
-        if (Config.getGlobal().MYSQL && (databaseType == null || databaseType.isSQLite())) {
-            databaseType = DatabaseType.MYSQL;
-        }
-        return new __2_24_0().apply(statement, databaseType);
-    }
-
     protected static boolean updateItemMetadataColumns(Statement statement) {
-        return updateItemMetadataColumns(statement, Config.getGlobal().MYSQL);
-    }
-
-    private static boolean updateItemMetadataColumns(Statement statement, boolean mysql) {
-        if (mysql) {
+        if (Config.getGlobal().MYSQL) {
             return modifyColumn(statement, ConfigHandler.prefix + "container", "metadata", "mediumblob", "ALTER TABLE " + ConfigHandler.prefix + "container MODIFY metadata MEDIUMBLOB") &&
                     modifyColumn(statement, ConfigHandler.prefix + "item", "data", "mediumblob", "ALTER TABLE " + ConfigHandler.prefix + "item MODIFY data MEDIUMBLOB");
         }
@@ -82,11 +56,7 @@ public class __2_24_0 implements PatchScript {
     }
 
     protected static boolean updateSkullSkinColumn(Statement statement) {
-        return updateSkullSkinColumn(statement, Config.getGlobal().MYSQL);
-    }
-
-    private static boolean updateSkullSkinColumn(Statement statement, boolean mysql) {
-        if (mysql) {
+        if (Config.getGlobal().MYSQL) {
             return modifyColumn(statement, ConfigHandler.prefix + "skull", "skin", "text", "ALTER TABLE " + ConfigHandler.prefix + "skull MODIFY skin TEXT");
         }
 

@@ -2,33 +2,33 @@ package net.coreprotect.patch.script;
 
 import java.sql.Statement;
 
+import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
-import net.coreprotect.database.DatabaseType;
+import net.coreprotect.language.Phrase;
+import net.coreprotect.language.Selector;
+import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ErrorReporter;
 
-public class __2_23_0 implements PatchScript {
+public class __2_23_0 {
 
-    @Override
-    public String version() {
-        return "2.23.0";
-    }
-
-    @Override
-    public boolean apply(Statement statement, DatabaseType databaseType) {
+    protected static boolean patch(Statement statement) {
         try {
-            if (databaseType != null && databaseType.isMySQL()) {
-                statement.executeUpdate("ALTER TABLE " + ConfigHandler.prefix + "skull MODIFY owner VARCHAR(255)");
+            if (Config.getGlobal().MYSQL) {
+                try {
+                    statement.executeUpdate("ALTER TABLE " + ConfigHandler.prefix + "skull MODIFY owner VARCHAR(255);");
+                }
+                catch (Exception e) {
+                    Chat.console(Phrase.build(Phrase.PATCH_SKIP_UPDATE, ConfigHandler.prefix + "skull", Selector.FIRST, Selector.FIRST));
+                }
             }
-            return new __2_23_1().apply(statement, databaseType);
+
+            __2_23_1.patch(statement);
         }
         catch (Exception e) {
             ErrorReporter.report(e);
-            return false;
         }
-    }
 
-    protected static boolean patch(Statement statement) {
-        return new __2_23_0().apply(statement);
+        return true;
     }
 
 }

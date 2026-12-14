@@ -1,7 +1,5 @@
 package net.coreprotect.model.entity;
 
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -44,7 +42,7 @@ public final class EntitySpawnRecord {
         this.yaw = yaw;
         this.pitch = pitch;
         this.removed = removed;
-        this.state = state == null ? null : Collections.unmodifiableList(new ArrayList<>(state));
+        this.state = state;
     }
 
     public int getRowId() {
@@ -91,14 +89,6 @@ public final class EntitySpawnRecord {
         return z;
     }
 
-    public float getYaw() {
-        return yaw;
-    }
-
-    public float getPitch() {
-        return pitch;
-    }
-
     public boolean isRemoved() {
         return removed;
     }
@@ -108,17 +98,12 @@ public final class EntitySpawnRecord {
     }
 
     public Location getLocation() {
-        World world = getWorld(worldId);
+        World world = Bukkit.getWorld(WorldUtils.getWorldName(worldId));
         return world == null ? null : new Location(world, x, y, z, yaw, pitch);
     }
 
     public Location getOriginalLocation() {
-        World world = getWorld(originalWorldId);
+        World world = Bukkit.getWorld(WorldUtils.getWorldName(originalWorldId));
         return world == null ? null : new Location(world, originalX, originalY, originalZ);
-    }
-
-    private static World getWorld(int id) {
-        String worldName = WorldUtils.getWorldName(id);
-        return worldName.isEmpty() ? null : Bukkit.getWorld(worldName);
     }
 }

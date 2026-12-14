@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -30,10 +29,6 @@ public final class DatabaseConfigWriter {
 
     public static synchronized void persistDatabaseType(DatabaseType type) throws IOException {
         Path configFile = Paths.get(ConfigHandler.path).resolve(ConfigFile.CONFIG);
-        persistDatabaseType(configFile, type);
-    }
-
-    static synchronized void persistDatabaseType(Path configFile, DatabaseType type) throws IOException {
         if (!Files.isRegularFile(configFile, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("CoreProtect config is not a regular file: " + configFile);
         }
@@ -44,36 +39,25 @@ public final class DatabaseConfigWriter {
             return;
         }
 
-        writeAtomically(configFile, updated);
-    }
-
-    public static void writeAtomically(Path target, byte[] content) throws IOException {
-        Path normalized = target.toAbsolutePath();
-        if (Files.isSymbolicLink(normalized)) {
-            normalized = normalized.toRealPath();
-            if (!Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Target symlink does not resolve to a regular file: " + target);
-            }
-        }
-        Path directory = normalized.getParent();
+        Path directory = configFile.toAbsolutePath().getParent();
         if (directory == null) {
-            throw new IOException("Target file has no parent directory: " + target);
+            throw new IOException("CoreProtect config has no parent directory: " + configFile);
         }
-        Files.createDirectories(directory);
 
-        Path fileName = normalized.getFileName();
-        String prefix = "." + (fileName != null ? fileName.toString() : "coreprotect") + ".";
-        Path temporary = Files.createTempFile(directory, prefix, ".tmp");
+        Path temporary = Files.createTempFile(directory, ".config.yml.", ".tmp");
         boolean moved = false;
         try {
-            Files.write(temporary, content, StandardOpenOption.TRUNCATE_EXISTING);
+            Files.write(temporary, updated, StandardOpenOption.TRUNCATE_EXISTING);
             try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
                 channel.force(true);
             }
-            if (Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)) {
-                copyAttributes(normalized, temporary);
+            copyAttributes(configFile, temporary);
+            try {
+                Files.move(temporary, configFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             }
-            moveWithFallback(temporary, normalized);
+            catch (AtomicMoveNotSupportedException exception) {
+                throw new IOException("The CoreProtect config filesystem does not support atomic replacement", exception);
+            }
             moved = true;
             forceDirectory(directory);
         }
@@ -84,25 +68,15 @@ public final class DatabaseConfigWriter {
         }
     }
 
-    private static void moveWithFallback(Path source, Path target) throws IOException {
-        try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        }
-        catch (AtomicMoveNotSupportedException ignored) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
     private static byte[] updateDatabaseType(byte[] data, DatabaseType type) {
         String content = new String(data, StandardCharsets.UTF_8);
         String databaseType = type.name().toLowerCase(Locale.ROOT);
         String lineSeparator = detectLineSeparator(content);
         boolean terminalLineSeparator = content.endsWith("\n") || content.endsWith("\r");
         boolean foundDatabaseType = false;
-        int firstLineStart = content.startsWith("\uFEFF") ? 1 : 0;
-        StringBuilder updated = new StringBuilder(content.length() + 32).append(content, 0, firstLineStart);
+        StringBuilder updated = new StringBuilder(content.length() + 32);
 
-        int offset = firstLineStart;
+        int offset = 0;
         while (offset < content.length()) {
             int lineEnd = offset;
             while (lineEnd < content.length() && content.charAt(lineEnd) != '\r' && content.charAt(lineEnd) != '\n') {
@@ -131,7 +105,7 @@ public final class DatabaseConfigWriter {
         }
 
         if (!foundDatabaseType) {
-            if (updated.length() > firstLineStart && updated.charAt(updated.length() - 1) != '\n' && updated.charAt(updated.length() - 1) != '\r') {
+            if (updated.length() > 0 && updated.charAt(updated.length() - 1) != '\n' && updated.charAt(updated.length() - 1) != '\r') {
                 updated.append(lineSeparator);
             }
             updated.append("database-type: ").append(databaseType);
@@ -182,27 +156,26 @@ public final class DatabaseConfigWriter {
         return line.substring(0, colon + 1) + whitespace + replacement + suffix;
     }
 
-    static int findComment(String line, int start) {
-        char quote = start < line.length() ? line.charAt(start) : '\0';
-        boolean quoted = quote == '\'' || quote == '"';
-        for (int index = quoted ? start + 1 : start; index < line.length(); index++) {
+    private static int findComment(String line, int start) {
+        boolean singleQuoted = false;
+        boolean doubleQuoted = false;
+        boolean escaped = false;
+        for (int index = start; index < line.length(); index++) {
             char character = line.charAt(index);
-            if (quoted) {
-                if (quote == '"' && character == '\\') {
-                    index++;
-                }
-                else if (character == quote) {
-                    if (quote == '\'' && index + 1 < line.length() && line.charAt(index + 1) == quote) {
-                        index++;
-                    }
-                    else {
-                        quoted = false;
-                    }
-                }
+            if (doubleQuoted && character == '\\' && !escaped) {
+                escaped = true;
+                continue;
             }
-            else if (character == '#' && (index == start || Character.isWhitespace(line.charAt(index - 1)))) {
+            if (character == '"' && !singleQuoted && !escaped) {
+                doubleQuoted = !doubleQuoted;
+            }
+            else if (character == '\'' && !doubleQuoted) {
+                singleQuoted = !singleQuoted;
+            }
+            else if (character == '#' && !singleQuoted && !doubleQuoted && (index == start || Character.isWhitespace(line.charAt(index - 1)))) {
                 return index;
             }
+            escaped = false;
         }
         return -1;
     }
@@ -221,45 +194,25 @@ public final class DatabaseConfigWriter {
         PosixFileAttributeView targetPosix = Files.getFileAttributeView(target, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
         if (sourcePosix != null && targetPosix != null) {
             PosixFileAttributes attributes = sourcePosix.readAttributes();
-            try {
-                targetPosix.setOwner(attributes.owner());
-                ownerCopied = true;
-            }
-            catch (FileSystemException | UnsupportedOperationException ignored) {
-            }
-            try {
-                targetPosix.setGroup(attributes.group());
-            }
-            catch (FileSystemException | UnsupportedOperationException ignored) {
-            }
+            targetPosix.setOwner(attributes.owner());
+            targetPosix.setGroup(attributes.group());
             targetPosix.setPermissions(attributes.permissions());
+            ownerCopied = true;
         }
 
         AclFileAttributeView sourceAcl = Files.getFileAttributeView(source, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
         AclFileAttributeView targetAcl = Files.getFileAttributeView(target, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
         if (sourceAcl != null && targetAcl != null) {
-            try {
-                targetAcl.setOwner(sourceAcl.getOwner());
-                ownerCopied = true;
-            }
-            catch (FileSystemException | UnsupportedOperationException ignored) {
-            }
-            try {
-                targetAcl.setAcl(sourceAcl.getAcl());
-            }
-            catch (FileSystemException | UnsupportedOperationException ignored) {
-            }
+            targetAcl.setOwner(sourceAcl.getOwner());
+            targetAcl.setAcl(sourceAcl.getAcl());
+            ownerCopied = true;
         }
 
         if (!ownerCopied) {
             FileOwnerAttributeView sourceOwner = Files.getFileAttributeView(source, FileOwnerAttributeView.class, LinkOption.NOFOLLOW_LINKS);
             FileOwnerAttributeView targetOwner = Files.getFileAttributeView(target, FileOwnerAttributeView.class, LinkOption.NOFOLLOW_LINKS);
             if (sourceOwner != null && targetOwner != null) {
-                try {
-                    targetOwner.setOwner(sourceOwner.getOwner());
-                }
-                catch (FileSystemException | UnsupportedOperationException ignored) {
-                }
+                targetOwner.setOwner(sourceOwner.getOwner());
             }
         }
 

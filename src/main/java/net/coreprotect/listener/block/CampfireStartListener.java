@@ -15,7 +15,7 @@ import net.coreprotect.utility.WorldUtils;
 
 public final class CampfireStartListener extends Queue implements Listener {
 
-    public static volatile boolean useCampfireStartEvent = true;
+    public static boolean useCampfireStartEvent = true;
 
     @EventHandler(priority = EventPriority.MONITOR)
     protected void onCampfireStart(CampfireStartEvent event) {
@@ -29,20 +29,20 @@ public final class CampfireStartListener extends Queue implements Listener {
         String user = "#entity";
 
         Object[] data = CacheHandler.interactCache.get(coordinates);
-        ItemStack source = event.getSource();
-        if (data != null && data[1] instanceof ItemStack && ((ItemStack) data[1]).isSimilar(source)
-                && CacheHandler.interactCache.remove(coordinates, data)) {
-            long elapsed = System.currentTimeMillis() - (long) data[0];
-            if (elapsed >= 0 && elapsed <= 50) {
+        if (data != null && data[1].equals(event.getSource())) {
+            long newTime = System.currentTimeMillis();
+            long oldTime = (long) data[0];
+            if ((newTime - oldTime) < 20) { // 50ms = 1 tick
                 user = (String) data[2];
             }
+            CacheHandler.interactCache.remove(coordinates);
         }
 
         if (user.equals("#entity")) {
             return;
         }
 
-        ItemStack itemStack = source.clone();
+        ItemStack itemStack = event.getSource().clone();
         itemStack.setAmount(1);
         PlayerDropItemListener.playerDropItem(event.getBlock().getLocation(), user, itemStack);
     }

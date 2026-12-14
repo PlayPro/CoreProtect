@@ -13,10 +13,8 @@ import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.statement.UserStatement;
-import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.DatabaseUtils;
 import net.coreprotect.utility.ErrorReporter;
-import net.coreprotect.utility.StringUtils;
 
 /**
  * Provides API methods for username history lookups.
@@ -28,7 +26,7 @@ public class UsernameAPI {
     }
 
     public static List<UsernameResult> performLookup(String user, int offset) {
-        return performLookup(LookupOptions.builder().user(user).time(Math.max(0, offset)).build());
+        return performLookup(LookupOptions.builder().user(user).time(offset).build());
     }
 
     public static List<UsernameResult> performLookup(LookupOptions options) {
@@ -42,11 +40,7 @@ public class UsernameAPI {
             options = LookupOptions.builder().build();
         }
 
-        if (CoreProtectRuntime.isReadGated() && !CoreProtectRuntime.active().canAcquireUnscopedRead()) {
-            return result;
-        }
-
-        try (Connection connection = CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(false, 1000))) {
+        try (Connection connection = Database.getConnection(false, 1000)) {
             if (connection == null) {
                 return result;
             }
@@ -65,22 +59,16 @@ public class UsernameAPI {
             if (excludedUuids == null) {
                 return result;
             }
+            // A NULL in NOT IN would also exclude unrelated users.
+            excludedUuids.remove(null);
 
-            long nowSeconds = System.currentTimeMillis() / 1000L;
             int checkTime = 0;
-            if (options.getTimeSeconds() > 0L) {
-                checkTime = LookupFilter.clampToInt(Math.max(0L, nowSeconds - options.getTimeSeconds()));
-            }
-            Integer checkEndTime = null;
-            if (options.getEndTime() > 0L) {
-                checkEndTime = Integer.valueOf(LookupFilter.clampToInt(Math.max(0L, nowSeconds - options.getEndTime())));
+            if (options.getTime() > 0) {
+                checkTime = (int) (System.currentTimeMillis() / 1000L) - options.getTime();
             }
 
             StringBuilder query = new StringBuilder("SELECT time,uuid," + ConfigHandler.databaseType.getUserColumn() + " FROM ");
             query.append(ConfigHandler.prefix).append("username_log WHERE time > ?");
-            if (checkEndTime != null) {
-                query.append(" AND time <= ?");
-            }
             appendUuidFilter(query, uuids, false);
             appendUuidFilter(query, includedUuids, false);
             appendUuidFilter(query, excludedUuids, true);
@@ -92,9 +80,6 @@ public class UsernameAPI {
             try (PreparedStatement statement = connection.prepareStatement(query.toString())) {
                 int parameterIndex = 1;
                 statement.setInt(parameterIndex++, checkTime);
-                if (checkEndTime != null) {
-                    statement.setInt(parameterIndex++, checkEndTime);
-                }
                 for (String uuid : uuids) {
                     statement.setString(parameterIndex++, uuid);
                 }
@@ -142,18 +127,21 @@ public class UsernameAPI {
             return result;
         }
 
-        String normalizedUser = StringUtils.normalizeUsername(user);
         String userMatch = DatabaseUtils.caseInsensitiveEquals(ConfigHandler.databaseType.getUserColumn());
-        for (String table : List.of("user", "username_log")) {
-            try (PreparedStatement statement = connection.prepareStatement("SELECT uuid FROM " + ConfigHandler.prefix + table + " WHERE " + userMatch)) {
-                statement.setString(1, normalizedUser);
-                try (ResultSet results = statement.executeQuery()) {
-                    while (results.next()) {
-                        String uuid = UserStatement.normalizeUuid(results.getString("uuid"));
-                        if (uuid != null) {
-                            result.add(uuid);
-                        }
-                    }
+        try (PreparedStatement statement = connection.prepareStatement("SELECT uuid FROM " + ConfigHandler.prefix + "user WHERE " + userMatch)) {
+            statement.setString(1, user);
+            try (ResultSet results = statement.executeQuery()) {
+                while (results.next()) {
+                    result.add(results.getString("uuid"));
+                }
+            }
+        }
+
+        try (PreparedStatement statement = connection.prepareStatement("SELECT uuid FROM " + ConfigHandler.prefix + "username_log WHERE " + userMatch)) {
+            statement.setString(1, user);
+            try (ResultSet results = statement.executeQuery()) {
+                while (results.next()) {
+                    result.add(results.getString("uuid"));
                 }
             }
         }

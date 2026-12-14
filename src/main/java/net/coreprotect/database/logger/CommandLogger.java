@@ -1,14 +1,18 @@
 package net.coreprotect.database.logger;
 
+import java.util.Locale;
+
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 
+import net.coreprotect.CoreProtect;
+import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.statement.CommandStatement;
 import net.coreprotect.database.statement.UserStatement;
 import net.coreprotect.event.CoreProtectPreLogEvent;
-import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.utility.WorldUtils;
 
 public class CommandLogger {
@@ -22,12 +26,16 @@ public class CommandLogger {
             if (ConfigHandler.isBlacklisted(user)) {
                 return;
             }
-            if (ConfigHandler.isCommandBlacklisted(user, message)) {
+            if (ConfigHandler.isBlacklisted(((message + " ").split(" "))[0])) {
                 return;
             }
 
-            CoreProtectPreLogEvent event = LoggerPreLog.fire(user, location, CoreProtectPreLogEvent.Action.PLAYER_COMMAND, LookupActions.COMMAND, null, null, message);
-            if (event == null || ConfigHandler.isCommandBlacklisted(event.getUser(), message)) {
+            CoreProtectPreLogEvent event = new CoreProtectPreLogEvent(user, location, CoreProtectPreLogEvent.Action.PLAYER_COMMAND, -1, null, null, message);
+            if (Config.getGlobal().API_ENABLED && !Bukkit.isPrimaryThread()) {
+                CoreProtect.getInstance().getServer().getPluginManager().callEvent(event);
+            }
+
+            if (event.isCancelled()) {
                 return;
             }
 

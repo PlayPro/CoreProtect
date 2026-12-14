@@ -9,7 +9,6 @@ import java.util.Objects;
 import java.util.TreeMap;
 import java.util.UUID;
 
-import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.statement.BlockStatement;
 import net.coreprotect.utility.serialize.BlockMetaCodec;
@@ -25,7 +24,6 @@ public final class ClickHouseEventBatch implements AutoCloseable {
     private final EnumMap<ClickHouseFamily, HashSet<Long>> versionRowIds = new EnumMap<>(ClickHouseFamily.class);
     private final TreeMap<Integer, Integer> partitionRowCounts = new TreeMap<>();
     private int eventCount;
-    private int physicalCount;
     private int duplicateVersionCount;
     private int currentTime;
     private int currentWorldId;
@@ -38,28 +36,6 @@ public final class ClickHouseEventBatch implements AutoCloseable {
     ClickHouseEventBatch(ClickHouseBatchIdentity identity, ClickHouseRowIdAllocator rowIdAllocator) {
         this.identity = Objects.requireNonNull(identity, "identity");
         this.rowIdAllocator = Objects.requireNonNull(rowIdAllocator, "rowIdAllocator");
-    }
-
-    void addReference(ReferenceKind kind, int id, String value) throws SQLException {
-        switch (kind) {
-            case ART:
-                addArtMap(id, value);
-                break;
-            case BLOCK_DATA:
-                addBlockDataMap(id, value);
-                break;
-            case ENTITY:
-                addEntityMap(id, value);
-                break;
-            case MATERIAL:
-                addMaterialMap(id, value);
-                break;
-            case WORLD:
-                addWorld(id, value);
-                break;
-            default:
-                throw new IllegalArgumentException("Unsupported ClickHouse reference kind: " + kind);
-        }
     }
 
     public long addArtMap(int id, String art) throws SQLException {
@@ -273,9 +249,6 @@ public final class ClickHouseEventBatch implements AutoCloseable {
                 value = blockMetadata(value);
             }
             String physicalColumn = compatibilityColumn(family, canonicalColumn);
-            if (physicalColumn.equals("user_id") && value instanceof Integer) {
-                value = Integer.toUnsignedLong((Integer) value);
-            }
             set(physicalColumn, value);
             if (family == ClickHouseFamily.ENTITY_SPAWN) {
                 if (canonicalColumn.equals("block_rowid")) {
@@ -296,14 +269,6 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         return eventCount;
     }
 
-    int physicalSize() {
-        return physicalCount;
-    }
-
-    int storageRowCount() {
-        return partitionRowCounts.values().stream().mapToInt(Integer::intValue).sum();
-    }
-
     int logicalSize() {
         return eventCount - duplicateVersionCount;
     }
@@ -314,29 +279,11 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         }
         ensureWritable();
         ClickHouseStateBatch requiredState = Objects.requireNonNull(state, "state");
-        int nextOrdinal = requiredState.appendTo(rows, physicalCount, partitionRowCounts);
-        appendCommitMarkers(nextOrdinal);
+        requiredState.appendTo(rows, eventCount, partitionRowCounts);
+        appendBatchReceipts(eventCount + requiredState.getRollbackCount() + requiredState.getEntityStateCount());
         rows.seal();
         sealed = true;
         return partitionRowCounts;
-    }
-
-    private void appendCommitMarkers(int firstOrdinal) throws SQLException {
-        int ordinal = firstOrdinal;
-        for (Map.Entry<Integer, Integer> partition : partitionRowCounts.entrySet()) {
-            rows.beginRow();
-            rows.set("write_version", ClickHouseSchema.VERSION);
-            rows.set("dataset_id", identity.getDatasetId());
-            rows.set("producer_id", identity.getProducerId());
-            rows.set("batch_sequence", identity.getBatchSequence());
-            rows.set("batch_id", identity.getBatchId());
-            rows.set("batch_ordinal", ordinal++);
-            rows.set("family", ClickHouseSchema.BATCH_RECEIPT_FAMILY);
-            rows.set("rowid", identity.getBatchSequence());
-            rows.set("wid", partition.getKey());
-            rows.set("amount", partition.getValue());
-            rows.commitRow("batch commit marker", partition.getKey());
-        }
     }
 
     InputStream openRows() {
@@ -362,7 +309,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
 
     Checkpoint checkpoint() {
         ensureWritable();
-        return new Checkpoint(rows.checkpoint(), eventCount, physicalCount, duplicateVersionCount, versionRowIds, partitionRowCounts, lastPointer);
+        return new Checkpoint(rows.checkpoint(), eventCount, duplicateVersionCount, versionRowIds, partitionRowCounts, lastPointer);
     }
 
     void restore(Checkpoint checkpoint) {
@@ -370,7 +317,6 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         Objects.requireNonNull(checkpoint, "checkpoint");
         rows.restore(checkpoint.bufferSize);
         eventCount = checkpoint.eventCount;
-        physicalCount = checkpoint.physicalCount;
         duplicateVersionCount = checkpoint.duplicateVersionCount;
         versionRowIds.clear();
         checkpoint.versionRowIds.forEach((family, rowIds) -> versionRowIds.put(family, new HashSet<>(rowIds)));
@@ -429,7 +375,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
     private long beginRow(ClickHouseFamily family, long rowId, int time) {
         ensureWritable();
         Objects.requireNonNull(family, "family");
-        if (physicalCount > Integer.MAX_VALUE - 2) {
+        if (eventCount == Integer.MAX_VALUE) {
             throw new IllegalStateException("ClickHouse event batch exceeds the supported row count");
         }
         if (rowId < 1) {
@@ -441,14 +387,12 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         currentWorldId = 0;
         currentX = 0;
         currentZ = 0;
-        set("dataset_id", identity.getDatasetId());
-        set("producer_id", identity.getProducerId());
         set("batch_sequence", identity.getBatchSequence());
         set("batch_id", identity.getBatchId());
-        set("batch_ordinal", physicalCount);
+        set("batch_ordinal", eventCount);
         set("family", family.getTableName());
         set("rowid", rowId);
-        set("time", Integer.toUnsignedLong(time));
+        set("time", time);
         if (family == ClickHouseFamily.USER) {
             set("data", Integer.toUnsignedLong(time));
         }
@@ -456,7 +400,7 @@ public final class ClickHouseEventBatch implements AutoCloseable {
     }
 
     private void setLocation(int userId, int worldId, int x, int y, int z) {
-        set("user_id", Integer.toUnsignedLong(userId));
+        set("user_id", userId);
         set("wid", worldId);
         set("x", x);
         set("y", y);
@@ -545,14 +489,30 @@ public final class ClickHouseEventBatch implements AutoCloseable {
 
     private void commitRow(ClickHouseFamily family, long rowId) throws SQLException {
         int partitionId = ClickHouseSchema.eventPartitionId(family, currentTime);
-        int rowCount = ClickHouseLookupIndex.commitIndexedRow(rows, family, partitionId, physicalCount + 1, false);
+        rows.commitRow(family.getTableName() + " event", partitionId);
+        int rowCount = ClickHouseLookupIndex.append(rows, family, partitionId, false) ? 2 : 1;
         partitionRowCounts.merge(partitionId, rowCount, Math::addExact);
         if (isVersionedFamily(family) && !versionRowIds.computeIfAbsent(family, ignored -> new HashSet<>()).add(rowId)) {
             duplicateVersionCount++;
         }
-        lastPointer = new ClickHouseEventPointer(identity.getDatasetId(), family, identity.getProducerId(), identity.getBatchSequence(), physicalCount, rowId, currentTime, currentWorldId, currentX, currentZ);
-        physicalCount += rowCount;
+        lastPointer = new ClickHouseEventPointer(identity.getDatasetId(), family, identity.getBatchSequence(), eventCount, rowId, currentTime, currentWorldId, currentX, currentZ);
         eventCount++;
+    }
+
+    private void appendBatchReceipts(int firstOrdinal) throws SQLException {
+        int ordinal = firstOrdinal;
+        for (Map.Entry<Integer, Integer> partition : partitionRowCounts.entrySet()) {
+            rows.beginRow();
+            rows.set("write_version", ClickHouseSchema.VERSION);
+            rows.set("batch_sequence", identity.getBatchSequence());
+            rows.set("batch_id", identity.getBatchId());
+            rows.set("batch_ordinal", ordinal++);
+            rows.set("family", ClickHouseSchema.BATCH_RECEIPT_FAMILY);
+            rows.set("rowid", identity.getBatchSequence());
+            rows.set("wid", partition.getKey());
+            rows.set("amount", partition.getValue());
+            rows.commitRow("batch receipt", partition.getKey());
+        }
     }
 
     private static boolean isVersionedFamily(ClickHouseFamily family) {
@@ -569,8 +529,6 @@ public final class ClickHouseEventBatch implements AutoCloseable {
 
     private static boolean isReservedCompatibilityColumn(String column) {
         switch (column) {
-            case "dataset_id":
-            case "producer_id":
             case "batch_sequence":
             case "batch_id":
             case "batch_ordinal":
@@ -629,17 +587,15 @@ public final class ClickHouseEventBatch implements AutoCloseable {
 
         private final int bufferSize;
         private final int eventCount;
-        private final int physicalCount;
         private final int duplicateVersionCount;
         private final EnumMap<ClickHouseFamily, HashSet<Long>> versionRowIds = new EnumMap<>(ClickHouseFamily.class);
         private final TreeMap<Integer, Integer> partitionRowCounts;
         private final ClickHouseEventPointer lastPointer;
 
-        private Checkpoint(int bufferSize, int eventCount, int physicalCount, int duplicateVersionCount, EnumMap<ClickHouseFamily, HashSet<Long>> versionRowIds,
+        private Checkpoint(int bufferSize, int eventCount, int duplicateVersionCount, EnumMap<ClickHouseFamily, HashSet<Long>> versionRowIds,
                 Map<Integer, Integer> partitionRowCounts, ClickHouseEventPointer lastPointer) {
             this.bufferSize = bufferSize;
             this.eventCount = eventCount;
-            this.physicalCount = physicalCount;
             this.duplicateVersionCount = duplicateVersionCount;
             versionRowIds.forEach((family, rowIds) -> this.versionRowIds.put(family, new HashSet<>(rowIds)));
             this.partitionRowCounts = new TreeMap<>(partitionRowCounts);

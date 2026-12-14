@@ -1,17 +1,19 @@
 package net.coreprotect.database.logger;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.BlockFace;
-import org.bukkit.entity.EntityType;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
-import net.coreprotect.bukkit.BukkitAdapter;
+import net.coreprotect.CoreProtect;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
@@ -31,7 +33,7 @@ import net.coreprotect.utility.MaterialUtils;
 import net.coreprotect.utility.WorldUtils;
 import net.coreprotect.utility.serialize.ItemMetaHandler;
 
-public class ContainerLogger {
+public class ContainerLogger extends Queue {
 
     private static final int CONTAINER_DUPLICATE_THRESHOLD_DROPPER = 512;
     private static final int CONTAINER_DUPLICATE_THRESHOLD_DISPENSER = 256;
@@ -50,22 +52,20 @@ public class ContainerLogger {
             ItemStack[] contents = null;
             String faceData = null;
 
-            if (container instanceof ItemStack[]) {
+            if (type == Material.ITEM_FRAME) {
+                contents = (ItemStack[]) ((Object[]) container)[1];
+                faceData = ((BlockFace) ((Object[]) container)[2]).name();
+            }
+            else if (type == Material.JUKEBOX || type == Material.ARMOR_STAND) {
+                contents = (ItemStack[]) ((Object[]) container)[1];
+            }
+            else if (container instanceof ItemStack[]) {
                 contents = (ItemStack[]) container;
             }
-            else if (container instanceof Object[]) {
-                Object[] payload = (Object[]) container;
-                if (BukkitAdapter.ADAPTER.isItemFrame(type)) {
-                    if (payload.length > 1 && payload[1] instanceof ItemStack[]) {
-                        contents = (ItemStack[]) payload[1];
-                    }
-                    if (payload.length > 2 && payload[2] instanceof BlockFace) {
-                        faceData = ((BlockFace) payload[2]).name();
-                    }
-                }
-                else if ((type == Material.JUKEBOX || type == Material.ARMOR_STAND)
-                        && payload.length > 1 && payload[1] instanceof ItemStack[]) {
-                    contents = (ItemStack[]) payload[1];
+            else {
+                Inventory inventory = (Inventory) container;
+                if (inventory != null) {
+                    contents = inventory.getContents();
                 }
             }
 
@@ -88,8 +88,29 @@ public class ContainerLogger {
             boolean duplicateSuppression = Config.getConfig(location.getWorld()).DUPLICATE_SUPPRESSION;
 
             // Check if this is a dispenser with no actual changes
-            if (duplicateSuppression && ("#dispenser".equals(player) || "#dropper".equals(player)) && Queue.getForceContainerSize(loggingContainerId) == 0 && ItemUtils.compareContainers(oldInventory, newInventory)) {
-                recordDispenserUnchanged(location);
+            if (duplicateSuppression && "#dispenser".equals(player) && getForceContainerSize(loggingContainerId) == 0 && ItemUtils.compareContainers(oldInventory, newInventory)) {
+                // No changes detected, mark this dispenser in the dispenserNoChange map
+                // Extract the location key from the loggingContainerId
+                // Format: #dispenser.x.y.z
+                String[] parts = loggingContainerId.split("\\.");
+                if (parts.length >= 4) {
+                    int x = Integer.parseInt(parts[1]);
+                    int y = Integer.parseInt(parts[2]);
+                    int z = Integer.parseInt(parts[3]);
+
+                    // Create the location key
+                    String locationKey = location.getWorld().getUID().toString() + "." + x + "." + y + "." + z;
+
+                    // Check if we have pending event details for this dispenser
+                    Object[] pendingEvent = ConfigHandler.dispenserPending.remove(locationKey);
+                    if (pendingEvent != null) {
+                        // We have the exact event details, use them to mark this event as unchanged
+                        String eventKey = (String) pendingEvent[0];
+
+                        // Get or create the inner map for this location
+                        ConfigHandler.dispenserNoChange.computeIfAbsent(locationKey, k -> new ConcurrentHashMap<>()).put(eventKey, System.currentTimeMillis());
+                    }
+                }
                 if (capture != null) {
                     capture.accept(new PreparedTransaction(type, faceData, location, new ItemStack[0], new ItemStack[0]));
                 }
@@ -99,13 +120,26 @@ public class ContainerLogger {
                 return;
             }
 
-            if (duplicateSuppression && ("#dispenser".equals(player) || "#dropper".equals(player))) {
-                String locationKey = HopperTransactionUtils.getTransactionId(location);
-                ConfigHandler.dispenserPending.remove(locationKey);
-                ConfigHandler.dispenserNoChange.remove(locationKey);
+            // If we reach here, the dispenser event resulted in changes
+            // Remove any pending event for this dispenser
+            if (duplicateSuppression && "#dispenser".equals(player)) {
+                String[] parts = loggingContainerId.split("\\.");
+                if (parts.length >= 4) {
+                    int x = Integer.parseInt(parts[1]);
+                    int y = Integer.parseInt(parts[2]);
+                    int z = Integer.parseInt(parts[3]);
+
+                    String locationKey = location.getWorld().getUID().toString() + "." + x + "." + y + "." + z;
+
+                    // Remove the pending event since it resulted in changes
+                    ConfigHandler.dispenserPending.remove(locationKey);
+
+                    // Clear any existing dispenserNoChange entries for this location
+                    ConfigHandler.dispenserNoChange.remove(locationKey);
+                }
             }
 
-            ItemStack[] forceState = Queue.peekForceContainer(loggingContainerId);
+            ItemStack[] forceState = peekForceContainer(loggingContainerId);
             if (forceState != null) {
                 newInventory = ItemUtils.getContainerState(forceState);
             }
@@ -116,7 +150,7 @@ public class ContainerLogger {
 
             if (duplicateSuppression && shouldSuppressContainerDuplicate(player, location, oldInventory, newInventory)) {
                 if (forceState != null) {
-                    Queue.pollForceContainer(loggingContainerId);
+                    pollForceContainer(loggingContainerId);
                 }
                 if (capture != null) {
                     capture.accept(new PreparedTransaction(type, faceData, location, new ItemStack[0], new ItemStack[0]));
@@ -147,7 +181,7 @@ public class ContainerLogger {
             }
 
             if (forceState != null) {
-                Queue.pollForceContainer(loggingContainerId);
+                pollForceContainer(loggingContainerId);
             }
             oldList.remove(0);
             ConfigHandler.oldContainer.put(loggingContainerId, oldList);
@@ -163,35 +197,15 @@ public class ContainerLogger {
         }
     }
 
-    public static void recordDispenserUnchanged(Location location) {
-        String key = HopperTransactionUtils.getTransactionId(location);
-        Object[] pendingEvent = ConfigHandler.dispenserPending.remove(key);
-        if (pendingEvent != null) {
-            ConfigHandler.dispenserNoChange.computeIfAbsent(key, unused -> new ConcurrentHashMap<>())
-                    .put((String) pendingEvent[0], System.currentTimeMillis());
-        }
-    }
-
     private static void logContents(ConsumerWriteBatch containerBatch, ConsumerWriteBatch itemBatch, int batchCount, String user, Material type, String faceData, Location location, ItemStack[] removed, ItemStack[] added, Integer preparedTime, boolean clearHopper) {
         if (type != Material.ENDER_CHEST) {
             logTransaction(containerBatch, batchCount, user, type, faceData, removed, ItemTransactionActions.REMOVE, location, preparedTime, clearHopper);
             logTransaction(containerBatch, batchCount, user, type, faceData, added, ItemTransactionActions.ADD, location, preparedTime, clearHopper);
         }
         else {
-            String containerKey = Material.ENDER_CHEST.getKey().toString();
-            if (ConfigHandler.isBlacklisted(user) || ConfigHandler.isFilterBlacklisted(user, containerKey)) {
-                return;
-            }
-            ItemLogger.logTransaction(itemBatch, batchCount, 0, user, location, removed, ItemTransactionActions.REMOVE_ENDER, preparedTime, containerKey);
-            ItemLogger.logTransaction(itemBatch, batchCount, 0, user, location, added, ItemTransactionActions.ADD_ENDER, preparedTime, containerKey);
+            ItemLogger.logTransaction(itemBatch, batchCount, 0, user, location, removed, ItemTransactionActions.REMOVE_ENDER, preparedTime);
+            ItemLogger.logTransaction(itemBatch, batchCount, 0, user, location, added, ItemTransactionActions.ADD_ENDER, preparedTime);
         }
-    }
-
-    public static PreparedTransaction prepareSpecifiedTransaction(Location location, Material type, BlockFace face, ItemStack[] before, ItemStack[] after) {
-        ItemStack[] removed = ItemUtils.getContainerState(before);
-        ItemStack[] added = ItemUtils.getContainerState(after);
-        subtractSharedItems(removed, added);
-        return new PreparedTransaction(type, face == null ? null : face.name(), location, removed, added);
     }
 
     public static final class PreparedTransaction {
@@ -205,7 +219,7 @@ public class ContainerLogger {
         private PreparedTransaction(Material type, String faceData, Location location, ItemStack[] removed, ItemStack[] added) {
             this.type = type;
             this.faceData = faceData;
-            this.location = cloneLocation(location);
+            this.location = location.clone();
             this.time = (int) (System.currentTimeMillis() / 1000L);
             this.removed = ItemUtils.getContainerState(removed);
             this.added = ItemUtils.getContainerState(added);
@@ -216,25 +230,12 @@ public class ContainerLogger {
         }
 
         private void log(ConsumerWriteBatch containerBatch, ConsumerWriteBatch itemBatch, int batchCount, String user, boolean clearHopper) {
-            logContents(containerBatch, itemBatch, batchCount, user, type, faceData, cloneLocation(location), ItemUtils.getContainerState(removed), ItemUtils.getContainerState(added), time, clearHopper);
-        }
-
-        private static Location cloneLocation(Location location) {
-            if (location == null) {
-                return null;
-            }
-            Location cloned = location.clone();
-            return cloned != null ? cloned : location;
+            logContents(containerBatch, itemBatch, batchCount, user, type, faceData, location.clone(), ItemUtils.getContainerState(removed), ItemUtils.getContainerState(added), time, clearHopper);
         }
     }
 
     public static void logEntity(ConsumerWriteBatch preparedStmtContainer, int batchCount, String player, EntitySpawnIdentity identity, EntityContainerTransaction transaction) throws Exception {
-        if (identity == null || transaction == null) {
-            return;
-        }
-        EntityType entityType = transaction.getEntityType();
-        String containerKey = (entityType == null || entityType == EntityType.UNKNOWN) ? null : entityType.getKey().toString();
-        if (ConfigHandler.isBlacklisted(player) || (containerKey != null && ConfigHandler.isFilterBlacklisted(player, containerKey))) {
+        if (identity == null || transaction == null || ConfigHandler.isBlacklisted(player)) {
             return;
         }
 
@@ -248,8 +249,8 @@ public class ContainerLogger {
         subtractSharedItems(oldInventory, newInventory);
         ItemUtils.mergeItems(Material.CHEST, oldInventory);
         ItemUtils.mergeItems(Material.CHEST, newInventory);
-        logEntityTransaction(preparedStmtContainer, batchCount, player, identity, currentLocation, containerKey, oldInventory, ItemTransactionActions.REMOVE);
-        logEntityTransaction(preparedStmtContainer, batchCount, player, identity, currentLocation, containerKey, newInventory, ItemTransactionActions.ADD);
+        logEntityTransaction(preparedStmtContainer, batchCount, player, identity, currentLocation, oldInventory, ItemTransactionActions.REMOVE);
+        logEntityTransaction(preparedStmtContainer, batchCount, player, identity, currentLocation, newInventory, ItemTransactionActions.ADD);
     }
 
     protected static void logTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, Material type, String faceData, ItemStack[] items, int action, Location location) {
@@ -258,45 +259,52 @@ public class ContainerLogger {
 
     private static void logTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, Material type, String faceData, ItemStack[] items, int action, Location location, Integer preparedTime, boolean clearHopper) {
         try {
-            String containerKey = type == null ? null : type.getKey().toString();
-            if (items == null || ConfigHandler.isBlacklisted(user) || (containerKey != null && ConfigHandler.isFilterBlacklisted(user, containerKey))) {
+            if (ConfigHandler.isBlacklisted(user)) {
                 return;
             }
             boolean success = false;
-            for (int slot = 0; slot < items.length; slot++) {
-                ItemStack item = items[slot];
-                Material itemType = item == null ? null : item.getType();
-                if (item == null || item.getAmount() <= 0 || itemType == null || BlockUtils.isAir(itemType)) {
-                    continue;
-                }
-                String itemKey = itemType.getKey().toString();
-                if (ConfigHandler.isFilterBlacklisted(user, itemKey)) {
-                    continue;
-                }
+            int slot = 0;
+            for (ItemStack item : items) {
+                if (item != null) {
+                    if (item.getAmount() > 0 && !BlockUtils.isAir(item.getType())) {
+                        // Object[] metadata = new Object[] { slot, item.getItemMeta() };
+                        if (ConfigHandler.isFilterBlacklisted(user, item.getType().getKey().toString())){
+                            continue;
+                        }
 
-                CoreProtectPreLogEvent event = LoggerPreLog.fire(user, location, CoreProtectPreLogEvent.Action.CONTAINER_TRANSACTION, action, itemType, null, null);
-                if (event == null || (containerKey != null && ConfigHandler.isFilterBlacklisted(event.getUser(), containerKey))
-                        || ConfigHandler.isFilterBlacklisted(event.getUser(), itemKey)) {
-                    continue;
-                }
+                        List<List<Map<String, Object>>> metadata = ItemMetaHandler.serialize(item, type, faceData, slot);
+                        if (metadata.size() == 0) {
+                            metadata = null;
+                        }
 
-                List<List<Map<String, Object>>> metadata = ItemMetaHandler.serialize(item, type, faceData, slot);
-                if (metadata.isEmpty()) {
-                    metadata = null;
+                        CoreProtectPreLogEvent event = new CoreProtectPreLogEvent(user, location, CoreProtectPreLogEvent.Action.CONTAINER_TRANSACTION, action, item.getType(), null, null);
+                        if (Config.getGlobal().API_ENABLED && !Bukkit.isPrimaryThread()) {
+                            CoreProtect.getInstance().getServer().getPluginManager().callEvent(event);
+                        }
+
+                        if (event.isCancelled()) {
+                            return;
+                        }  
+
+
+                        int userId = UserStatement.getId(preparedStmt, event.getUser(), true);
+                        Location eventLocation = event.getLocation();
+                        int wid = WorldUtils.getWorldId(eventLocation.getWorld().getName());
+                        int time = preparedTime == null ? (int) (System.currentTimeMillis() / 1000L) : preparedTime;
+                        int x = eventLocation.getBlockX();
+                        int y = eventLocation.getBlockY();
+                        int z = eventLocation.getBlockZ();
+                        int typeId = MaterialUtils.getBlockId(item.getType().name(), true);
+                        int data = 0;
+                        int amount = item.getAmount();
+                        ContainerStatement.insert(preparedStmt, batchCount, time, userId, wid, x, y, z, typeId, data, amount, metadata, action, 0);
+                        success = true;
+                    }
                 }
-                int userId = UserStatement.getId(preparedStmt, event.getUser(), true);
-                Location eventLocation = event.getLocation();
-                int wid = WorldUtils.getWorldId(eventLocation.getWorld().getName());
-                int time = preparedTime == null ? (int) (System.currentTimeMillis() / 1000L) : preparedTime;
-                int x = eventLocation.getBlockX();
-                int y = eventLocation.getBlockY();
-                int z = eventLocation.getBlockZ();
-                int typeId = MaterialUtils.getBlockId(itemType.name(), true);
-                ContainerStatement.insert(preparedStmt, batchCount, time, userId, wid, x, y, z, typeId, 0, item.getAmount(), metadata, action, 0);
-                success = true;
+                slot++;
             }
 
-            if (clearHopper && success && "#hopper".equals(user)) {
+            if (clearHopper && success && user.equals("#hopper")) {
                 String hopperPush = HopperTransactionUtils.getHopperPushId(location);
                 ConfigHandler.hopperSuccess.remove(hopperPush);
                 ConfigHandler.hopperAbort.remove(hopperPush);
@@ -307,24 +315,15 @@ public class ContainerLogger {
         }
     }
 
-    private static void logEntityTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, EntitySpawnIdentity identity, Location currentLocation, String containerKey, ItemStack[] items, int action) throws Exception {
-        if (items == null) {
-            return;
-        }
-        for (int slot = 0; slot < items.length; slot++) {
-            ItemStack item = items[slot];
-            Material itemType = item == null ? null : item.getType();
-            if (item == null || item.getAmount() <= 0 || itemType == null || BlockUtils.isAir(itemType)) {
+    private static void logEntityTransaction(ConsumerWriteBatch preparedStmt, int batchCount, String user, EntitySpawnIdentity identity, Location currentLocation, ItemStack[] items, int action) throws Exception {
+        int slot = 0;
+        for (ItemStack item : items) {
+            if (item == null || item.getAmount() <= 0 || BlockUtils.isAir(item.getType())) {
+                slot++;
                 continue;
             }
-            String itemKey = itemType.getKey().toString();
-            if (ConfigHandler.isFilterBlacklisted(user, itemKey)) {
-                continue;
-            }
-
-            CoreProtectPreLogEvent event = LoggerPreLog.fire(user, currentLocation, CoreProtectPreLogEvent.Action.CONTAINER_TRANSACTION, action, itemType, null, null);
-            if (event == null || (containerKey != null && ConfigHandler.isFilterBlacklisted(event.getUser(), containerKey))
-                    || ConfigHandler.isFilterBlacklisted(event.getUser(), itemKey)) {
+            if (ConfigHandler.isFilterBlacklisted(user, item.getType().getKey().toString())) {
+                slot++;
                 continue;
             }
 
@@ -332,12 +331,22 @@ public class ContainerLogger {
             if (metadata.isEmpty()) {
                 metadata = null;
             }
+
+            Location initialEventLocation = currentLocation.clone();
+            CoreProtectPreLogEvent event = new CoreProtectPreLogEvent(user, initialEventLocation.clone(), CoreProtectPreLogEvent.Action.CONTAINER_TRANSACTION, action, item.getType(), null, null);
+            if (Config.getGlobal().API_ENABLED && !Bukkit.isPrimaryThread()) {
+                CoreProtect.getInstance().getServer().getPluginManager().callEvent(event);
+            }
+            if (event.isCancelled()) {
+                return;
+            }
+
             int wid = identity.getOriginalWorldId();
             int x = identity.getOriginalX();
             int y = identity.getOriginalY();
             int z = identity.getOriginalZ();
             Location loggedLocation = event.getLocation();
-            if (!LoggerPreLog.samePosition(currentLocation, loggedLocation)) {
+            if (!samePosition(initialEventLocation, loggedLocation)) {
                 wid = WorldUtils.getWorldId(loggedLocation.getWorld().getName());
                 x = loggedLocation.getBlockX();
                 y = loggedLocation.getBlockY();
@@ -346,9 +355,14 @@ public class ContainerLogger {
 
             int userId = UserStatement.getId(preparedStmt, event.getUser(), true);
             int time = (int) (System.currentTimeMillis() / 1000L);
-            int typeId = MaterialUtils.getBlockId(itemType.name(), true);
+            int typeId = MaterialUtils.getBlockId(item.getType().name(), true);
             ContainerStatement.insertEntity(preparedStmt, batchCount, time, userId, identity.getRowId(), wid, x, y, z, typeId, 0, item.getAmount(), metadata, action, 0);
+            slot++;
         }
+    }
+
+    private static boolean samePosition(Location first, Location second) {
+        return first != null && second != null && first.getWorld() != null && second.getWorld() != null && first.getWorld().getUID().equals(second.getWorld().getUID()) && Double.compare(first.getX(), second.getX()) == 0 && Double.compare(first.getY(), second.getY()) == 0 && Double.compare(first.getZ(), second.getZ()) == 0;
     }
 
     private static void subtractSharedItems(ItemStack[] oldInventory, ItemStack[] newInventory) {
@@ -370,17 +384,20 @@ public class ContainerLogger {
             return false;
         }
 
-        long oldSignature = getContainerStateSignature(oldInventory);
-        long newSignature = getContainerStateSignature(newInventory);
-        if ("#dispenser".equals(user) && Long.compareUnsigned(oldSignature, newSignature) > 0) {
-            long swap = oldSignature;
-            oldSignature = newSignature;
-            newSignature = swap;
+        String oldSignature = getContainerStateSignature(oldInventory);
+        String newSignature = getContainerStateSignature(newInventory);
+        String transitionSignature = oldSignature + ">" + newSignature;
+        if ("#dispenser".equals(user)) {
+            if (oldSignature.compareTo(newSignature) <= 0) {
+                transitionSignature = oldSignature + "<>" + newSignature;
+            }
+            else {
+                transitionSignature = newSignature + "<>" + oldSignature;
+            }
         }
 
         int threshold = getContainerDuplicateThreshold(user);
-        String signature = HopperTransactionUtils.getTransactionId(location) + "." + user + "."
-                + Long.toUnsignedString(oldSignature, 16) + ">" + Long.toUnsignedString(newSignature, 16);
+        String signature = location.getWorld().getUID().toString() + "." + location.getBlockX() + "." + location.getBlockY() + "." + location.getBlockZ() + "." + user + "." + transitionSignature;
         return CacheHandler.shouldSuppressRepeat(CacheHandler.containerDuplicateCache, signature, threshold, CONTAINER_DUPLICATE_WINDOW_SECONDS);
     }
 
@@ -391,28 +408,36 @@ public class ContainerLogger {
         return CONTAINER_DUPLICATE_THRESHOLD_DROPPER;
     }
 
-    static long getContainerStateSignature(ItemStack[] inventory) {
-        if (inventory == null) {
-            return 0L;
+    private static String getContainerStateSignature(ItemStack[] inventory) {
+        if (inventory == null || inventory.length == 0) {
+            return "-";
         }
 
-        long signature = 0L;
-        for (ItemStack item : inventory) {
-            if (item == null || item.getAmount() <= 0 || BlockUtils.isAir(item.getType())) {
+        Map<String, Integer> itemCounts = new HashMap<>();
+        for (ItemStack itemStack : inventory) {
+            if (itemStack == null || itemStack.getAmount() <= 0 || BlockUtils.isAir(itemStack.getType())) {
                 continue;
             }
 
-            int metadataHash = item.hasItemMeta() ? Objects.hashCode(item.getItemMeta()) : 0;
-            long identity = (long) item.getType().ordinal() << Integer.SIZE | Integer.toUnsignedLong(metadataHash);
-            signature += mixItemIdentity(identity) * item.getAmount();
+            ItemStack normalized = itemStack.clone();
+            normalized.setAmount(1);
+            String key = normalized.toString();
+            itemCounts.merge(key, itemStack.getAmount(), Integer::sum);
         }
-        return signature;
-    }
 
-    private static long mixItemIdentity(long value) {
-        value = (value ^ (value >>> 33)) * 0xff51afd7ed558ccdL;
-        value = (value ^ (value >>> 33)) * 0xc4ceb9fe1a85ec53L;
-        return value ^ (value >>> 33);
+        if (itemCounts.isEmpty()) {
+            return "-";
+        }
+
+        StringBuilder builder = new StringBuilder();
+        for (Map.Entry<String, Integer> entry : new TreeMap<>(itemCounts).entrySet()) {
+            if (builder.length() > 0) {
+                builder.append('|');
+            }
+            builder.append(entry.getKey()).append('*').append(entry.getValue());
+        }
+
+        return Integer.toHexString(builder.toString().hashCode());
     }
 
 }

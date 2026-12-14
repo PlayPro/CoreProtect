@@ -3,8 +3,11 @@ package net.coreprotect.listener.player;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -14,29 +17,28 @@ import org.bukkit.block.BlockState;
 import org.bukkit.block.DoubleChest;
 import org.bukkit.block.Hopper;
 import org.bukkit.entity.Entity;
-import org.bukkit.entity.EntityType;
-import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryMoveItemEvent;
 import org.bukkit.event.inventory.InventoryPickupItemEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.BlockInventoryHolder;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 
 import net.coreprotect.CoreProtect;
+import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Queue;
-import net.coreprotect.database.logger.ContainerLogger;
 import net.coreprotect.model.BlockGroup;
 import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.thread.Scheduler;
@@ -48,8 +50,9 @@ import net.coreprotect.utility.Validate;
 import us.lynuxcraft.deadsilenceiv.advancedchests.AdvancedChestsAPI;
 import us.lynuxcraft.deadsilenceiv.advancedchests.chest.AdvancedChest;
 
-public final class InventoryChangeListener implements Listener {
+public final class InventoryChangeListener extends Queue implements Listener {
 
+    private static final ConcurrentHashMap<String, String> inventoryProcessing = new ConcurrentHashMap<>();
     private static final Map<UUID, PendingEntityContainerTransaction> pendingEntityTransactions = new HashMap<>();
 
     public static boolean inventoryTransaction(String user, Location location, ItemStack[] inventoryData) {
@@ -60,53 +63,17 @@ public final class InventoryChangeListener implements Listener {
     }
 
     public static boolean inventoryTransaction(String user, BlockState blockState, ItemStack[] inventoryData) {
-        return inventoryTransaction(user, blockState, inventoryData, null);
-    }
-
-    public static boolean inventoryTransaction(String user, BlockState blockState, ItemStack[] inventoryData, ItemStack extraAdded) {
         if (user != null && blockState != null) {
             if (user.length() > 0) {
                 Material type = blockState.getType();
 
                 if (BlockGroup.CONTAINERS.contains(type) && blockState instanceof InventoryHolder) {
                     InventoryHolder inventoryHolder = (InventoryHolder) blockState;
-                    return onInventoryInteract(user, inventoryHolder.getInventory(), inventoryData, null, blockState.getLocation(), false, extraAdded);
+                    return onInventoryInteract(user, inventoryHolder.getInventory(), inventoryData, null, blockState.getLocation(), false);
                 }
             }
         }
         return false;
-    }
-
-    public static void queueContainerSnapshots(String user, Location location, Material type, ItemStack[] before, ItemStack[] after) {
-        if (user == null || user.isEmpty() || location == null || location.getWorld() == null || type == null || before == null || after == null
-                || !Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS || ItemUtils.compareContainers(before, after)) {
-            return;
-        }
-
-        Location capturedLocation = location.clone();
-        ItemStack[] capturedBefore = ItemUtils.getContainerState(before);
-        ItemStack[] capturedAfter = ItemUtils.getContainerState(after);
-        if (type != Material.ENDER_CHEST) {
-            HopperPullListener.flushPendingPull(capturedLocation, capturedBefore);
-        }
-        publishCapturedContainer(user, capturedLocation, type, capturedBefore, capturedAfter);
-    }
-
-    static void publishCapturedContainer(String user, Location location, Material type, ItemStack[] before, ItemStack[] after) {
-        publishCapturedContainer(user, location, type, before, after, null);
-    }
-
-    static void publishCapturedContainer(String user, Location location, Material type, ItemStack[] before, ItemStack[] after, Player owner) {
-        if (after == null) {
-            return;
-        }
-        if (ItemUtils.compareContainers(before, after)) {
-            if (("#dispenser".equals(user) || "#dropper".equals(user)) && Config.getConfig(location.getWorld()).DUPLICATE_SUPPRESSION) {
-                ContainerLogger.recordDispenserUnchanged(location);
-            }
-            return;
-        }
-        ContainerTransactionDispatcher.submit(user, type, location, () -> ContainerTransactionDispatcher.queueSnapshot(user, type, location, before, after, owner));
     }
 
     public static void queueContainerBreak(String user, Location location, Material type, ItemStack[] contents) {
@@ -117,10 +84,10 @@ public final class InventoryChangeListener implements Listener {
         Location capturedLocation = location.clone();
         Location boundaryLocation = getCanonicalContainerLocation(location);
         ItemStack[] capturedContents = ItemUtils.getContainerState(contents);
-        String transactionId = HopperTransactionUtils.getTransactionId(boundaryLocation);
-        ContainerCapture.finishAt(boundaryLocation);
-        HopperPullListener.flushPendingPull(boundaryLocation);
-        ContainerTransactionDispatcher.submitBoundary(boundaryLocation, () -> HopperTransactionUtils.synchronizeTransaction(transactionId, () -> {
+        String transactionId = HopperTransactionUtils.getTransactionId(capturedLocation);
+        HopperPullListener.flushPendingPull(boundaryLocation, null, capturedContents);
+        ContainerTransactionDispatcher.submit(boundaryLocation, () -> HopperTransactionUtils.synchronizeTransaction(transactionId, () -> {
+            setForceContainer(HopperTransactionUtils.getLoggingId(user, capturedLocation), ItemUtils.getContainerState(capturedContents));
             Queue.queueContainerBreak(user, capturedLocation, type, capturedContents);
         }));
     }
@@ -130,10 +97,7 @@ public final class InventoryChangeListener implements Listener {
             return;
         }
 
-        Location canonical = getCanonicalContainerLocation(location);
-        ContainerCapture.finishAt(canonical);
-        HopperPullListener.flushPendingPull(canonical, ItemUtils.getContainerState(contents));
-        ContainerTransactionDispatcher.submitBoundary(canonical, null);
+        HopperPullListener.flushPendingPull(getCanonicalContainerLocation(location), null, ItemUtils.getContainerState(contents));
     }
 
     public static void flushPendingContainer(Inventory inventory, Location location) {
@@ -142,33 +106,19 @@ public final class InventoryChangeListener implements Listener {
         }
 
         Location inventoryLocation = inventory.getLocation();
-        Location canonical = inventoryLocation == null ? location : inventoryLocation;
-        ContainerCapture.finishAt(canonical);
-        HopperPullListener.flushPendingPull(canonical, inventory);
-        ContainerTransactionDispatcher.submitBoundary(canonical, null);
+        HopperPullListener.flushPendingPull(inventoryLocation == null ? location : inventoryLocation, inventory);
     }
 
     public static void flushPendingTransactionsForShutdown() {
-        ContainerCapture.finishForShutdown();
         HopperPullListener.flushPendingPullsForShutdown();
         ContainerTransactionDispatcher.drainForShutdown();
     }
 
-    public static void flushCapturedContainerTransactions(Location location) {
-        if (location != null && location.getWorld() != null) {
-            ContainerTransactionDispatcher.flushContainerBatch(location);
-        }
-    }
-
     static boolean onInventoryInteract(String user, final Inventory inventory, ItemStack[] inventoryData, Material containerType, Location location, boolean aSync) {
-        return onInventoryInteract(user, inventory, inventoryData, containerType, location, aSync, null);
-    }
-
-    static boolean onInventoryInteract(String user, final Inventory inventory, ItemStack[] inventoryData, Material containerType, Location location, boolean aSync, ItemStack extraAdded) {
         if (inventory != null && location != null) {
             World world = location.getWorld();
 
-            if (Config.getConfig(world).CONTAINER_TRANSACTIONS) {
+            if (Config.getConfig(world).ITEM_TRANSACTIONS) {
                 Material type = Material.CHEST;
                 Location playerLocation = null;
 
@@ -203,7 +153,6 @@ public final class InventoryChangeListener implements Listener {
                     }
                     else if (inventoryHolder instanceof DoubleChest) {
                         DoubleChest state = (DoubleChest) inventoryHolder;
-                        type = resolveContainerType(state);
                         playerLocation = state.getLocation();
                     }
                 }
@@ -220,12 +169,10 @@ public final class InventoryChangeListener implements Listener {
                     Location capturedLocation = playerLocation.clone();
                     Material capturedType = type;
                     if (capturedType != Material.ENDER_CHEST) {
-                        HopperPullListener.flushPendingPull(capturedLocation, capturedState);
+                        HopperPullListener.flushPendingPull(capturedLocation, inventory, capturedState);
                     }
-                    if (extraAdded != null) {
-                        return ContainerCapture.begin(user, capturedType, capturedLocation, inventory, capturedState, null, extraAdded);
-                    }
-                    return ContainerCapture.begin(user, capturedType, capturedLocation, inventory, capturedState, null);
+                    ContainerTransactionDispatcher.submit(user, capturedType, capturedLocation, () -> queueContainerTransaction(user, capturedLocation, capturedType, inventory, capturedState, null, null));
+                    return true;
                 }
             }
         }
@@ -233,56 +180,100 @@ public final class InventoryChangeListener implements Listener {
         return false;
     }
 
-    static void queueContainerTransaction(String user, Location location, Material type, ItemStack[] before, ItemStack[] after) {
-        String transactionId = HopperTransactionUtils.getTransactionId(user, type, location);
-        HopperTransactionUtils.synchronizeTransaction(transactionId, () -> {
-            String viewerGroupId = HopperTransactionUtils.getViewerGroupId(user, type, location);
-            String loggingId = HopperTransactionUtils.getLoggingId(user, type, location);
-            List<ItemStack[]> baselines = ConfigHandler.oldContainer.computeIfAbsent(loggingId, key -> new ArrayList<>());
-            boolean first = baselines.isEmpty();
-            if (first) {
-                Queue.removeForceContainer(loggingId);
-                ConfigHandler.addOldContainerViewer(viewerGroupId, loggingId);
-            }
-            ItemStack[] previous = first ? null : baselines.get(baselines.size() - 1);
-            ItemStack[] oldSnapshot = ItemUtils.getSharedContainerState(before, previous);
-            ItemStack[] afterSnapshot = ItemUtils.getSharedContainerState(after, oldSnapshot);
-            baselines.add(oldSnapshot);
-            Queue.addForceContainer(loggingId, afterSnapshot);
-            if (type != Material.ENDER_CHEST) {
-                HopperTransactionUtils.registerSnapshot(transactionId, loggingId, first);
-            }
-            Queue.queueContainerTransaction(user, location, type, afterSnapshot, Queue.getChestId(loggingId));
-        });
+    private static boolean queueContainerTransaction(String user, Location playerLocation, Material type, Object inventory, ItemStack[] inventoryData, ItemStack[] forceInventoryData, ItemStack batchItem) {
+        String transactingChestId = HopperTransactionUtils.getTransactionId(user, type, playerLocation);
+        return HopperTransactionUtils.synchronizeTransaction(transactingChestId,
+                () -> queueContainerTransactionLocked(user, playerLocation, type, inventory, inventoryData, forceInventoryData, batchItem, transactingChestId));
     }
 
-    static Material resolveContainerType(InventoryHolder holder) {
-        if (holder instanceof BlockState) {
-            Material type = ((BlockState) holder).getType();
-            if (type != null) {
-                return type;
-            }
-        }
-        else if (holder instanceof DoubleChest) {
-            InventoryHolder leftSide = ((DoubleChest) holder).getLeftSide();
-            if (leftSide instanceof BlockState) {
-                Material type = ((BlockState) leftSide).getType();
-                if (type != null) {
-                    return type;
+    private static boolean queueContainerTransactionLocked(String user, Location playerLocation, Material type, Object inventory, ItemStack[] inventoryData, ItemStack[] forceInventoryData, ItemStack batchItem,
+            String transactingChestId) {
+        String viewerGroupId = HopperTransactionUtils.getViewerGroupId(user, type, playerLocation);
+        String loggingChestId = HopperTransactionUtils.getLoggingId(user, type, playerLocation);
+        Set<String> locationViewers = ConfigHandler.oldContainerViewers.get(viewerGroupId);
+        if (locationViewers != null) {
+            for (String loggingChestIdViewer : locationViewers) {
+                if (loggingChestIdViewer.equals(loggingChestId)) {
+                    continue;
+                }
+
+                List<ItemStack[]> viewerOldList = ConfigHandler.oldContainer.get(loggingChestIdViewer);
+                if (viewerOldList != null) { // viewer has pending consumer item
+                    int sizeOld = viewerOldList.size();
+                    int forceSize = getForceContainerSize(loggingChestIdViewer);
+
+                    if (forceSize < sizeOld) {
+                        ItemStack[] containerState = ItemUtils.getContainerState(inventoryData);
+
+                        if (type != Material.ENDER_CHEST) {
+                            long snapshotMark = HopperTransactionUtils.getSnapshotMark(transactingChestId, loggingChestIdViewer, forceSize);
+                            containerState = HopperTransactionUtils.applyPendingChanges(containerState, transactingChestId, snapshotMark);
+                        }
+
+                        ItemStack[] previousState = viewerOldList.get(forceSize);
+                        addForceContainer(loggingChestIdViewer, ItemUtils.getSharedContainerState(containerState, previousState));
+                    }
                 }
             }
         }
-        return Material.CHEST;
-    }
 
-    static void queueHopperInventoryChange(String user, Location location, ItemStack[] before, ItemStack[] after) {
-        queueHopperInventoryChange(user, location, Material.CHEST, before, after);
-    }
-
-    static void queueHopperInventoryChange(String user, Location location, Material type, ItemStack[] before, ItemStack[] after) {
-        if (Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS && !ItemUtils.compareContainers(before, after)) {
-            ContainerTransactionDispatcher.queueSnapshot(user, type == null ? Material.CHEST : type, location, before, after);
+        if (forceInventoryData == null && batchItem != null && HopperTransactionUtils.shouldForceBatchBoundary(transactingChestId, loggingChestId, batchItem)) {
+            forceInventoryData = inventoryData;
         }
+        List<ItemStack[]> existingOldList = ConfigHandler.oldContainer.get(loggingChestId);
+        ItemStack[] previousState = existingOldList == null || existingOldList.isEmpty() ? null : existingOldList.get(existingOldList.size() - 1);
+        ItemStack[] oldState = null;
+        ItemStack[] forceState = null;
+        if (forceInventoryData != null) {
+            oldState = ItemUtils.getSharedContainerState(inventoryData, previousState);
+            forceState = forceInventoryData == inventoryData ? oldState : ItemUtils.getSharedContainerState(forceInventoryData, oldState);
+            addForceContainer(loggingChestId, forceState);
+        }
+
+        int chestId = getChestId(loggingChestId);
+        if (chestId > 0) {
+            int forceSize = getForceContainerSize(loggingChestId);
+            if (forceSize > 0) {
+                List<ItemStack[]> list = ConfigHandler.oldContainer.get(loggingChestId);
+
+                if (list != null && list.size() <= forceSize) {
+                    if (oldState == null) {
+                        oldState = ItemUtils.getSharedContainerState(inventoryData, previousState);
+                    }
+                    list.add(oldState);
+                    ConfigHandler.oldContainer.put(loggingChestId, list);
+                    if (type != Material.ENDER_CHEST) {
+                        HopperTransactionUtils.registerSnapshot(transactingChestId, loggingChestId, false);
+                    }
+                }
+            }
+        }
+        else {
+            List<ItemStack[]> list = new ArrayList<>();
+            if (oldState == null) {
+                oldState = ItemUtils.getSharedContainerState(inventoryData, previousState);
+            }
+            list.add(oldState);
+            ConfigHandler.oldContainer.put(loggingChestId, list);
+            ConfigHandler.addOldContainerViewer(viewerGroupId, loggingChestId);
+            if (type != Material.ENDER_CHEST) {
+                HopperTransactionUtils.registerSnapshot(transactingChestId, loggingChestId, true);
+            }
+        }
+
+        Queue.queueContainerTransaction(user, playerLocation, type, inventory, chestId);
+        return true;
+    }
+
+    static boolean onHopperInventoryInteract(String user, Inventory inventory, ItemStack[] inventoryData, Location location, ItemStack movedItem) {
+        if (inventory == null || location == null) {
+            return false;
+        }
+        if (!Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS) {
+            return false;
+        }
+
+        return queueContainerTransaction(user, location, Material.CHEST, inventory, inventoryData, null, movedItem);
     }
 
     static void onInventoryInteractAsync(Player player, Inventory inventory, boolean enderChest) {
@@ -290,8 +281,7 @@ public final class InventoryChangeListener implements Listener {
             return;
         }
 
-        InventoryHolder holder = PaperAdapter.ADAPTER.getHolder(inventory, false);
-        Entity entityContainer = getTrackedEntityContainer(holder);
+        Entity entityContainer = getTrackedEntityContainer(PaperAdapter.ADAPTER.getHolder(inventory, false));
         if (entityContainer != null) {
             captureEntityContainerTransaction(player.getName(), entityContainer, inventory);
             return;
@@ -319,7 +309,7 @@ public final class InventoryChangeListener implements Listener {
             return;
         }
 
-        if (!Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS) {
+        if (!Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS) {
             return;
         }
 
@@ -331,11 +321,25 @@ public final class InventoryChangeListener implements Listener {
         Location inventoryLocation = location.clone();
         ItemStack[] containerState = ItemUtils.getContainerState(inventory.getContents());
         if (!enderChest) {
-            HopperPullListener.flushPendingPull(inventoryLocation, containerState);
+            HopperPullListener.flushPendingPull(inventoryLocation, inventory, containerState);
         }
 
-        Material containerType = enderChest ? Material.ENDER_CHEST : resolveContainerType(holder);
-        ContainerCapture.begin(user, containerType, inventoryLocation, inventory, containerState, enderChest ? player : null);
+        Material containerType = enderChest ? Material.ENDER_CHEST : Material.CHEST;
+        String viewerGroupId = HopperTransactionUtils.getViewerGroupId(user, containerType, inventoryLocation);
+        String loggingChestId = HopperTransactionUtils.getLoggingId(user, containerType, inventoryLocation);
+        if (loggingChestId.equals(inventoryProcessing.put(viewerGroupId, loggingChestId))) {
+            return;
+        }
+
+        ContainerTransactionDispatcher.submit(user, containerType, inventoryLocation, () -> {
+            inventoryProcessing.remove(viewerGroupId, loggingChestId);
+            try {
+                queueContainerTransaction(user, inventoryLocation, containerType, inventory, containerState, null, null);
+            }
+            catch (Exception e) {
+                ErrorReporter.report(e);
+            }
+        });
     }
 
     public static void flushEntityContainer(Entity entity) {
@@ -383,7 +387,7 @@ public final class InventoryChangeListener implements Listener {
     }
 
     private static void captureEntityContainerTransaction(String user, Entity entity, Inventory inventory) {
-        if (!Config.getConfig(entity.getWorld()).CONTAINER_TRANSACTIONS) {
+        if (!Config.getConfig(entity.getWorld()).ITEM_TRANSACTIONS) {
             return;
         }
 
@@ -471,14 +475,9 @@ public final class InventoryChangeListener implements Listener {
         if (oldContents == null || newContents == null || ItemUtils.compareContainers(oldContents, newContents)) {
             return;
         }
-        EntityType entityType = entity.getType();
-        String containerKey = (entityType == null || entityType == EntityType.UNKNOWN) ? null : entityType.getKey().toString();
-        if (ConfigHandler.isBlacklisted(user) || (containerKey != null && ConfigHandler.isFilterBlacklisted(user, containerKey))) {
-            return;
-        }
         Location currentLocation = entity.getLocation();
         EntitySpawnTracking.checkpoint(entity, currentLocation);
-        Queue.queueEntityContainerTransaction(user, entity.getUniqueId(), entityType, currentLocation, oldContents, newContents);
+        Queue.queueEntityContainerTransaction(user, entity.getUniqueId(), currentLocation, oldContents, newContents);
     }
 
     private static Entity getTrackedEntityContainer(InventoryHolder holder) {
@@ -491,7 +490,7 @@ public final class InventoryChangeListener implements Listener {
     }
 
     private static boolean isSupportedContainer(InventoryHolder holder) {
-        return Validate.isContainer(holder) || getTrackedEntityContainer(holder) != null;
+        return holder instanceof BlockInventoryHolder || holder instanceof DoubleChest || getTrackedEntityContainer(holder) != null;
     }
 
     private static final class PendingEntityContainerTransaction {
@@ -527,19 +526,120 @@ public final class InventoryChangeListener implements Listener {
         }
     }
 
+    /**
+     * Checks for anvil operations to properly track enchanted item results
+     * 
+     * @param event
+     *            The inventory click event
+     * @return true if this was an anvil result operation that was handled, false otherwise
+     */
+    private boolean checkAnvilOperation(InventoryClickEvent event) {
+        if (event.getInventory().getType() != InventoryType.ANVIL) {
+            return false;
+        }
+
+        // Only process result slot clicks in anvils (slot 2)
+        if (event.getRawSlot() != 2) {
+            return false;
+        }
+
+        // Ensure we have a valid player and item
+        Player player = (Player) event.getWhoClicked();
+        ItemStack resultItem = event.getCurrentItem();
+        if (resultItem == null || resultItem.getType() == Material.AIR) {
+            return false;
+        }
+
+        // Get the input items (slots 0 and 1 in the anvil)
+        ItemStack firstItem = event.getInventory().getItem(0);
+        ItemStack secondItem = event.getInventory().getItem(1);
+
+        if (firstItem == null || secondItem == null) {
+            return false;
+        }
+
+        // Process the enchantment operation
+        Location location = player.getLocation();
+        String loggingItemId = player.getName().toLowerCase(Locale.ROOT) + "." + location.getBlockX() + "." + location.getBlockY() + "." + location.getBlockZ();
+
+        // Log the input items as removed
+        addPendingItems(ConfigHandler.itemsDestroy, loggingItemId, firstItem.clone(), secondItem.clone());
+
+        // Log the output item as created
+        int itemId = addPendingItems(ConfigHandler.itemsCreate, loggingItemId, resultItem.clone());
+
+        int time = (int) (System.currentTimeMillis() / 1000L) + 1;
+        Queue.queueItemTransaction(player.getName(), location.clone(), time, 0, itemId);
+
+        return true;
+    }
+
+    private boolean checkCrafterSlotChange(InventoryClickEvent event) {
+        // Check if the clicked inventory is a crafter
+        if (!BukkitAdapter.ADAPTER.isCrafter(event.getInventory().getType())) {
+            return false;
+        }
+
+        // Check that the Action is NOTHING
+        if (event.getAction() != InventoryAction.NOTHING) {
+            return false;
+        }
+
+        // Check if the clicked slot is one of the crafter slots
+        if (event.getRawSlot() < 0 || event.getRawSlot() > 8) {
+            return false;
+        }
+
+        // Check that the click type is not a middle click
+        if (!(event.getClick() == ClickType.LEFT || event.getClick() == ClickType.RIGHT)) {
+            return false;
+        }
+
+        // Gather other necessary information
+        Player player = (Player) event.getWhoClicked();
+        Inventory inventory = event.getInventory();
+
+        Location location = null;
+        try {
+            location = inventory.getLocation();
+        }
+        catch (Exception e) {
+            return false;
+        }
+
+        if (location == null) {
+            return false;
+        }
+
+        Block block = location.getBlock();
+        BlockState blockState = block.getState();
+
+        Queue.queueBlockPlace(player.getName(), blockState, block.getType(), blockState, block.getType(), -1, 0, blockState.getBlockData().getAsString());
+        return true;
+    }
+
     @EventHandler(priority = EventPriority.LOWEST)
     protected void onInventoryClick(InventoryClickEvent event) {
         InventoryAction inventoryAction = event.getAction();
+
+        if (checkCrafterSlotChange(event)) {
+            return;
+        }
 
         if (inventoryAction == InventoryAction.NOTHING) {
             return;
         }
 
-        Inventory inventory;
-        if (inventoryAction == InventoryAction.MOVE_TO_OTHER_INVENTORY || inventoryAction == InventoryAction.COLLECT_TO_CURSOR || inventoryAction == InventoryAction.UNKNOWN) {
-            inventory = event.getInventory();
+        // Check if this is an anvil operation first
+        if (checkAnvilOperation(event)) {
+            return;
         }
-        else {
+
+        boolean enderChest = false;
+        boolean advancedChest;
+        if (inventoryAction != InventoryAction.MOVE_TO_OTHER_INVENTORY && inventoryAction != InventoryAction.COLLECT_TO_CURSOR && inventoryAction != InventoryAction.UNKNOWN) {
+            // Perform this check to prevent triggering onInventoryInteractAsync when a user is just clicking items in their own inventory
+            Inventory inventory = null;
             try {
                 try {
                     inventory = event.getView().getInventory(event.getRawSlot());
@@ -551,64 +651,67 @@ public final class InventoryChangeListener implements Listener {
             catch (Exception e) {
                 return;
             }
+            if (inventory == null) {
+                return;
+            }
+
+            InventoryHolder inventoryHolder = PaperAdapter.ADAPTER.getHolder(inventory, false);
+            enderChest = inventory.equals(event.getWhoClicked().getEnderChest());
+            advancedChest = isAdvancedChest(inventory);
+            if (!isSupportedContainer(inventoryHolder) && !enderChest && !advancedChest) {
+                return;
+            }
+            if (advancedChest && event.getSlot() > inventory.getSize() - 10) {
+                return;
+            }
+        }
+        else {
+            // Perform standard inventory holder check on primary inventory
+            Inventory inventory = event.getInventory();
+            if (inventory == null) {
+                return;
+            }
+
+            InventoryHolder inventoryHolder = PaperAdapter.ADAPTER.getHolder(inventory, false);
+            enderChest = inventory.equals(event.getWhoClicked().getEnderChest());
+            advancedChest = isAdvancedChest(inventory);
+            if (!isSupportedContainer(inventoryHolder) && !enderChest && !advancedChest) {
+                return;
+            }
+            if (advancedChest && event.getSlot() > inventory.getSize() - 10) {
+                return;
+            }
         }
 
-        HumanEntity viewer = event.getWhoClicked();
-        if (inventory == null || !(viewer instanceof Player)) {
-            return;
-        }
-
-        Player player = (Player) viewer;
-        InventoryHolder inventoryHolder = PaperAdapter.ADAPTER.getHolder(inventory, false);
-        boolean enderChest = inventory.equals(player.getEnderChest());
-        boolean advancedChest = isAdvancedChest(inventory);
-        if (!isSupportedContainer(inventoryHolder) && !enderChest && !advancedChest) {
-            return;
-        }
-        if (advancedChest && event.getSlot() > inventory.getSize() - 10) {
-            return;
-        }
+        Player player = (Player) event.getWhoClicked();
         onInventoryInteractAsync(player, event.getInventory(), enderChest);
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     protected void onInventoryDragEvent(InventoryDragEvent event) {
+        boolean movedItem = false;
+        boolean enderChest = false;
+
         Inventory inventory = event.getInventory();
         if (inventory == null) {
             return;
         }
-        int topSize = inventory.getSize();
-        if (event.getRawSlots().stream().noneMatch(slot -> slot >= 0 && slot < topSize)) {
-            return;
-        }
-        HumanEntity viewer = event.getWhoClicked();
-        if (!(viewer instanceof Player)) {
-            return;
-        }
-
-        Player player = (Player) viewer;
         InventoryHolder inventoryHolder = PaperAdapter.ADAPTER.getHolder(inventory, false);
-        boolean enderChest = inventory.equals(player.getEnderChest());
-        if (!enderChest && inventoryHolder != null && inventoryHolder.equals(player)) {
+        if (inventoryHolder != null && inventoryHolder.equals(event.getWhoClicked())) {
             return;
         }
 
+        enderChest = inventory.equals(event.getWhoClicked().getEnderChest());
         if (isSupportedContainer(inventoryHolder) || enderChest || isAdvancedChest(inventory)) {
-            onInventoryInteractAsync(player, inventory, enderChest);
+            movedItem = true;
         }
-    }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    protected void onInventoryClose(InventoryCloseEvent event) {
-        HumanEntity viewer = event.getPlayer();
-        if (viewer instanceof Player) {
-            ContainerCapture.finishEnderChest((Player) viewer, event.getInventory());
+        if (!movedItem) {
+            return;
         }
-    }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    protected void onPlayerQuit(PlayerQuitEvent event) {
-        ContainerCapture.finishEnderChest(event.getPlayer());
+        Player player = (Player) event.getWhoClicked();
+        onInventoryInteractAsync(player, event.getInventory(), enderChest);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -638,7 +741,7 @@ public final class InventoryChangeListener implements Listener {
         }
 
         boolean hopperTransactions = Config.getConfig(location.getWorld()).HOPPER_TRANSACTIONS;
-        if (!hopperTransactions && !Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS) {
+        if (!hopperTransactions && !Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS) {
             return;
         }
 
@@ -649,56 +752,33 @@ public final class InventoryChangeListener implements Listener {
             return;
         }
 
-        if (!hopperTransactions || Validate.isHopper(sourceHolder) && Validate.isHopper(destinationHolder)) {
-            recordUnloggedInventoryMove(location, sourceHolder, event.getDestination(), destinationHolder, event.getItem());
-            return;
-        }
-
-        if (Validate.isHopper(destinationHolder) && Validate.isContainer(sourceHolder)) {
-            HopperPullListener.processHopperPull(location, "#hopper", sourceHolder, destinationHolder, event.getItem());
-        }
-        else if (Validate.isHopper(sourceHolder) && Validate.isContainer(destinationHolder)) {
-            HopperPushListener.processHopperPush(location, "#hopper", sourceHolder, destinationHolder, event.getItem());
-        }
-        else if (Validate.isDropper(sourceHolder) && Validate.isContainer(destinationHolder)) {
-            HopperPullListener.processHopperPull(location, "#dropper", sourceHolder, destinationHolder, event.getItem());
-            HopperPushListener.processHopperPush(location, "#dropper", sourceHolder, destinationHolder, event.getItem());
-        }
-    }
-
-    private static void recordUnloggedInventoryMove(Location sourceLocation, InventoryHolder sourceHolder, Inventory destination,
-            InventoryHolder destinationHolder, ItemStack item) {
-        if (!Validate.isContainer(sourceHolder) || !Validate.isContainer(destinationHolder) || item == null || item.getAmount() <= 0
-                || item.getType() == Material.AIR) {
-            return;
-        }
-        Location destinationLocation = getInventoryLocation(destination, destinationHolder);
-        if (destinationLocation == null || destinationLocation.getWorld() == null) {
-            return;
-        }
-        String sourceId = HopperTransactionUtils.getTransactionId(sourceLocation);
-        String destinationId = HopperTransactionUtils.getTransactionId(destinationLocation);
-        if (!HopperTransactionUtils.hasTransaction(sourceId) && !HopperTransactionUtils.hasTransaction(destinationId)) {
-            return;
-        }
-        ItemStack[] before = ItemUtils.getContainerState(destination.getContents());
-        ItemStack[] after = addPickedItem(before, item, destination.getMaxStackSize());
-        if (after != null) {
-            ItemStack transferred = item.clone();
-            transferred.setAmount(inventorySize(after) - inventorySize(before));
-            HopperTransactionUtils.recordItemRemoved(sourceId, transferred);
-            HopperTransactionUtils.recordItemAdded(destinationId, transferred);
-        }
-    }
-
-    private static int inventorySize(ItemStack[] contents) {
-        int amount = 0;
-        for (ItemStack item : contents) {
-            if (item != null && item.getType() != Material.AIR) {
-                amount += Math.max(0, item.getAmount());
+        if (hopperTransactions) {
+            if (Validate.isHopper(destinationHolder) && (Validate.isContainer(sourceHolder) && !Validate.isHopper(sourceHolder))) {
+                HopperPullListener.processHopperPull(location, "#hopper", sourceHolder, destinationHolder, event.getItem());
             }
+            else if (Validate.isHopper(sourceHolder) && (Validate.isContainer(destinationHolder) && !Validate.isHopper(destinationHolder))) {
+                HopperPushListener.processHopperPush(location, "#hopper", sourceHolder, destinationHolder, event.getItem());
+            }
+            else if (Validate.isDropper(sourceHolder) && (Validate.isContainer(destinationHolder))) {
+                HopperPullListener.processHopperPull(location, "#dropper", sourceHolder, destinationHolder, event.getItem());
+                if (!Validate.isHopper(destinationHolder)) {
+                    HopperPushListener.processHopperPush(location, "#dropper", sourceHolder, destinationHolder, event.getItem());
+                }
+            }
+
+            return;
         }
-        return amount;
+
+        if (destinationHolder instanceof Player || (!(sourceHolder instanceof BlockInventoryHolder) && !(sourceHolder instanceof DoubleChest))) {
+            return;
+        }
+
+        String transactingChestId = HopperTransactionUtils.getTransactionId(location);
+        if (!HopperTransactionUtils.hasTransaction(transactingChestId)) {
+            return;
+        }
+
+        HopperPullListener.processHopperPull(location, "#hopper", sourceHolder, destinationHolder, event.getItem());
     }
 
     private static void processEntityInventoryMove(Location sourceLocation, InventoryHolder sourceHolder, InventoryHolder destinationHolder, Entity sourceEntity, Entity destinationEntity, ItemStack movedItem, boolean hopperTransactions) {
@@ -719,9 +799,15 @@ public final class InventoryChangeListener implements Listener {
             return;
         }
 
-        moved.setAmount(inventorySize(destinationAfter) - inventorySize(destinationBefore));
+        int transferredAmount = 0;
+        for (int i = 0; i < destinationBefore.length; i++) {
+            ItemStack before = destinationBefore[i];
+            ItemStack after = destinationAfter[i];
+            transferredAmount += (after == null || after.getType() == Material.AIR ? 0 : after.getAmount()) - (before == null || before.getType() == Material.AIR ? 0 : before.getAmount());
+        }
+        moved.setAmount(transferredAmount);
         Config worldConfig = Config.getConfig(sourceLocation.getWorld());
-        boolean logTransfer = hopperTransactions && worldConfig.CONTAINER_TRANSACTIONS && (!worldConfig.HOPPER_FILTER_META || moved.hasItemMeta());
+        boolean logTransfer = hopperTransactions && worldConfig.ITEM_TRANSACTIONS && (!worldConfig.HOPPER_FILTER_META || moved.hasItemMeta());
         boolean sourceRemovalPending = sourceEntity != null && recordEntityContainerRemoval(sourceEntity, moved, logTransfer);
         if (destinationEntity != null && destinationEntity != sourceEntity) {
             flushEntityContainer(destinationEntity, destinationBefore);
@@ -787,7 +873,7 @@ public final class InventoryChangeListener implements Listener {
         if (location == null || location.getWorld() == null) {
             return;
         }
-        if (!Config.getConfig(location.getWorld()).CONTAINER_TRANSACTIONS) {
+        if (!Config.getConfig(location.getWorld()).ITEM_TRANSACTIONS) {
             return;
         }
 
@@ -813,8 +899,8 @@ public final class InventoryChangeListener implements Listener {
         }
         else {
             Location inventoryLocation = location.clone();
-            ContainerCapture.finishAt(inventoryLocation);
-            publishCapturedContainer(user, inventoryLocation, Material.HOPPER, oldContents, newContents);
+            String transactionUser = user;
+            ContainerTransactionDispatcher.submit(inventoryLocation, () -> queueContainerTransaction(transactionUser, inventoryLocation, Material.HOPPER, newContents, oldContents, newContents, null));
         }
     }
 
@@ -839,13 +925,61 @@ public final class InventoryChangeListener implements Listener {
             return null;
         }
 
-        ItemStack[] result = contents.clone();
-        int amount = itemStack.getAmount();
-        long remaining = ItemUtils.insertIntoContainerSnapshot(result, itemStack, amount, inventoryMaxStackSize);
-        return remaining == amount ? null : result;
+        ItemStack[] result = ItemUtils.getContainerState(contents);
+        ItemStack pickedItem = itemStack.clone();
+        int remaining = pickedItem.getAmount();
+
+        for (ItemStack item : result) {
+            if (remaining <= 0) {
+                break;
+            }
+
+            if (item == null || item.getType() == Material.AIR || !item.isSimilar(pickedItem)) {
+                continue;
+            }
+
+            int maxStackSize = getMaxStackSize(item, inventoryMaxStackSize);
+            int accepted = Math.min(remaining, maxStackSize - item.getAmount());
+            if (accepted > 0) {
+                item.setAmount(item.getAmount() + accepted);
+                remaining -= accepted;
+            }
+        }
+
+        for (int i = 0; i < result.length && remaining > 0; i++) {
+            ItemStack item = result[i];
+            if (item != null && item.getType() != Material.AIR) {
+                continue;
+            }
+
+            int accepted = Math.min(remaining, getMaxStackSize(pickedItem, inventoryMaxStackSize));
+            ItemStack addedItem = pickedItem.clone();
+            addedItem.setAmount(accepted);
+            result[i] = addedItem;
+            remaining -= accepted;
+        }
+
+        if (remaining == pickedItem.getAmount()) {
+            return null;
+        }
+
+        return result;
     }
 
-    private static boolean isAdvancedChest(Inventory inventory) {
+    private static int getMaxStackSize(ItemStack itemStack, int inventoryMaxStackSize) {
+        int maxStackSize = itemStack.getMaxStackSize();
+        if (inventoryMaxStackSize > 0 && (inventoryMaxStackSize < maxStackSize || maxStackSize == -1)) {
+            maxStackSize = inventoryMaxStackSize;
+        }
+
+        if (maxStackSize == -1) {
+            return 1;
+        }
+
+        return maxStackSize;
+    }
+
+    private boolean isAdvancedChest(Inventory inventory) {
         return CoreProtect.getInstance().isAdvancedChestsEnabled() && AdvancedChestsAPI.getInventoryManager().getAdvancedChest(inventory) != null;
     }
 

@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -60,7 +61,7 @@ class LegacyMachineRollbackTest {
         Map<String, Object> metadata = snapshot(List.of(Map.of("slot", 1, "item", encoded), Map.of("slot", 2)));
         try (MockedStatic<ItemUtils> items = mockStatic(ItemUtils.class)) {
             items.when(() -> ItemUtils.unserializeItemStack(encoded)).thenReturn(item);
-            LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, metadata);
+            LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, metadata, mock(MachineDropReceipt.class));
         }
         verify(f.block).setBlockData(f.blockData, false);
         assertEquals(item, f.slot.get());
@@ -70,10 +71,26 @@ class LegacyMachineRollbackTest {
     }
 
     @Test
+    void clearsCopiedSlotsWhenOriginalDropsCannotBeReclaimed() {
+        Fixture f = new Fixture();
+        ItemStack item = new ItemStack(Material.DIAMOND, 3);
+        Map<String, Object> encoded = Map.of("fixture", "item");
+        Map<String, Object> metadata = snapshot(List.of(Map.of("slot", 1, "item", encoded), Map.of("slot", 2)));
+        MachineDropReceipt receipt = mock(MachineDropReceipt.class);
+        doThrow(new IllegalStateException("drop missing")).when(receipt).reclaim();
+        try (MockedStatic<ItemUtils> items = mockStatic(ItemUtils.class)) {
+            items.when(() -> ItemUtils.unserializeItemStack(encoded)).thenReturn(item);
+            assertThrows(IllegalStateException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, metadata, receipt));
+        }
+        assertEquals(null, f.slot.get());
+        assertEquals(0, BlockStorage.tickerUpdates);
+    }
+
+    @Test
     void refusesOccupiedDestinationBeforeMutation() {
         Fixture f = new Fixture();
         when(f.block.getType()).thenReturn(Material.CHEST);
-        assertThrows(IllegalStateException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, snapshot(List.of(Map.of("slot", 1), Map.of("slot", 2)))));
+        assertThrows(IllegalStateException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, snapshot(List.of(Map.of("slot", 1), Map.of("slot", 2))), mock(MachineDropReceipt.class)));
         verify(f.block, never()).setBlockData(any(BlockData.class), anyBoolean());
     }
 
@@ -81,9 +98,9 @@ class LegacyMachineRollbackTest {
     void refusesPendingDeletionAndChangedSlotLayoutBeforeMutation() {
         Fixture f = new Fixture();
         Slimefun.TICKER.deletedSoon = true;
-        assertThrows(IllegalStateException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, snapshot(List.of(Map.of("slot", 1), Map.of("slot", 2)))));
+        assertThrows(IllegalStateException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, snapshot(List.of(Map.of("slot", 1), Map.of("slot", 2))), mock(MachineDropReceipt.class)));
         Slimefun.TICKER.deletedSoon = false;
-        assertThrows(IllegalStateException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, snapshot(List.of(Map.of("slot", 1)))));
+        assertThrows(IllegalStateException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, snapshot(List.of(Map.of("slot", 1))), mock(MachineDropReceipt.class)));
         verify(f.block, never()).setBlockData(any(BlockData.class), anyBoolean());
     }
 
@@ -91,8 +108,8 @@ class LegacyMachineRollbackTest {
     void refusesInvalidItemAndMismatchingIdBeforeMutation() {
         Fixture f = new Fixture();
         Map<String, Object> invalidId = Map.of(MachineBreakSnapshot.METADATA_KEY, Map.of("id", "MACHINE", "block-info", "{\"id\":\"OTHER\"}", "slots", List.of()));
-        assertThrows(IllegalArgumentException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, invalidId));
-        assertThrows(IllegalArgumentException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, snapshot(List.of(Map.of("slot", 1, "item", Map.of())))));
+        assertThrows(IllegalArgumentException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, invalidId, mock(MachineDropReceipt.class)));
+        assertThrows(IllegalArgumentException.class, () -> LegacyMachineRollback.restore(f.plugin, f.block, f.blockData, snapshot(List.of(Map.of("slot", 1, "item", Map.of()))), mock(MachineDropReceipt.class)));
         verify(f.block, never()).setBlockData(any(BlockData.class), anyBoolean());
     }
 
@@ -120,7 +137,7 @@ class LegacyMachineRollbackTest {
             when(blockData.getMaterial()).thenReturn(Material.FURNACE);
             when(inventory.getSize()).thenReturn(9);
             when(inventory.getItem(1)).thenAnswer(ignored -> slot.get());
-            doAnswer(invocation -> { slot.set(invocation.getArgument(1)); return null; }).when(inventory).setItem(org.mockito.ArgumentMatchers.eq(1), any(ItemStack.class));
+            doAnswer(invocation -> { slot.set(invocation.getArgument(1)); return null; }).when(inventory).setItem(org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.nullable(ItemStack.class));
             BlockMenuPreset.registered = new BlockMenuPreset(Set.of(1, 2));
             BlockStorage.menu = new BlockMenu(BlockMenuPreset.registered, inventory);
         }

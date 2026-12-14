@@ -1,5 +1,6 @@
 package net.coreprotect.paper;
 
+import java.net.URI;
 import java.net.URL;
 import java.util.UUID;
 
@@ -7,7 +8,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.block.Sign;
 import org.bukkit.block.Skull;
 import org.bukkit.block.sign.Side;
-import org.bukkit.entity.CopperGolem;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.profile.PlayerTextures;
@@ -16,31 +16,11 @@ import com.destroystokyo.paper.profile.PlayerProfile;
 
 import net.coreprotect.config.Config;
 import net.coreprotect.utility.ErrorReporter;
-import net.coreprotect.utility.SkullProfileUtils;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
 public class Paper_v1_20 extends Paper_v1_19 {
 
-    private volatile boolean missingSignInteractableSide;
-    private volatile boolean supportsCopperGolemState = true;
-
-    @Override
-    public boolean isCopperGolemInteracting(Entity entity) {
-        if (!supportsCopperGolemState) {
-            return false;
-        }
-        try {
-            if (!(entity instanceof CopperGolem)) {
-                return false;
-            }
-            CopperGolem.State state = ((CopperGolem) entity).getGolemState();
-            return state == CopperGolem.State.GETTING_ITEM || state == CopperGolem.State.DROPPING_ITEM;
-        }
-        catch (LinkageError e) {
-            supportsCopperGolemState = false;
-            return false;
-        }
-    }
+    private Boolean hasSignInteractableSide;
 
     @Override
     public Boolean getSignInteractionSide(Sign sign, Player player) {
@@ -49,42 +29,27 @@ public class Paper_v1_20 extends Paper_v1_19 {
             return front;
         }
 
-        if (missingSignInteractableSide) {
-            return null;
+        if (hasSignInteractableSide == null) {
+            try {
+                Sign.class.getMethod("getInteractableSideFor", Entity.class);
+                hasSignInteractableSide = true;
+            }
+            catch (NoSuchMethodException e) {
+                hasSignInteractableSide = false;
+            }
         }
 
-        Side side;
-        try {
-            side = sign.getInteractableSideFor(player);
-        }
-        catch (LinkageError e) {
-            missingSignInteractableSide = true;
-            return null;
-        }
-        return side == null ? null : side == Side.FRONT;
+        return hasSignInteractableSide ? sign.getInteractableSideFor(player) == Side.FRONT : null;
     }
 
     @Override
     public String getLine(Sign sign, int line) {
-        if (line < 0 || line >= 8) {
-            return "";
+        // https://docs.adventure.kyori.net/serializer/
+        if (line < 4) {
+            return LegacyComponentSerializer.legacySection().serialize(sign.getSide(Side.FRONT).line(line));
         }
-        if (!isAdventureSupported()) {
-            return getLegacySignLine(sign, line);
-        }
-
-        try {
-            // https://docs.adventure.kyori.net/serializer/
-            if (line < 4) {
-                return LegacyComponentSerializer.legacySection().serialize(sign.getSide(Side.FRONT).line(line));
-            }
-            else {
-                return LegacyComponentSerializer.legacySection().serialize(sign.getSide(Side.BACK).line(line - 4));
-            }
-        }
-        catch (LinkageError e) {
-            disableAdventure();
-            return getLegacySignLine(sign, line);
+        else {
+            return LegacyComponentSerializer.legacySection().serialize(sign.getSide(Side.BACK).line(line - 4));
         }
     }
 
@@ -108,16 +73,15 @@ public class Paper_v1_20 extends Paper_v1_19 {
 
     @Override
     public void setSkullOwner(Skull skull, String owner) {
-        UUID uuid = SkullProfileUtils.parseOwnerUuid(owner);
-        if (uuid == null && !SkullProfileUtils.isOwnerName(owner)) {
+        if (owner == null || owner.length() == 0) {
             return;
         }
 
-        try {
-            PlayerProfile profile = uuid == null ? Bukkit.createProfile(owner) : Bukkit.createProfile(uuid);
-            skull.setPlayerProfile(profile);
+        if (owner.length() >= 32 && owner.contains("-")) {
+            skull.setPlayerProfile(Bukkit.createProfile(UUID.fromString(owner)));
         }
-        catch (IllegalArgumentException ignored) {
+        else {
+            skull.setPlayerProfile(Bukkit.createProfile(owner));
         }
     }
 
@@ -139,7 +103,11 @@ public class Paper_v1_20 extends Paper_v1_19 {
     @Override
     public void setSkullSkin(Skull skull, String skin) {
         try {
-            URL skinUrl = SkullProfileUtils.getSkinUrl(skin);
+            if (skin == null || skin.length() == 0) {
+                return;
+            }
+
+            String skinUrl = SkullSkin.getSkinUrl(skin);
             if (skinUrl == null) {
                 return;
             }
@@ -150,7 +118,7 @@ public class Paper_v1_20 extends Paper_v1_19 {
             }
 
             PlayerTextures textures = playerProfile.getTextures();
-            textures.setSkin(skinUrl);
+            textures.setSkin(URI.create(skinUrl).toURL());
             playerProfile.setTextures(textures);
             skull.setPlayerProfile(playerProfile);
         }

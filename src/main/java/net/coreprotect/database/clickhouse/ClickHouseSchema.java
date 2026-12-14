@@ -7,7 +7,6 @@ import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -17,90 +16,42 @@ import java.util.StringJoiner;
 
 public final class ClickHouseSchema {
 
-    public static final int V5 = 5;
-    public static final int VERSION = 6;
-    static final String ZERO_UUID = "00000000-0000-0000-0000-000000000000";
-    public static final String BATCH_RECEIPT_FAMILY = "_batch_receipt";
+    public static final int VERSION = 5;
+    static final String BATCH_RECEIPT_FAMILY = "_batch_receipt";
 
     private static final String INTEGER_CODEC = " CODEC(Delta, ZSTD(3))";
     private static final String VALUE_CODEC = " CODEC(ZSTD(3))";
-    public static final String LOOKUP_KIND_COLUMN_DEFINITION = "lookup_kind UInt8" + VALUE_CODEC;
     private static final String SPARSE_SERIALIZATION_SETTING = "ratio_of_defaults_for_sparse_serialization=0.9";
-    static final String PURGEABLE_FAMILIES = purgeableFamilies();
+    private static final String PURGEABLE_FAMILIES = purgeableFamilies();
     private static final String EVENT_PARTITION_KEY = "if(family='" + BATCH_RECEIPT_FAMILY + "',wid,if(family IN (" + PURGEABLE_FAMILIES
             + "),toYYYYMM(toDateTime(time,'UTC')),0))";
-    static final String EVENT_PRIMARY_KEY = "(family,wid,x,z,if(family IN ('database_lock','user','version'),0,time),rowid,if(family='"
+    private static final String EVENT_SORTING_KEY = "(family,wid,x,z,if(family IN ('database_lock','user','version'),0,time),rowid,if(family='"
             + BATCH_RECEIPT_FAMILY + "',toString(batch_id),''))";
-    public static final String EVENT_SORTING_KEY = EVENT_PRIMARY_KEY.substring(0, EVENT_PRIMARY_KEY.length() - 1) + ",lookup_kind)";
-    static final String LOOKUP_KIND_KEY_COLUMN = "lookup_kind_key";
-    static final String LOOKUP_KIND_KEY_DEFINITION = "UInt8 MATERIALIZED lookup_kind";
-    static final String UPGRADED_EVENT_SORTING_KEY = EVENT_PRIMARY_KEY.substring(0, EVENT_PRIMARY_KEY.length() - 1) + "," + LOOKUP_KIND_KEY_COLUMN + ")";
     private static final String[] ENTITY_SPAWN_INDEX = { "entity_spawn_rowid_idx", "entity_spawn_rowid", "bloom_filter(0.01)", "1" };
-    static final String[] IDENTITY_INDEX = { "identity_idx", "(dataset_id,producer_id,write_version)", "minmax", "1" };
-    static final String[] ROWID_MINMAX_INDEX = { "rowid_minmax_idx", "rowid", "minmax", "1" };
-    static final String[][] V6_STARTUP_SKIPPING_INDEX_DEFINITIONS = {
-            IDENTITY_INDEX,
-            ROWID_MINMAX_INDEX
-    };
     private static final String[][] EVENT_DATA_SKIPPING_INDEX_DEFINITIONS = {
             { "batch_sequence_idx", "batch_sequence", "minmax", "1" },
             { "rowid_idx", "rowid", "bloom_filter(0.01)", "1" },
             { "entity_uuid_idx", "uuid", "bloom_filter(0.01)", "1" },
             { "entity_kill_rowid_idx", "kill_rowid", "bloom_filter(0.01)", "1" },
-            ENTITY_SPAWN_INDEX,
-            IDENTITY_INDEX,
-            ROWID_MINMAX_INDEX
-    };
-    static final String V5_PUBLICATION_RECEIPT_SORTING_KEY = "(dataset_id,batch_sequence,partition_id,batch_id,row_count)";
-    static final String PUBLICATION_RECEIPT_SORTING_KEY = "(dataset_id,producer_id,batch_sequence,partition_id,batch_id,row_count)";
-    private static final String[][] V5_STORAGE_METADATA_COLUMN_DEFINITIONS = {
-            { "dataset_id", "UUID" + VALUE_CODEC },
-            { "schema_version", "UInt32" + INTEGER_CODEC },
-            { "created_at", "DateTime64(3, 'UTC')" + INTEGER_CODEC }
+            ENTITY_SPAWN_INDEX
     };
     private static final String[][] STORAGE_METADATA_COLUMN_DEFINITIONS = {
             { "dataset_id", "UUID" + VALUE_CODEC },
-            { "producer_id", "UUID" + VALUE_CODEC },
             { "schema_version", "UInt32" + INTEGER_CODEC },
             { "created_at", "DateTime64(3, 'UTC')" + INTEGER_CODEC }
-    };
-    private static final String[][] V5_PUBLICATION_RECEIPT_COLUMN_DEFINITIONS = {
-            { "dataset_id", "UUID" + VALUE_CODEC },
-            { "batch_sequence", "UInt64" + INTEGER_CODEC },
-            { "batch_id", "UUID" + VALUE_CODEC },
-            { "partition_id", "UInt32" + INTEGER_CODEC },
-            { "row_count", "UInt32" + INTEGER_CODEC }
-    };
-    private static final String[][] PUBLICATION_RECEIPT_COLUMN_DEFINITIONS = {
-            { "dataset_id", "UUID" + VALUE_CODEC },
-            { "producer_id", "UUID" + VALUE_CODEC },
-            { "batch_sequence", "UInt64" + INTEGER_CODEC },
-            { "batch_id", "UUID" + VALUE_CODEC },
-            { "partition_id", "UInt32" + INTEGER_CODEC },
-            { "row_count", "UInt32" + INTEGER_CODEC }
     };
     private static final String[][] IDENTITY_RESERVATION_COLUMN_DEFINITIONS = {
             { "sequence", "String" + VALUE_CODEC },
             { "block_start", "UInt64" + INTEGER_CODEC },
             { "writer_id", "UUID" + VALUE_CODEC }
     };
-    private static final String[][] V5_RETENTION_HIGH_WATER_COLUMN_DEFINITIONS = {
-            { "batch_sequence", "UInt64" + INTEGER_CODEC },
-            { "family", "LowCardinality(String)" + VALUE_CODEC },
-            { "rowid", "UInt64" + INTEGER_CODEC },
-            { "recorded_at", "DateTime64(3, 'UTC')" + INTEGER_CODEC }
-    };
     private static final String[][] RETENTION_HIGH_WATER_COLUMN_DEFINITIONS = {
-            { "dataset_id", "UUID" + VALUE_CODEC },
-            { "producer_id", "UUID" + VALUE_CODEC },
             { "batch_sequence", "UInt64" + INTEGER_CODEC },
             { "family", "LowCardinality(String)" + VALUE_CODEC },
             { "rowid", "UInt64" + INTEGER_CODEC },
             { "recorded_at", "DateTime64(3, 'UTC')" + INTEGER_CODEC }
     };
     private static final String[][] EVENT_COLUMN_DEFINITIONS = {
-            { "dataset_id", "UUID" + VALUE_CODEC },
-            { "producer_id", "UUID" + VALUE_CODEC },
             { "batch_sequence", "UInt64" + INTEGER_CODEC },
             { "batch_id", "UUID" + VALUE_CODEC },
             { "batch_ordinal", "UInt32" + INTEGER_CODEC },
@@ -174,7 +125,7 @@ public final class ClickHouseSchema {
     public static final List<String> EVENT_COLUMN_TYPES = eventColumnTypes();
     static final List<String> RETENTION_HIGH_WATER_COLUMNS = columnNames(RETENTION_HIGH_WATER_COLUMN_DEFINITIONS);
     static final List<String> RETENTION_HIGH_WATER_COLUMN_TYPES = columnTypes(RETENTION_HIGH_WATER_COLUMN_DEFINITIONS);
-    static final int PHYSICAL_TABLE_COUNT = 5;
+    static final int PHYSICAL_TABLE_COUNT = 4;
 
     private ClickHouseSchema() {
         throw new IllegalStateException("Schema class");
@@ -195,86 +146,36 @@ public final class ClickHouseSchema {
         statements.add(createIdentityReservation(names));
         statements.add(createRetentionHighWater(names));
         statements.add(createEventData(names));
-        statements.add(createPublicationReceipt(names));
         addCompatibilityViews(statements, names);
         return Collections.unmodifiableList(statements);
     }
 
     public static void validatePhysicalSchema(Connection connection, String database, String prefix) throws SQLException {
-        validatePhysicalSchema(connection, database, prefix, false, VERSION);
-    }
-
-    public static void validateV5PhysicalSchema(Connection connection, String database, String prefix) throws SQLException {
-        validatePhysicalSchema(connection, database, prefix, false, V5);
+        validatePhysicalSchema(connection, database, prefix, false);
     }
 
     public static void validateLegacyPhysicalSchema(Connection connection, String database, String prefix) throws SQLException {
-        validatePhysicalSchema(connection, database, prefix, true, V5);
+        validatePhysicalSchema(connection, database, prefix, true);
     }
 
-    private static void validatePhysicalSchema(Connection connection, String database, String prefix, boolean legacy, int version) throws SQLException {
+    private static void validatePhysicalSchema(Connection connection, String database, String prefix, boolean legacy) throws SQLException {
         Names names = new Names(database, prefix);
-        boolean v5OrLegacy = legacy || version == V5;
-        validateTable(connection, database, names.rawTable("storage_metadata"), "MergeTree", "tuple()", "",
-                v5OrLegacy ? V5_STORAGE_METADATA_COLUMN_DEFINITIONS : STORAGE_METADATA_COLUMN_DEFINITIONS,
+        validateTable(connection, database, names.rawTable("storage_metadata"), "MergeTree", "tuple()", "", STORAGE_METADATA_COLUMN_DEFINITIONS,
                 "fsync_after_insert=1", "fsync_part_directory=1");
         validateTable(connection, database, names.rawTable("identity_reservation"), "MergeTree", "(sequence,block_start,writer_id)", "",
                 IDENTITY_RESERVATION_COLUMN_DEFINITIONS, "fsync_after_insert=1", "fsync_part_directory=1", "enable_block_number_column=1");
-        validateTable(connection, database, names.rawTable("retention_high_water"), "MergeTree", "(batch_sequence,family,rowid)", "",
-                v5OrLegacy ? V5_RETENTION_HIGH_WATER_COLUMN_DEFINITIONS : RETENTION_HIGH_WATER_COLUMN_DEFINITIONS,
+        validateTable(connection, database, names.rawTable("retention_high_water"), "MergeTree", "(batch_sequence,family,rowid)", "", RETENTION_HIGH_WATER_COLUMN_DEFINITIONS,
                 "fsync_after_insert=1", "fsync_part_directory=1", "non_replicated_deduplication_window=1000");
-        validateEventTable(connection, database, names.rawTable("event_data"), legacy, version);
-        if (!legacy) {
-            String receiptTable = names.rawTable("publication_receipt");
-            if (version == V5) {
-                try {
-                    validateTable(connection, database, receiptTable, "MergeTree",
-                            V5_PUBLICATION_RECEIPT_SORTING_KEY, "", V5_PUBLICATION_RECEIPT_COLUMN_DEFINITIONS,
-                            "fsync_after_insert=1", "fsync_part_directory=1");
-                }
-                catch (SQLException v5Failure) {
-                    try {
-                        validateTable(connection, database, receiptTable, "MergeTree",
-                                PUBLICATION_RECEIPT_SORTING_KEY, "", PUBLICATION_RECEIPT_COLUMN_DEFINITIONS,
-                                "fsync_after_insert=1", "fsync_part_directory=1");
-                    }
-                    catch (SQLException v6Failure) {
-                        v5Failure.addSuppressed(v6Failure);
-                        throw v5Failure;
-                    }
-                }
-            }
-            else {
-                validateTable(connection, database, receiptTable, "MergeTree",
-                        PUBLICATION_RECEIPT_SORTING_KEY, "", PUBLICATION_RECEIPT_COLUMN_DEFINITIONS,
-                        "fsync_after_insert=1", "fsync_part_directory=1");
-            }
-        }
+        validateEventTable(connection, database, names.rawTable("event_data"), legacy);
     }
 
     public static void validateEventTable(Connection connection, String database, String table, boolean legacy) throws SQLException {
-        validateEventTable(connection, database, table, legacy, VERSION);
-    }
-
-    private static void validateEventTable(Connection connection, String database, String table, boolean legacy, int expectedVersion) throws SQLException {
-        String[][] expectedColumns;
-        if (legacy) {
-            expectedColumns = Arrays.copyOfRange(EVENT_COLUMN_DEFINITIONS, 2, EVENT_COLUMN_DEFINITIONS.length - 5);
-        }
-        else if (expectedVersion == V5) {
-            expectedColumns = Arrays.copyOfRange(EVENT_COLUMN_DEFINITIONS, 2, EVENT_COLUMN_DEFINITIONS.length);
-        }
-        else {
-            expectedColumns = EVENT_COLUMN_DEFINITIONS;
-        }
-        List<String> expectedSortingKeys = legacy ? Collections.singletonList(EVENT_PRIMARY_KEY)
-                : expectedVersion == V5 ? List.of(EVENT_SORTING_KEY, EVENT_PRIMARY_KEY, UPGRADED_EVENT_SORTING_KEY)
-                : List.of(EVENT_SORTING_KEY, UPGRADED_EVENT_SORTING_KEY);
-        validateTable(connection, database, table, "CoalescingMergeTree", expectedSortingKeys,
-                EVENT_PARTITION_KEY, expectedColumns,
+        validateTable(connection, database, table, "CoalescingMergeTree", EVENT_SORTING_KEY,
+                EVENT_PARTITION_KEY,
+                legacy ? java.util.Arrays.copyOf(EVENT_COLUMN_DEFINITIONS, EVENT_COLUMN_DEFINITIONS.length - 5) : EVENT_COLUMN_DEFINITIONS,
                 "fsync_after_insert=1", "fsync_part_directory=1", "non_replicated_deduplication_window=1000", SPARSE_SERIALIZATION_SETTING);
         if (!legacy) {
-            String sql = "SELECT primary_key,create_table_query FROM system.tables WHERE database=? AND name=?";
+            String sql = "SELECT create_table_query FROM system.tables WHERE database=? AND name=?";
             try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 statement.setString(1, database);
                 statement.setString(2, table);
@@ -282,11 +183,8 @@ public final class ClickHouseSchema {
                     if (!result.next()) {
                         throw new SQLException("ClickHouse event table is missing");
                     }
-                    if (!normalizeKey(EVENT_PRIMARY_KEY).equals(normalizeKey(result.getString(1)))) {
-                        throw new SQLException("ClickHouse event table has an incompatible primary key: " + table);
-                    }
-                    String definition = normalizeSql(result.getString(2));
-                    for (String required : new String[] { "CONSTRAINT coreprotect_write_version CHECK write_version=" + expectedVersion }) {
+                    String definition = normalizeSql(result.getString(1));
+                    for (String required : new String[] { "CONSTRAINT coreprotect_write_version CHECK write_version=" + VERSION }) {
                         if (!definition.contains(normalizeSql(required))) {
                             throw new SQLException("ClickHouse event table is missing required definition: " + required);
                         }
@@ -294,37 +192,7 @@ public final class ClickHouseSchema {
                 }
             }
         }
-        validateDataSkippingIndexes(connection, database, table, EVENT_DATA_SKIPPING_INDEX_DEFINITIONS, legacy, expectedVersion);
-    }
-
-    public static String createV5PublicationReceipt(String database, String prefix) {
-        Names names = new Names(database, prefix);
-        return table(names.publicationReceipt, columnDefinitions(V5_PUBLICATION_RECEIPT_COLUMN_DEFINITIONS))
-                + " ENGINE = MergeTree"
-                + " ORDER BY " + V5_PUBLICATION_RECEIPT_SORTING_KEY
-                + " SETTINGS fsync_after_insert=1,fsync_part_directory=1";
-    }
-
-    static String createPublicationReceiptTable(String qualifiedTable) {
-        return table(qualifiedTable, columnDefinitions(PUBLICATION_RECEIPT_COLUMN_DEFINITIONS))
-                + " ENGINE = MergeTree"
-                + " ORDER BY " + PUBLICATION_RECEIPT_SORTING_KEY
-                + " SETTINGS fsync_after_insert=1,fsync_part_directory=1";
-    }
-
-    static String storageMetadataProducerColumnDefinition() {
-        return "producer_id UUID" + VALUE_CODEC;
-    }
-
-    static List<String> datasetColumnDefinitions() {
-        return List.of("dataset_id UUID" + VALUE_CODEC, "producer_id UUID" + VALUE_CODEC);
-    }
-
-    static List<String> compatibilityViewStatements(String database, String prefix) {
-        Names names = new Names(database, prefix);
-        List<String> statements = new ArrayList<>();
-        addCompatibilityViews(statements, names);
-        return Collections.unmodifiableList(statements);
+        validateDataSkippingIndexes(connection, database, table, EVENT_DATA_SKIPPING_INDEX_DEFINITIONS, legacy);
     }
 
     public static List<String> lookupColumnDefinitions() {
@@ -337,7 +205,7 @@ public final class ClickHouseSchema {
 
     static void requireUnownedTablesEmpty(Connection connection, String database, String prefix) throws SQLException {
         Names names = new Names(database, prefix);
-        for (String suffix : new String[] { "identity_reservation", "retention_high_water", "event_data", "publication_receipt" }) {
+        for (String suffix : new String[] { "identity_reservation", "retention_high_water", "event_data" }) {
             try (PreparedStatement statement = connection.prepareStatement("SELECT 1 FROM " + names.table(suffix) + " LIMIT 1"); ResultSet resultSet = statement.executeQuery()) {
                 if (resultSet.next()) {
                     throw new SQLException("ClickHouse table " + names.rawTable(suffix) + " contains data without CoreProtect storage metadata");
@@ -348,12 +216,6 @@ public final class ClickHouseSchema {
 
     private static void validateTable(Connection connection, String database, String table, String expectedEngine, String expectedSortingKey, String expectedPartitionKey,
             String[][] expectedColumns, String... requiredSettings) throws SQLException {
-        validateTable(connection, database, table, expectedEngine, Collections.singletonList(expectedSortingKey), expectedPartitionKey, expectedColumns, requiredSettings);
-    }
-
-    private static void validateTable(Connection connection, String database, String table, String expectedEngine, List<String> expectedSortingKeys, String expectedPartitionKey,
-            String[][] expectedColumns, String... requiredSettings) throws SQLException {
-        String normalizedSortingKey;
         String tableQuery = "SELECT engine,sorting_key,partition_key,create_table_query FROM system.tables WHERE database=? AND name=? LIMIT 2";
         try (PreparedStatement statement = connection.prepareStatement(tableQuery)) {
             statement.setString(1, database);
@@ -369,16 +231,8 @@ public final class ClickHouseSchema {
                 if (resultSet.next()) {
                     throw new SQLException("ClickHouse schema table is ambiguous: " + table);
                 }
-                normalizedSortingKey = normalizeKey(sortingKey);
-                boolean sortingKeyMatches = false;
-                for (String expectedSortingKey : expectedSortingKeys) {
-                    if (normalizeKey(expectedSortingKey).equals(normalizedSortingKey)) {
-                        sortingKeyMatches = true;
-                        break;
-                    }
-                }
                 if (!expectedEngine.equals(engine)
-                        || !sortingKeyMatches
+                        || !normalizeKey(expectedSortingKey).equals(normalizeKey(sortingKey))
                         || !normalizeExpression(expectedPartitionKey).equals(normalizeExpression(partitionKey))) {
                     throw new SQLException("ClickHouse table has an incompatible engine or key definition: " + table);
                 }
@@ -390,10 +244,6 @@ public final class ClickHouseSchema {
             }
         }
 
-        if (normalizeKey(UPGRADED_EVENT_SORTING_KEY).equals(normalizedSortingKey)) {
-            expectedColumns = Arrays.copyOf(expectedColumns, expectedColumns.length + 1);
-            expectedColumns[expectedColumns.length - 1] = new String[] { LOOKUP_KIND_KEY_COLUMN, LOOKUP_KIND_KEY_DEFINITION };
-        }
         String columnQuery = "SELECT name,type,default_kind,default_expression FROM system.columns WHERE database=? AND table=?";
         try (PreparedStatement statement = connection.prepareStatement(columnQuery)) {
             statement.setString(1, database);
@@ -420,14 +270,12 @@ public final class ClickHouseSchema {
                 throw new SQLException("ClickHouse table has missing columns: " + table);
             }
             String definition = expectedColumn[1];
-            boolean materialized = definition.contains(" MATERIALIZED ");
-            String expectedKind = materialized ? "MATERIALIZED" : "DEFAULT";
-            String expectedDefault = defaultExpression(definition, expectedKind);
+            String expectedDefault = defaultExpression(definition);
             String defaultKind = actualColumn[1];
             String defaultExpression = actualColumn[2];
             boolean defaultMatches = expectedDefault == null
                     ? defaultKind == null || defaultKind.isEmpty()
-                    : expectedKind.equalsIgnoreCase(defaultKind) && normalizeSql(expectedDefault).equals(normalizeSql(defaultExpression));
+                    : "DEFAULT".equalsIgnoreCase(defaultKind) && normalizeSql(expectedDefault).equals(normalizeSql(defaultExpression));
             if (!normalizeSql(columnType(definition)).equals(normalizeSql(actualColumn[0])) || !defaultMatches) {
                 throw new SQLException("ClickHouse table has an incompatible column definition: " + table + "." + expectedColumn[0]);
             }
@@ -442,10 +290,6 @@ public final class ClickHouseSchema {
                 + " ENGINE = MergeTree"
                 + " ORDER BY tuple()"
                 + " SETTINGS fsync_after_insert=1,fsync_part_directory=1";
-    }
-
-    private static String createPublicationReceipt(Names names) {
-        return createPublicationReceiptTable(names.publicationReceipt);
     }
 
     private static String createIdentityReservation(Names names) {
@@ -467,18 +311,18 @@ public final class ClickHouseSchema {
         String[] tableElements = new String[columns.length + EVENT_DATA_SKIPPING_INDEX_DEFINITIONS.length + 1];
         System.arraycopy(columns, 0, tableElements, 0, columns.length);
         for (int index = 0; index < EVENT_DATA_SKIPPING_INDEX_DEFINITIONS.length; index++) {
-            tableElements[columns.length + index] = "INDEX " + skippingIndexDefinition(EVENT_DATA_SKIPPING_INDEX_DEFINITIONS[index]);
+            String[] definition = EVENT_DATA_SKIPPING_INDEX_DEFINITIONS[index];
+            tableElements[columns.length + index] = "INDEX " + definition[0] + " " + definition[1] + " TYPE " + definition[2] + " GRANULARITY " + definition[3];
         }
         tableElements[tableElements.length - 1] = "CONSTRAINT coreprotect_write_version CHECK write_version=" + VERSION;
         return table(names.eventData, tableElements)
                 + " ENGINE = CoalescingMergeTree"
                 + " PARTITION BY " + EVENT_PARTITION_KEY
-                + " PRIMARY KEY " + EVENT_PRIMARY_KEY
                 + " ORDER BY " + EVENT_SORTING_KEY
                 + " SETTINGS fsync_after_insert=1,fsync_part_directory=1,non_replicated_deduplication_window=1000," + SPARSE_SERIALIZATION_SETTING;
     }
 
-    private static void validateDataSkippingIndexes(Connection connection, String database, String table, String[][] expectedIndexes, boolean legacy, int expectedVersion) throws SQLException {
+    private static void validateDataSkippingIndexes(Connection connection, String database, String table, String[][] expectedIndexes, boolean legacy) throws SQLException {
         String indexQuery = "SELECT type_full,expr,granularity FROM system.data_skipping_indices WHERE database=? AND table=? AND name=? LIMIT 2";
         try (PreparedStatement statement = connection.prepareStatement(indexQuery)) {
             for (String[] expectedIndex : expectedIndexes) {
@@ -487,14 +331,13 @@ public final class ClickHouseSchema {
                 statement.setString(3, expectedIndex[0]);
                 try (ResultSet resultSet = statement.executeQuery()) {
                     if (!resultSet.next()) {
-                        if ((legacy && ENTITY_SPAWN_INDEX[0].equals(expectedIndex[0]))
-                                || ((legacy || expectedVersion < VERSION) && isV6StartupIndex(expectedIndex[0]))) {
+                        if (legacy && ENTITY_SPAWN_INDEX[0].equals(expectedIndex[0])) {
                             continue;
                         }
                         throw new SQLException("ClickHouse table is missing required data-skipping index " + expectedIndex[0] + ": " + table);
                     }
                     boolean matches = normalizeSql(expectedIndex[2]).equals(normalizeSql(resultSet.getString(1)))
-                            && normalizeKey(expectedIndex[1]).equals(normalizeKey(resultSet.getString(2)))
+                            && normalizeExpression(expectedIndex[1]).equals(normalizeExpression(resultSet.getString(2)))
                             && Long.parseLong(expectedIndex[3]) == resultSet.getLong(3);
                     if (!matches || resultSet.next()) {
                         throw new SQLException("ClickHouse table has an incompatible data-skipping index " + expectedIndex[0] + ": " + table);
@@ -502,14 +345,6 @@ public final class ClickHouseSchema {
                 }
             }
         }
-    }
-
-    private static boolean isV6StartupIndex(String indexName) {
-        return IDENTITY_INDEX[0].equals(indexName) || ROWID_MINMAX_INDEX[0].equals(indexName);
-    }
-
-    static String skippingIndexDefinition(String[] definition) {
-        return definition[0] + " " + definition[1] + " TYPE " + definition[2] + " GRANULARITY " + definition[3];
     }
 
     private static void addCompatibilityViews(List<String> statements, Names names) {
@@ -551,9 +386,9 @@ public final class ClickHouseSchema {
     public static String lookupTable(String prefix, String table, String keyPredicate) {
         String projection = rollbackProjection(table);
         if (projection == null) {
-            return ClickHouseIdentifiers.quote(ClickHouseIdentifiers.requirePrefix(prefix) + table, "ClickHouse table");
+            return prefix + table;
         }
-        String eventData = ClickHouseIdentifiers.quote(ClickHouseIdentifiers.requirePrefix(prefix) + "event_data", "ClickHouse table");
+        String eventData = ClickHouseIdentifiers.quote(prefix + "event_data", "ClickHouse table");
         return "(" + rollbackSelect(eventData, table, projection, keyPredicate) + ")";
     }
 
@@ -571,7 +406,7 @@ public final class ClickHouseSchema {
     public static String eventSource(String eventData, String table, String keyPredicate) {
         String prewhere = keyPredicate.isEmpty() ? "" : " PREWHERE " + keyPredicate.replace("_key_time", "time")
                 .replace("_key_wid", "wid").replace("_key_x", "x").replace("_key_z", "z");
-        return "SELECT * FROM " + eventData + " FINAL" + prewhere + " WHERE family='" + table + "' AND lookup_kind=0 AND action IS NOT NULL";
+        return "SELECT * FROM " + eventData + " FINAL" + prewhere + " WHERE family='" + table + "'";
     }
 
     static String rollbackProjection(String table) {
@@ -602,7 +437,7 @@ public final class ClickHouseSchema {
                 + ",e.origin_x AS origin_x,e.origin_y AS origin_y,e.origin_z AS origin_z"
                 + ",e.current_x AS x,e.current_y AS y,e.current_z AS z"
                 + ",e.yaw AS yaw,e.pitch AS pitch," + binary("if(e.entity_data_present=1,e.entity_data,NULL)", "data") + ",e.removed AS removed" + locationKeys(ClickHouseFamily.ENTITY_SPAWN)
-                + " FROM " + currentEvents(names, ClickHouseFamily.ENTITY_SPAWN) + " AS e WHERE e.origin_x IS NOT NULL";
+                + " FROM " + currentEvents(names, ClickHouseFamily.ENTITY_SPAWN) + " AS e";
     }
 
     static String binary(String value, String alias) {
@@ -618,11 +453,11 @@ public final class ClickHouseSchema {
     }
 
     private static String events(Names names, ClickHouseFamily family) {
-        return "(SELECT * FROM " + names.eventData + " WHERE family='" + family.getTableName() + "' AND lookup_kind=0)";
+        return "(SELECT * FROM " + names.eventData + " WHERE family='" + family.getTableName() + "')";
     }
 
     private static String currentEvents(Names names, ClickHouseFamily family) {
-        return "(SELECT * FROM " + names.eventData + " FINAL WHERE family='" + family.getTableName() + "' AND lookup_kind=0)";
+        return "(SELECT * FROM " + names.eventData + " FINAL WHERE family='" + family.getTableName() + "')";
     }
 
     private static String table(String name, String... columns) {
@@ -661,23 +496,18 @@ public final class ClickHouseSchema {
         int end = definition.length();
         int codec = definition.indexOf(" CODEC(");
         int defaultValue = definition.indexOf(" DEFAULT ");
-        int materialized = definition.indexOf(" MATERIALIZED ");
         if (codec >= 0) {
             end = Math.min(end, codec);
         }
         if (defaultValue >= 0) {
             end = Math.min(end, defaultValue);
         }
-        if (materialized >= 0) {
-            end = Math.min(end, materialized);
-        }
         return definition.substring(0, end);
     }
 
-    private static String defaultExpression(String definition, String kind) {
-        String keyword = " " + kind + " ";
-        int start = definition.indexOf(keyword);
-        return start < 0 ? null : definition.substring(start + keyword.length());
+    private static String defaultExpression(String definition) {
+        int start = definition.indexOf(" DEFAULT ");
+        return start < 0 ? null : definition.substring(start + " DEFAULT ".length());
     }
 
     private static String[] columnDefinitions(String[][] columns) {
@@ -698,7 +528,7 @@ public final class ClickHouseSchema {
         return families.toString();
     }
 
-    static String normalizeKey(String value) {
+    private static String normalizeKey(String value) {
         String normalized = normalizeExpression(value);
         if (normalized.startsWith("tuple(") && normalized.endsWith(")")) {
             normalized = normalized.substring("tuple".length());
@@ -735,7 +565,7 @@ public final class ClickHouseSchema {
         return normalized;
     }
 
-    static String normalizeSql(String value) {
+    private static String normalizeSql(String value) {
         if (value == null || value.isEmpty()) {
             return "";
         }
@@ -757,25 +587,29 @@ public final class ClickHouseSchema {
         private final String retentionHighWater;
         private final String storageMetadata;
         private final String identityReservation;
-        private final String publicationReceipt;
 
         private Names(String database, String prefix) {
-            this.database = ClickHouseIdentifiers.requireIdentifier(database, "ClickHouse database");
-            this.prefix = ClickHouseIdentifiers.requirePrefix(prefix);
+            this.database = ClickHouseIdentifiers.quote(database, "ClickHouse database");
+            this.prefix = validatePrefix(prefix);
             eventData = table("event_data");
             retentionHighWater = table("retention_high_water");
             storageMetadata = table("storage_metadata");
             identityReservation = table("identity_reservation");
-            publicationReceipt = table("publication_receipt");
         }
 
         private String table(String suffix) {
-            return ClickHouseIdentifiers.qualified(database, rawTable(suffix));
+            return database + "." + ClickHouseIdentifiers.quote(rawTable(suffix), "ClickHouse table");
         }
 
         private String rawTable(String suffix) {
             return prefix + suffix;
         }
 
+        private static String validatePrefix(String prefix) {
+            if (prefix == null) {
+                throw new IllegalArgumentException("ClickHouse table prefix cannot be null");
+            }
+            return prefix.isEmpty() ? prefix : ClickHouseIdentifiers.requireIdentifier(prefix, "ClickHouse table prefix");
+        }
     }
 }

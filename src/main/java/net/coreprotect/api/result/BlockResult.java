@@ -1,10 +1,18 @@
 package net.coreprotect.api.result;
 
+import java.util.Locale;
+
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.EntityType;
 
 import net.coreprotect.model.action.LookupActions;
+import net.coreprotect.utility.BlockUtils;
+import net.coreprotect.utility.BlockTypeUtils;
+import net.coreprotect.utility.EntityUtils;
+import net.coreprotect.utility.MaterialUtils;
+import net.coreprotect.utility.StringUtils;
 
 /**
  * Represents a logged block action.
@@ -24,8 +32,8 @@ public class BlockResult implements CoreProtectResult {
 
     public BlockResult(long time, String username, String world, int x, int y, int z, int type, int data, String blockData, int actionId, int rolledBack) {
         this.time = time;
-        this.username = username == null ? "" : username;
-        this.world = world == null ? "" : world;
+        this.username = username;
+        this.world = world;
         this.x = x;
         this.y = y;
         this.z = z;
@@ -62,7 +70,13 @@ public class BlockResult implements CoreProtectResult {
             return null;
         }
 
-        return BlockResultValues.material(type, data);
+        Material material = MaterialUtils.getType(type);
+        if (material == null) {
+            return null;
+        }
+
+        String typeName = material.name().toLowerCase(Locale.ROOT);
+        return MaterialUtils.getType(StringUtils.nameFilter(typeName, data));
     }
 
     public EntityType getEntityType() {
@@ -70,7 +84,11 @@ public class BlockResult implements CoreProtectResult {
             return null;
         }
 
-        return BlockResultValues.entityType(type, actionId);
+        if (actionId == LookupActions.ENTITY_KILL && type == 0) {
+            return EntityType.PLAYER;
+        }
+
+        return EntityUtils.getEntityType(type);
     }
 
     public BlockData getBlockData() {
@@ -78,7 +96,17 @@ public class BlockResult implements CoreProtectResult {
             return null;
         }
 
-        return BlockResultValues.blockData(type, blockData, this::getType);
+        if (blockData == null || blockData.isEmpty()) {
+            Material material = getType();
+            if (material != null) {
+                return material.createBlockData();
+            }
+
+            return BlockUtils.createBlockData(type);
+        }
+
+        BlockData result = BlockTypeUtils.createBlockDataFromString(blockData);
+        return result != null ? result : Bukkit.getServer().createBlockData(blockData);
     }
 
     public int getX() {
@@ -94,7 +122,7 @@ public class BlockResult implements CoreProtectResult {
     }
 
     public boolean isRolledBack() {
-        return BlockResultValues.isRolledBack(rolledBack);
+        return rolledBack == 1 || rolledBack == 3;
     }
 
     private boolean isEntityAction() {

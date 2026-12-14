@@ -1,5 +1,7 @@
 package net.coreprotect.listener.player.inspector;
 
+import java.sql.Connection;
+import java.sql.Statement;
 import java.util.List;
 import java.util.UUID;
 
@@ -11,74 +13,77 @@ import net.coreprotect.database.lookup.ChestTransactionLookup;
 import net.coreprotect.database.statement.EntitySpawnStatement;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
-import net.coreprotect.model.lookup.LookupSession;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
-import net.coreprotect.utility.LookupThrottle;
+import net.coreprotect.utility.ErrorReporter;
 
 public class ContainerInspector extends BaseInspector {
 
-    public void performContainerLookup(Player player, Location location) {
-        performLocationLookup(player, location, false);
+    public void performContainerLookup(final Player player, final Location finalLocation) {
+        class BasicThread implements Runnable {
+            @Override
+            public void run() {
+                try {
+                    ConfigHandler.lookupEntityContainer.remove(player.getName());
+
+                    try (Connection connection = getDatabaseConnection(player)) {
+                        Statement statement = connection.createStatement();
+                        List<String> blockData = ChestTransactionLookup.performLookup(null, statement, finalLocation, player, 1, 7, false);
+                        for (String data : blockData) {
+                            Chat.sendComponent(player, data);
+                        }
+
+                        statement.close();
+                    }
+                }
+                catch (InspectionException e) {
+                    Chat.sendMessage(player, e.getMessage());
+                }
+                catch (Exception e) {
+                    ErrorReporter.report(e);
+                }
+            }
+        }
+
+        startInspection(player, new BasicThread());
     }
 
-    public void performHangingLookup(Player player, Location location) {
-        performLocationLookup(player, location, true);
-    }
+    public void performEntityContainerLookup(final Player player, final UUID entityUuid, final Location location) {
+        class BasicThread implements Runnable {
+            @Override
+            public void run() {
+                try {
+                    ConfigHandler.lookupEntityContainer.remove(player.getName());
+                    ConfigHandler.lookupType.remove(player.getName());
 
-    private void performLocationLookup(Player player, Location location, boolean hanging) {
-        int rows = InspectorUiSupport.inspectorRows(player, location);
-        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
-        long requestSeq = InspectorUiSupport.acquireInspectRequestSeq(player);
-        startInspection(player, () -> {
-            String name = ConfigHandler.sessionIdentity(player);
-            LookupThrottle.publish(name, () -> {
-                if (ConfigHandler.inspectSessionStore().isCurrentGeneration(inspectGeneration)) {
-                    ConfigHandler.lookupEntityContainer.remove(name);
-                }
-            });
-            withStatement(player, (connection, statement) -> {
-                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, hanging, null, inspectGeneration);
-                InspectorUiSupport.deliverListResult(player, results, false, inspectGeneration, requestSeq);
-            });
-        });
-    }
+                    try (Connection connection = getDatabaseConnection(player)) {
+                        Integer entitySpawnRowId = EntitySpawnStatement.findRowIdByUuid(connection, entityUuid);
 
-    public void performEntityContainerLookup(Player player, UUID entityUuid, Location location) {
-        int rows = InspectorUiSupport.inspectorRows(player, location);
-        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
-        long requestSeq = InspectorUiSupport.acquireInspectRequestSeq(player);
-        startInspection(player, () -> {
-            String name = ConfigHandler.sessionIdentity(player);
-            LookupThrottle.publish(name, () -> {
-                if (!ConfigHandler.inspectSessionStore().removeIfCurrent(inspectGeneration, name)) {
-                    return;
-                }
-                ConfigHandler.lookupEntityContainer.remove(name);
-                if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
-                    ConfigHandler.lookupType.remove(name);
-                }
-            });
-            withStatement(player, (connection, statement) -> {
-                Integer entitySpawnRowId = EntitySpawnStatement.findRowIdByUuid(connection, entityUuid);
-                if (entitySpawnRowId == null) {
-                    LookupThrottle.publish(name, () -> {
-                        if (!ConfigHandler.inspectSessionStore().removeIfCurrent(inspectGeneration, name)) {
+                        if (entitySpawnRowId == null) {
+                            ConfigHandler.lookupEntityContainer.remove(player.getName());
+                            ConfigHandler.lookupType.remove(player.getName());
+                            ConfigHandler.lookupCommand.remove(player.getName());
+                            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_DATA_LOCATION, Selector.SECOND));
                             return;
                         }
-                        ConfigHandler.lookupEntityContainer.remove(name);
-                        if (!Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(name))) {
-                            ConfigHandler.lookupType.remove(name);
-                        }
-                        ConfigHandler.lookupCommand.remove(name);
-                    });
-                    Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_DATA_LOCATION, Selector.SECOND));
-                    return;
-                }
 
-                List<String> results = ChestTransactionLookup.performLookup(null, statement, location, player, 1, rows, false, entitySpawnRowId, inspectGeneration);
-                InspectorUiSupport.deliverListResult(player, results, false, inspectGeneration, requestSeq);
-            });
-        });
+                        try (Statement statement = connection.createStatement()) {
+                            List<String> blockData = ChestTransactionLookup.performLookup(null, statement, location, player, 1, 7, false, entitySpawnRowId);
+                            for (String data : blockData) {
+                                Chat.sendComponent(player, data);
+                            }
+                        }
+                    }
+                }
+                catch (InspectionException e) {
+                    Chat.sendMessage(player, e.getMessage());
+                }
+                catch (Exception e) {
+                    ErrorReporter.report(e);
+                }
+            }
+        }
+
+        startInspection(player, new BasicThread());
     }
 }

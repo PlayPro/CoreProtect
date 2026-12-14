@@ -36,15 +36,10 @@ public class WorldParser {
                 worldId = 0;
             }
             else if (lower.startsWith("#")) {
-                String worldName = value.substring(1).trim();
-                worldId = requireLoaded ? -1 : ConfigHandler.worlds.getOrDefault(worldName, -1);
-                if (worldId == -1) {
-                    worldId = WorldUtils.matchWorld(lower);
-                }
+                worldId = WorldUtils.matchWorld(lower);
                 if (worldId == -1 && !requireLoaded) {
-                    if (!worldName.isEmpty()) {
-                        worldId = ConfigHandler.resolveIdentifierId(ConfigHandler.CacheType.WORLDS, worldName, false);
-                    }
+                    String worldName = value.substring(1);
+                    worldId = ConfigHandler.resolveIdentifierId(ConfigHandler.CacheType.WORLDS, worldName, false);
                 }
             }
         }
@@ -61,18 +56,13 @@ public class WorldParser {
      * @return The world name
      */
     public static String parseWorldName(String[] inputArguments, boolean processWorldEdit) {
-        String worldName = parseWorldFilterName(inputArguments, processWorldEdit);
-        return worldName == null ? "" : worldName;
-    }
-
-    public static String parseWorldFilterName(String[] inputArguments, boolean processWorldEdit) {
-        String worldName = null;
-        for (String value : extractRadiusValues(inputArguments, true)) {
-            if (isGlobalReset(value.toLowerCase(Locale.ROOT), processWorldEdit)) {
-                worldName = null;
+        String worldName = "";
+        for (String value : extractRadiusValues(inputArguments, false)) {
+            if (isGlobalReset(value, processWorldEdit)) {
+                worldName = "";
             }
             else if (value.startsWith("#")) {
-                worldName = value.substring(1).trim();
+                worldName = value.substring(1);
             }
         }
         return worldName;
@@ -103,21 +93,12 @@ public class WorldParser {
      */
     public static boolean parseForceGlobal(String[] inputArguments) {
         boolean result = false;
-        for (String value : extractRadiusValues(inputArguments, true)) {
-            String lower = value.toLowerCase(Locale.ROOT);
-            if (isGlobalKeyword(lower)) {
+        for (String value : extractRadiusValues(inputArguments, false)) {
+            if (isGlobalKeyword(value)) {
                 result = true;
             }
-            else if (lower.startsWith("#") && !isWorldEditToken(lower)) {
-                if (WorldUtils.matchWorld(lower) > 0) {
-                    result = true;
-                }
-                else {
-                    String worldName = value.substring(1).trim();
-                    if (!worldName.isEmpty() && ConfigHandler.worlds.getOrDefault(worldName, -1) > 0) {
-                        result = true;
-                    }
-                }
+            else if (value.startsWith("#") && WorldUtils.matchWorld(value) > 0) {
+                result = true;
             }
         }
         return result;
@@ -152,7 +133,7 @@ public class WorldParser {
         return lower.equals("#worldedit") || lower.equals("#we");
     }
 
-    public static boolean isGlobalKeyword(String lower) {
+    private static boolean isGlobalKeyword(String lower) {
         return lower.equals("#global") || lower.equals("global") || lower.equals("off") || lower.equals("-1") || lower.equals("none") || lower.equals("false");
     }
 

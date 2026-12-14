@@ -3,7 +3,6 @@ package net.coreprotect.command;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 
 import net.coreprotect.command.parser.*;
 import net.coreprotect.language.Phrase;
@@ -11,16 +10,10 @@ import net.coreprotect.model.action.EntityActionFilter;
 import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
-import net.coreprotect.utility.EntitySpawnTracking;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.Server;
 import org.bukkit.command.CommandSender;
-import org.bukkit.entity.ArmorStand;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
-import org.bukkit.entity.Hanging;
-import org.bukkit.plugin.PluginManager;
 
 /**
  * Main parser class for CoreProtect commands.
@@ -111,10 +104,6 @@ public class CommandParser {
         return MaterialParser.parseExcluded(player, inputArguments, argAction);
     }
 
-    public static Map<Object, Boolean> parseExcluded(CommandSender player, String[] inputArguments, List<Integer> argAction, Consumer<String> errorSink) {
-        return MaterialParser.parseExcluded(player, inputArguments, argAction, errorSink);
-    }
-
     /**
      * Parse excluded users from command arguments
      * 
@@ -150,25 +139,6 @@ public class CommandParser {
      */
     protected static Location parseLocation(CommandSender user, String[] argumentArray) {
         return LocationParser.parseLocation(user, argumentArray);
-    }
-
-    static String findUnknownKeyValueArgument(String[] args, boolean allowMessageFilter, boolean allowPaginationKeys) {
-        return CommandArguments.findUnknownKeyValueArgument(args, allowMessageFilter, allowPaginationKeys);
-    }
-
-    static boolean validateCoordinates(CommandSender player, String[] args) {
-        return validateCoordinates(player, args, defaultErrorSink(player));
-    }
-
-    public static boolean validateCoordinates(CommandSender player, String[] args, Consumer<String> errorSink) {
-        String invalid = LocationParser.findInvalidCoordinateArgument(args);
-        if (invalid == null) {
-            return true;
-        }
-        if (errorSink != null) {
-            errorSink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_PARAMETER, invalid));
-        }
-        return false;
     }
 
     /**
@@ -209,9 +179,7 @@ public class CommandParser {
 
         // Handle WorldEdit case which LocationParser returned as null
         if (result == null && WorldParser.parseWorldEdit(inputArguments)) {
-            Server server = user != null ? user.getServer() : null;
-            PluginManager pluginManager = server != null ? server.getPluginManager() : null;
-            if (pluginManager != null && pluginManager.getPlugin("WorldEdit") != null) {
+            if (user.getServer().getPluginManager().getPlugin("WorldEdit") != null) {
                 Integer[] worldEditResult = WorldEditHandler.runWorldEditCommand(user);
                 if (worldEditResult != null) {
                     result = worldEditResult;
@@ -235,10 +203,6 @@ public class CommandParser {
      */
     protected static List<Object> parseRestricted(CommandSender player, String[] inputArguments, List<Integer> argAction) {
         return MaterialParser.parseRestricted(player, inputArguments, argAction);
-    }
-
-    public static List<Object> parseRestricted(CommandSender player, String[] inputArguments, List<Integer> argAction, Consumer<String> errorSink) {
-        return MaterialParser.parseRestricted(player, inputArguments, argAction, errorSink);
     }
 
     /**
@@ -374,76 +338,36 @@ public class CommandParser {
         return GivableItemIdParser.parseGivableItemId(inputArguments);
     }
 
-    protected static boolean validateTargetCombination(CommandSender player, Iterable<Object> restricted, Iterable<Object> excluded, List<Integer> argAction, EntityActionFilter entityActionFilter, boolean lookup) {
-        return validateTargetCombination(player, restricted, excluded, argAction, entityActionFilter, lookup, defaultErrorSink(player));
-    }
-
-    public static boolean validateTargetCombination(CommandSender player, Iterable<Object> restricted, Iterable<Object> excluded, List<Integer> argAction, EntityActionFilter entityActionFilter, boolean lookup, Consumer<String> errorSink) {
+    protected static boolean validateTargetCombination(CommandSender player, Iterable<Object> restricted, Iterable<Object> excluded, List<Integer> argAction, EntityActionFilter entityActionFilter, boolean allowInteraction) {
         boolean[] flags = new boolean[2];
-        if (!scanTargets(restricted, argAction, entityActionFilter, lookup, true, flags, errorSink)
-                || !scanTargets(excluded, argAction, entityActionFilter, lookup, !lookup, flags, errorSink)) {
+        if (!scanTargets(player, restricted, argAction, entityActionFilter, allowInteraction, flags)
+                || !scanTargets(player, excluded, argAction, entityActionFilter, allowInteraction, flags)) {
             return false;
         }
         if (flags[0] && flags[1]) {
-            if (errorSink != null) {
-                errorSink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_INCLUDE_COMBO));
-            }
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_INCLUDE_COMBO));
             return false;
         }
         return true;
     }
 
-    private static Consumer<String> defaultErrorSink(CommandSender player) {
-        return player == null ? null : msg -> Chat.sendMessage(player, msg);
-    }
-
-    private static boolean scanTargets(Iterable<Object> targets, List<Integer> argAction, EntityActionFilter entityActionFilter, boolean allowInteraction, boolean inferEntityActions, boolean[] flags, Consumer<String> errorSink) {
-        boolean blockAction = argAction.contains(LookupActions.BLOCK_BREAK) || argAction.contains(LookupActions.BLOCK_PLACE);
+    private static boolean scanTargets(CommandSender player, Iterable<Object> targets, List<Integer> argAction, EntityActionFilter entityActionFilter, boolean allowInteraction, boolean[] flags) {
         for (Object arg : targets) {
             if (arg instanceof Material || arg instanceof String) {
                 flags[0] = true;
             }
             else if (arg instanceof EntityType) {
-                EntityType entityType = (EntityType) arg;
-                if (!(blockAction && isBlockCompatibleEntity(entityType))) {
-                    flags[1] = true;
-                }
+                flags[1] = true;
                 if (argAction.isEmpty()) {
-                    if (inferEntityActions) {
-                        argAction.add(LookupActions.ENTITY_KILL);
-                        argAction.add(LookupActions.ENTITY_SPAWN);
-                    }
+                    argAction.add(LookupActions.ENTITY_KILL);
+                    argAction.add(LookupActions.ENTITY_SPAWN);
                 }
-                else if (!isAllowedEntityForAction(argAction, entityActionFilter, allowInteraction, entityType)) {
-                    if (errorSink != null) {
-                        errorSink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_INCLUDE_COMBO));
-                    }
+                else if (!entityActionFilter.includesAnyEntity(argAction, true) && (!allowInteraction || !argAction.contains(LookupActions.INTERACTION))) {
+                    Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_INCLUDE_COMBO));
                     return false;
                 }
             }
         }
         return true;
-    }
-
-    private static boolean isAllowedEntityForAction(List<Integer> argAction, EntityActionFilter entityActionFilter, boolean allowInteraction, EntityType entityType) {
-        if (allowInteraction && argAction.contains(LookupActions.INTERACTION)) {
-            return true;
-        }
-        if (entityActionFilter.includesSpawnedEntity(argAction, true) || entityActionFilter.includesKilledEntity(argAction, true)) {
-            return true;
-        }
-        return (entityActionFilter.includesPlacedSpawn(argAction, true) || entityActionFilter.includesVehicleKill(argAction, true))
-                && isBlockCompatibleEntity(entityType);
-    }
-
-    private static boolean isBlockCompatibleEntity(EntityType entityType) {
-        if (entityType == null) {
-            return false;
-        }
-        if (EntitySpawnTracking.isPlacedEntityType(entityType) || entityType == EntityType.ARMOR_STAND || entityType == EntityType.END_CRYSTAL) {
-            return true;
-        }
-        Class<? extends Entity> entityClass = entityType.getEntityClass();
-        return entityClass != null && (ArmorStand.class.isAssignableFrom(entityClass) || Hanging.class.isAssignableFrom(entityClass));
     }
 }

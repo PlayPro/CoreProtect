@@ -44,7 +44,7 @@ final class ClickHouseStateBatch implements AutoCloseable {
         entityStateUpdates.put(pointer.getRowId(), state);
     }
 
-    int appendTo(ClickHouseRowBinaryBuffer rows, int firstOrdinal, Map<Integer, Integer> partitionRowCounts) throws SQLException {
+    void appendTo(ClickHouseRowBinaryBuffer rows, int firstOrdinal, Map<Integer, Integer> partitionRowCounts) throws SQLException {
         if (sealed) {
             throw new IllegalStateException("ClickHouse state batch is already appended");
         }
@@ -56,10 +56,11 @@ final class ClickHouseStateBatch implements AutoCloseable {
             for (RollbackUpdate update : familyUpdates.values()) {
                 beginSparseRow(rows, update, ordinal++);
                 rows.set("rolled_back", update.rolledBack);
-                int partitionId = ClickHouseSchema.eventPartitionId(update.family, update.time);
-                int rowCount = ClickHouseLookupIndex.commitIndexedRow(rows, update.family, partitionId, ordinal, true);
-                ordinal += rowCount - 1;
-                partitionRowCounts.merge(partitionId, rowCount, Math::addExact);
+                commitRow(rows, "rollback state update", update.family, update.time, partitionRowCounts);
+                int partition = ClickHouseSchema.eventPartitionId(update.family, update.time);
+                if (ClickHouseLookupIndex.append(rows, update.family, partition, true)) {
+                    partitionRowCounts.merge(partition, 1, Math::addExact);
+                }
             }
         }
         for (ClickHouseEntityState state : entityStateUpdates.values()) {
@@ -85,7 +86,6 @@ final class ClickHouseStateBatch implements AutoCloseable {
             commitRow(rows, "entity state update", pointer.getFamily(), pointer.getTime(), partitionRowCounts);
         }
         sealed = true;
-        return ordinal;
     }
 
     int getRollbackCount() {
@@ -162,14 +162,12 @@ final class ClickHouseStateBatch implements AutoCloseable {
     private void beginSparseRow(ClickHouseRowBinaryBuffer rows, ClickHouseFamily family, long rowId, int time, int worldId, int x, int z, int ordinal) {
         rows.beginRow();
         rows.set("write_version", ClickHouseSchema.VERSION);
-        rows.set("dataset_id", identity.getDatasetId());
-        rows.set("producer_id", identity.getProducerId());
         rows.set("batch_sequence", identity.getBatchSequence());
         rows.set("batch_id", identity.getBatchId());
         rows.set("batch_ordinal", ordinal);
         rows.set("family", family.getTableName());
         rows.set("rowid", rowId);
-        rows.set("time", Integer.toUnsignedLong(time));
+        rows.set("time", time);
         rows.set("wid", worldId);
         rows.set("x", x);
         rows.set("z", z);
@@ -193,9 +191,7 @@ final class ClickHouseStateBatch implements AutoCloseable {
     }
 
     private boolean isLocal(ClickHouseEventPointer pointer, int eventCount) {
-        return identity.getDatasetId().equals(pointer.getDatasetId())
-                && identity.getProducerId().equals(pointer.getProducerId())
-                && identity.getBatchSequence() == pointer.getBatchSequence()
+        return identity.getBatchSequence() == pointer.getBatchSequence()
                 && pointer.getBatchOrdinal() < eventCount;
     }
 

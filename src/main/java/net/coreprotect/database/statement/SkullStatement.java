@@ -29,15 +29,17 @@ public class SkullStatement {
     }
 
     public static void getData(Statement statement, BlockState block, String query) {
-        if (!(block instanceof Skull)) {
-            return;
-        }
+        try {
+            if (!(block instanceof Skull)) {
+                return;
+            }
 
-        Skull skull = (Skull) block;
-        try (ResultSet resultSet = statement.executeQuery(query)) {
+            Skull skull = (Skull) block;
+            ResultSet resultSet = statement.executeQuery(query);
+
             while (resultSet.next()) {
                 String owner = resultSet.getString("owner");
-                if (owner != null && !owner.isEmpty()) {
+                if (owner != null && owner.length() > 1) {
                     PaperAdapter.ADAPTER.setSkullOwner(skull, owner);
                 }
 
@@ -46,6 +48,8 @@ public class SkullStatement {
                     PaperAdapter.ADAPTER.setSkullSkin(skull, skin);
                 }
             }
+
+            resultSet.close();
         }
         catch (Exception e) {
             ErrorReporter.report(e);

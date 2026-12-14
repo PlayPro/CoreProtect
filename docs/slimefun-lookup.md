@@ -1,96 +1,99 @@
-# Slimefun ID lookup: scope and validation
+# Slimefun integration for CoreProtect CE v25.0
 
-ID history lookup reads `slimefun:slimefun_item` from item metadata already
-stored by CoreProtect; it cannot find an event that CoreProtect did not record.
-For a read-only view of a currently loaded Slimefun BlockMenu, point at its
-block within six blocks and run `/co sfmachine` or `/co sfmachine ID`. It shows
-only the preset's stored inventory slots, not display slots. It requires the
-lookup, container lookup and inspect permissions. This is a live view, not
-machine transaction history, rollback or a way to find machines elsewhere in
-the world. It deliberately does not load absent menus, support universal menus,
-or handle addon-specific storage. The Slimefun legacy menu API is optional and
-may change between versions.
+This checkout uses the source tree from the official `v25.0` tag
+(`3fa1da01f0b90d7a9f65d2e68fa17c49c6eb8b37`), with the integration changes
+applied on top. It has not been built or verified on a real server in this
+workspace. Use a disposable server and backups; do not deploy to production.
+The experimental tests in `src/ciTest` are not wired into the release's default
+Maven build and have not been validated against the release.
 
-Neither feature modifies player inventories or Slimefun data. IDs must contain
-only ASCII letters, digits, underscores, hyphens or periods (maximum 128
-characters). The live view copies the preset's stored slots and their item
-metadata in memory; this temporary copy is not a persisted history record and
-cannot be used for rollback.
-
-Experimental capture records the ID, block-info JSON and stored slots of an
-already-loaded legacy BlockMenu when a player breaks it, attached to that block
-break's CoreProtect metadata. It does not cover unloaded or universal menus,
-explosions, indirect breaks, other storage systems or later inventory changes.
-Slimefun's ticker can mutate machines asynchronously, so capture is not proven
-to be an atomic snapshot. Database persistence, item metadata round-trips and
-real server behavior have not been verified. This is not an item transaction
-history.
-
-Experimental block rollback can use such a snapshot to recreate the underlying
-block, Slimefun block-info JSON, stored menu slots and ticker registration. This
-is limited to a directly broken, loaded legacy BlockMenu captured by this version;
-it is not machine inventory transaction history. Records from before capture was
-installed cannot provide the missing state. It is disabled on Folia and requires
-`rollback-items: true`. Undo via
-`/co restore`, rollback of machine placement, universal inventories, explosions,
-indirect breaks, addon-specific storage, in-flight machine operations and
-inventory changes are unsupported.
-
-The operation refuses an occupied location, existing Slimefun data or inventory
-file, pending deletion, unavailable/disabled machine, changed slot layout, or
-multiple selected block records at one location. Narrow the time range if other
-block records at the location are selected. Vanilla container records at captured
-machine locations are skipped. A failure after world mutation may leave a partial
-machine; inspect the server log and location before trying again. As Slimefun
-uses an asynchronous ticker and other state outside these records, neither atomic
-capture nor complete addon behavior or durability is guaranteed. This feature has
-not been verified on a real server and must not be relied on for production.
-
-Examples (existing lookup permissions apply):
+## Finding items
 
 ```
-/co lookup u:Steve t:7d a:item sf:ELECTRIC_MOTOR #ui
-/co lookup u:Steve t:7d a:container sf:ELECTRIC_MOTOR #ui
+/co lookup u:Steve t:7d a:item sf:ELECTRIC_MOTOR
+/co lookup u:Steve t:7d a:container sf:ELECTRIC_MOTOR
 ```
 
-The search compares complete IDs case-insensitively after decoding saved metadata.
-It refuses more than 2,000 candidate records and requires a time range; add a
-user, radius or Minecraft material to narrow it. It performs a fresh scan per
-page; concurrent writes can change the results during or between scans. Count,
-summary, direct rollback/restore, and editing filters in the result
-UI are not supported for this filter. Older or undecodable records may not have
-an identifiable ID. Normal CoreProtect logging configuration, retention and
-permissions remain in effect.
+`sf:` searches stored item metadata for a complete, case-insensitive Slimefun
+ID. A time range and an item, container or inventory action are required. The
+scan is limited to 2,000 candidate rows; narrow the user, radius, material or
+time range. Pages rerun the scan, and concurrent changes can affect results.
+Count, summary, purge, rollback and restore cannot use the `sf:` filter. Item
+records without decodable Slimefun IDs will not match. Standard logging,
+permissions and retention still apply. This release does not include the newer
+development-branch graphical command UI.
 
-## Before production
+To inspect currently loaded legacy BlockMenu stored slots without modifying the
+machine, look at it within six blocks and run `/co sfmachine` or
+`/co sfmachine ELECTRIC_MOTOR`. The command requires `coreprotect.lookup`,
+`coreprotect.lookup.container` and `coreprotect.inspect`; it is a live view,
+not machine history.
 
-These checks require a **disposable** server and have not been verified by the
-source-only tests:
+## Experimental machine rollback (enabled)
 
-1. Back up worlds, player data, Slimefun data and the CoreProtect database.
-   Use copies on an isolated server with the intended Paper/Spigot, Slimefun and
-   addon versions. Keep production offline for recovery testing.
-2. Create two Slimefun items sharing a Minecraft material, plus a vanilla item of
-   that material. Move them through normal inventories and containers, and drop
-   and pick them up. Wait for CoreProtect's consumer to flush.
-3. Search each ID with `a:item`, `a:container` and, for a named player,
-   `a:inventory`; verify exact matching, permissions, pages, zero results and the
-   oversized-search error. Test the UI and chat fallbacks for supported clients.
-   Open a machine to load its menu, then test `/co sfmachine` with and without
-   an ID filter. Confirm display slots are omitted and inventory contents remain
-   unchanged; check permission denial and absent/disabled Slimefun.
-4. On the disposable copy, place a supported legacy BlockMenu machine, put a
-   distinctive item in a stored slot and open its menu. Wait at least a minute
-   after placement so the rollback time can exclude that placement. Break the
-   machine as a player, wait for the consumer and Slimefun deletion queue, and
-   run `/co rollback u:<player> t:<time-since-break> r:2 a:block` while standing
-   near it. Check console warnings, the machine ID, all stored slots and item
-   metadata, then run the machine and restart the server to check persistence.
-   Do not use valuable items: drops from the break are not removed by this
-   operation and can be duplicated. Test conflicts and failure paths separately.
-   This test does not establish support for other machines or addons.
-5. If evaluating PlugMan, use a second isolated copy and repeat with pending
-   activity while disabling and enabling the plugin, including database failure
-   scenarios. Compare database rows and restart the server afterwards. A passing
-   test for one setup does not establish general PlugMan compatibility; prefer
-   normal restarts. Never unload a plugin while critical data is unbacked up.
+For a directly player-broken, already-loaded legacy `BlockMenu` machine, the
+plugin attempts to capture the block ID, block-info JSON, and stored inventory
+slots before Slimefun handles the break. Rollback attempts to restore that
+record and re-register its ticker. Data from breaks before installation was not
+captured and cannot be recovered. The capture, restore, ticker and database
+integration have not been tested on a real server; they are **not** general
+Slimefun support.
+
+Only a single recorded block break at the selected location is supported. The
+restore is refused for conflicting block records, existing block or Slimefun
+data, pending deletion, missing/disabled Slimefun item, different slot layout,
+Folia, `/co restore`, or disabled `rollback-items`. Container history at a
+captured machine location is skipped. Explosion and indirect breaks, machine
+placement rollback, universal menus, addon-specific state, and arbitrary
+inventory transaction rollback are unsupported. A failed restore can leave a
+partially changed machine: inspect the log and the location before retrying.
+
+To avoid copying original drops, the integration records the UUID and full item
+stack of the Slimefun machine drop and its menu drops observed synchronously
+during that same break event. On rollback, every original entity must still be
+loaded, unchanged and in the same world. The full set of menu drops must match
+the captured slots and the single machine item must match its Slimefun ID. The
+original entities are rechecked and removed before the ticker is enabled. If an
+item was picked up, merged, changed, despawned, unloaded, not recognized, or
+captured before receipts were implemented, rollback is refused; no equivalent
+items are taken from players. Some machine/addon drop paths are not recognized.
+
+This mechanism is experimental, not an atomic world/database transaction: an
+exception or crash during restoration or drop removal can leave partial state,
+including possible duplication or loss. Machine processing may also race
+Slimefun's asynchronous ticker. Persistence after restart is unverified. Do not
+use this code on a production server.
+
+## Disposable-server test
+
+1. Back up worlds, player data, Slimefun data and the CoreProtect database. Use
+   copies on a disposable Paper/Spigot server and do not use valuable items.
+2. Create a legacy machine and put distinctive disposable items in its stored
+   slots. Wait until it is saved, then break it as a player. Leave all original
+   drops on the ground unchanged and loaded; wait for pending Slimefun deletions
+   and CoreProtect writes to finish.
+3. Select only that break, for example `/co rollback u:NAME t:1m r:2 a:block`,
+   excluding the earlier placement. Check warnings, machine type, data, stored
+   slots and ticker behavior; verify that only the original recorded drops are
+   removed. Restart and check again. Use disposable items.
+4. Repeat after picking up, merging, moving or despawning an original drop.
+   Rollback must be refused without removing any other items. Also test
+   conflicts, occupied destination, disabled Slimefun and queued deletion on
+   copies; failed attempts must not be marked as successful. Test PlugMan only
+   on copies, including active queues and simulated database failure.
+
+## PlugMan and shutdown safety
+
+A data-directory file lock prevents two CoreProtect instances from using the
+same directory concurrently, including across classloaders. On startup, the plugin
+creates `plugins/CoreProtect/unclean-shutdown.lock` and removes it only after a
+clean shutdown and queue drain. If shutdown fails, times out, or the process
+crashes, the marker remains and the next load is refused. Inspect the console,
+the database and backups before removing that marker manually. The separate
+`instance.lock` file is used for the operating-system lock and should be left in
+place.
+
+This is a fail-closed guard, not a durable queue: it cannot recover records that
+were still in memory when a classloader was discarded or a process crashed. It
+does not guarantee lossless PlugMan reloads, and has not been validated on a real
+server. Prefer normal server restarts and verified backups.

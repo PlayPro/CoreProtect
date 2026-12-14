@@ -1,7 +1,6 @@
 package net.coreprotect.listener.player.inspector;
 
 import java.sql.Connection;
-import java.sql.Statement;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -14,14 +13,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.bukkit.entity.Player;
 
 import net.coreprotect.config.ConfigHandler;
-import net.coreprotect.consumer.Consumer;
 import net.coreprotect.database.Database;
 import net.coreprotect.language.Phrase;
-import net.coreprotect.listener.channel.PluginChannelHandshakeListener;
-import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
-import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.LookupThrottle;
 
 public abstract class BaseInspector {
@@ -49,58 +44,43 @@ public abstract class BaseInspector {
         lookupExecutor = executor;
     }
 
-    protected void startInspection(Player player, InspectionTask inspection) {
-        LookupThrottle.Claim claim;
+    protected void startInspection(Player player, Runnable inspection) {
         try {
-            claim = acquireInspection(player);
+            acquireInspection(player);
         }
         catch (InspectionException e) {
             Chat.sendMessage(player, e.getMessage());
             return;
         }
 
-        PluginChannelHandshakeListener handshakeListener = PluginChannelHandshakeListener.getInstance();
-        if (handshakeListener != null) {
-            handshakeListener.verifyNetworkingPermission(player);
-        }
-
-        runLookup(player, claim, () -> {
+        runLookup(player, () -> {
             try {
                 inspection.run();
             }
-            catch (InspectionException e) {
-                Chat.sendMessage(player, e.getMessage());
-            }
-            catch (Exception e) {
-                ErrorReporter.report(e);
+            finally {
+                LookupThrottle.release(player.getName());
             }
         });
-    }
-
-    protected final void withStatement(Player player, InspectionQuery query) throws Exception {
-        try (Connection connection = getDatabaseConnection(player); Statement statement = connection.createStatement()) {
-            query.run(connection, statement);
-        }
     }
 
     /**
      * Runs a lookup on the shared inspector threads. The caller holds the player's throttle slot and the lookup
      * releases it, so it is only released here when the lookup is rejected or discarded at shutdown.
      */
-    public static void runLookup(Player player, LookupThrottle.Claim claim, Runnable lookup) {
+    public static void runLookup(Player player, Runnable lookup) {
         ThreadPoolExecutor executor = lookupExecutor;
         try {
             if (executor == null) {
                 throw new RejectedExecutionException();
             }
-            executor.execute(new InspectorLookup(player.getName(), claim, lookup));
+            executor.execute(new InspectorLookup(player.getName(), lookup));
         }
         catch (RejectedExecutionException e) {
-            claim.close();
+            LookupThrottle.release(player.getName());
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
         }
         catch (RuntimeException | Error e) {
-            claim.close();
+            LookupThrottle.release(player.getName());
             throw e;
         }
     }
@@ -144,20 +124,18 @@ public abstract class BaseInspector {
     private static void discardQueued(List<Runnable> queued) {
         for (Runnable runnable : queued) {
             if (runnable instanceof InspectorLookup) {
-                ((InspectorLookup) runnable).claim.close();
+                LookupThrottle.release(((InspectorLookup) runnable).playerName);
             }
         }
     }
 
     private static final class InspectorLookup implements Runnable {
         private final String playerName;
-        private final LookupThrottle.Claim claim;
         private final Runnable lookup;
         private volatile Thread thread;
 
-        private InspectorLookup(String playerName, LookupThrottle.Claim claim, Runnable lookup) {
+        private InspectorLookup(String playerName, Runnable lookup) {
             this.playerName = playerName;
-            this.claim = claim;
             this.lookup = lookup;
         }
 
@@ -166,7 +144,7 @@ public abstract class BaseInspector {
             thread = Thread.currentThread();
             activeLookups.add(this);
             try {
-                claim.runLookup(lookup);
+                lookup.run();
             }
             finally {
                 activeLookups.remove(this);
@@ -174,17 +152,8 @@ public abstract class BaseInspector {
         }
     }
 
-    private LookupThrottle.Claim acquireInspection(Player player) throws InspectionException {
-        requireInspectionAvailable();
-        LookupThrottle.Claim claim = LookupThrottle.acquire(player, 100);
-        if (claim == null) {
-            throw new InspectionException(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.COMMAND_THROTTLED));
-        }
-        return claim;
-    }
-
-    private static void requireInspectionAvailable() throws InspectionException {
-        if (ConfigHandler.converterRunning || ConfigHandler.migrationRunning) {
+    private void acquireInspection(Player player) throws InspectionException {
+        if (ConfigHandler.converterRunning) {
             throw new InspectionException(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.UPGRADE_IN_PROGRESS));
         }
 
@@ -192,32 +161,18 @@ public abstract class BaseInspector {
             throw new InspectionException(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PURGE_IN_PROGRESS));
         }
 
-        if (Consumer.isDatabaseReloadBlocked()) {
+        if (!LookupThrottle.tryAcquire(player.getName(), 100)) {
             throw new InspectionException(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
         }
     }
 
     protected Connection getDatabaseConnection(Player player) throws Exception {
-        requireInspectionAvailable();
-        if (!CoreProtectRuntime.canAcquireActiveUnscopedRead()) {
-            throw new InspectionException(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
-        }
-        Connection connection = CoreProtectRuntime.acquirePostOpenReadConnection(Database.getConnection(true));
+        Connection connection = Database.getConnection(true);
         if (connection == null) {
             throw new InspectionException(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.DATABASE_BUSY));
         }
 
         return connection;
-    }
-
-    @FunctionalInterface
-    protected interface InspectionTask {
-        void run() throws Exception;
-    }
-
-    @FunctionalInterface
-    protected interface InspectionQuery {
-        void run(Connection connection, Statement statement) throws Exception;
     }
 
     public static class InspectionException extends Exception {

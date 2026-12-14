@@ -4,7 +4,6 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -76,7 +75,11 @@ public class TimeParser {
         }
 
         long toSeconds() {
-            return durationSeconds(entries);
+            double total = 0.0;
+            for (UnitEntry entry : entries) {
+                total += entry.amount.doubleValue() * entry.unit.seconds;
+            }
+            return (long) total;
         }
 
         void appendFormatted(StringBuilder builder, boolean compactRange) {
@@ -100,39 +103,10 @@ public class TimeParser {
         }
     }
 
-    public static final class ParsedTime {
+    private static final class ParsedTime {
         private final DurationSide first = new DurationSide();
         private final DurationSide second = new DurationSide();
         private boolean range;
-        private String invalidArgument;
-        private boolean invalidTimeRange;
-
-        public long[] sortedSeconds() {
-            long firstSeconds = first.toSeconds();
-            long secondSeconds = range ? second.toSeconds() : 0L;
-            return new long[] { Math.max(firstSeconds, secondSeconds), Math.min(firstSeconds, secondSeconds) };
-        }
-
-        public String invalidArgument() {
-            return invalidArgument;
-        }
-
-        public boolean isInvalidTimeRange() {
-            return invalidTimeRange;
-        }
-
-        public String description() {
-            if (first.isEmpty()) {
-                return "";
-            }
-            StringBuilder builder = new StringBuilder();
-            first.appendFormatted(builder, range);
-            if (range && !second.isEmpty()) {
-                builder.append(" -");
-                second.appendFormatted(builder, true);
-            }
-            return builder.toString();
-        }
     }
 
     /**
@@ -143,37 +117,14 @@ public class TimeParser {
      * @return An array of two longs - [time1, time2]
      */
     public static long[] parseTime(String[] inputArguments) {
-        return parseDurationArguments(inputArguments).sortedSeconds();
-    }
-
-    public static long[] parsePurgeTime(String[] inputArguments) {
         ParsedTime parsed = parseDurationArguments(inputArguments);
-        long[] bounds = parsed.sortedSeconds();
-        if (!parsed.range) {
-            bounds[1] = bounds[0];
-            bounds[0] = 0L;
-        }
-        return bounds;
-    }
+        long timeStart = parsed.first.toSeconds();
+        long timeEnd = parsed.range ? parsed.second.toSeconds() : 0L;
 
-    public static boolean isValidDuration(String spec) {
-        return parseDurationSpec(spec, new ParsedTime());
-    }
-
-    public static long parseDurationSeconds(String value) {
-        if (value == null) {
-            return 0L;
+        if (timeEnd >= timeStart) {
+            return new long[] { timeEnd, timeStart };
         }
-        List<UnitEntry> entries = parseSide(value.trim().toLowerCase(Locale.ROOT).replace(" ", ""), false);
-        return entries == null ? 0L : durationSeconds(entries);
-    }
-
-    private static long durationSeconds(List<UnitEntry> entries) {
-        double total = 0.0;
-        for (UnitEntry entry : entries) {
-            total += entry.amount.doubleValue() * entry.unit.seconds;
-        }
-        return (long) total;
+        return new long[] { timeStart, timeEnd };
     }
 
     /**
@@ -184,64 +135,74 @@ public class TimeParser {
      * @return A formatted time string
      */
     public static String parseTimeString(String[] inputArguments) {
-        return parseDurationArguments(inputArguments).description();
+        ParsedTime parsed = parseDurationArguments(inputArguments);
+        if (parsed.first.isEmpty()) {
+            return "";
+        }
+
+        StringBuilder builder = new StringBuilder();
+        parsed.first.appendFormatted(builder, parsed.range);
+        if (parsed.range && !parsed.second.isEmpty()) {
+            builder.append(" -");
+            parsed.second.appendFormatted(builder, true);
+        }
+        return builder.toString();
     }
 
-    public static ParsedTime parseDurationArguments(String[] inputArguments) {
+    private static ParsedTime parseDurationArguments(String[] inputArguments) {
         ParsedTime parsed = new ParsedTime();
-        String pendingPrefix = null;
+        int next = 0;
 
         for (int index = 1; index < inputArguments.length; index++) {
-            String raw = inputArguments[index];
-            String argument = ParserUtils.normalize(raw);
+            String argument = ParserUtils.normalize(inputArguments[index]);
+            if (ParserUtils.equalsAny(argument, TIME_PREFIXES)) {
+                next = 1;
+                continue;
+            }
+
             String stripped = ParserUtils.stripPrefix(argument, TIME_PREFIXES);
-            if (pendingPrefix != null) {
-                if (stripped != null || !parseDurationSpec(argument, parsed)) {
-                    parsed.invalidArgument = pendingPrefix;
-                    return parsed;
+            if (next == 1 || stripped != null) {
+                String spec = (stripped != null) ? stripped : argument;
+                next = 0;
+
+                if (spec.isEmpty() || spec.startsWith("-") || spec.endsWith("-")) {
+                    continue;
                 }
-                pendingPrefix = null;
+
+                int dashIndex = spec.indexOf('-');
+                if (dashIndex >= 0) {
+                    if (spec.indexOf('-', dashIndex + 1) >= 0) {
+                        continue;
+                    }
+                    List<UnitEntry> startEntries = parseSide(spec.substring(0, dashIndex));
+                    List<UnitEntry> endEntries = parseSide(spec.substring(dashIndex + 1));
+                    if (startEntries != null && endEntries != null) {
+                        parsed.first.merge(startEntries);
+                        parsed.second.merge(endEntries);
+                        parsed.range = true;
+                    }
+                }
+                else {
+                    List<UnitEntry> entries = parseSide(spec);
+                    if (entries != null) {
+                        if (parsed.range) {
+                            parsed.second.merge(entries);
+                        }
+                        else {
+                            parsed.first.merge(entries);
+                        }
+                    }
+                }
             }
-            else if ("".equals(stripped)) {
-                pendingPrefix = raw;
-            }
-            else if (stripped != null && !parseDurationSpec(stripped, parsed)) {
-                parsed.invalidArgument = raw;
-                return parsed;
+            else {
+                next = 0;
             }
         }
 
-        parsed.invalidArgument = pendingPrefix;
         return parsed;
     }
 
-    private static boolean parseDurationSpec(String spec, ParsedTime parsed) {
-        int dashIndex = spec.indexOf('-');
-        if (dashIndex < 0) {
-            List<UnitEntry> entries = parseSide(spec, true);
-            if (entries == null) {
-                return false;
-            }
-            (parsed.range ? parsed.second : parsed.first).merge(entries);
-        }
-        else {
-            List<UnitEntry> startEntries = parseSide(spec.substring(0, dashIndex), true);
-            List<UnitEntry> endEntries = parseSide(spec.substring(dashIndex + 1), true);
-            if (startEntries == null || endEntries == null) {
-                return false;
-            }
-            parsed.first.merge(startEntries);
-            parsed.second.merge(endEntries);
-            parsed.range = true;
-            if (parsed.first.toSeconds() == parsed.second.toSeconds()) {
-                parsed.invalidTimeRange = true;
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static List<UnitEntry> parseSide(String spec, boolean allowCommandSyntax) {
+    private static List<UnitEntry> parseSide(String spec) {
         if (spec.isEmpty()) {
             return null;
         }
@@ -249,13 +210,12 @@ public class TimeParser {
         Matcher matcher = DURATION_TOKEN.matcher(spec);
         int position = 0;
         while (position < spec.length()) {
-            char first = spec.charAt(position);
-            if (allowCommandSyntax && first == ',') {
+            if (spec.charAt(position) == ',') {
                 position++;
                 continue;
             }
             matcher.region(position, spec.length());
-            if ((!allowCommandSyntax && first == '.') || !matcher.lookingAt()) {
+            if (!matcher.lookingAt()) {
                 return null;
             }
             String numberText = matcher.group(1);
@@ -272,12 +232,6 @@ public class TimeParser {
         return entries.isEmpty() ? null : entries;
     }
 
-    private static final String[] ROW_PREFIXES = {
-            "rows:",
-            "row:",
-            "limit:"
-    };
-
     /**
      * Parse rows from command arguments
      * 
@@ -291,12 +245,12 @@ public class TimeParser {
 
         for (int index = 1; index < inputArguments.length; index++) {
             String argument = ParserUtils.normalize(inputArguments[index]);
-            if (ParserUtils.equalsAny(argument, ROW_PREFIXES)) {
+            if (argument.equals("rows:")) {
                 next = 1;
                 continue;
             }
 
-            String stripped = ParserUtils.stripPrefix(argument, ROW_PREFIXES);
+            String stripped = ParserUtils.stripPrefix(argument, "rows:");
             if (next == 1 || stripped != null) {
                 String rowSpec = ((stripped != null) ? stripped : argument).trim();
                 next = 0;
@@ -310,29 +264,6 @@ public class TimeParser {
         }
 
         return rows;
-    }
-
-    public static int parseRows(String rowSpec) {
-        if (rowSpec == null) {
-            return 0;
-        }
-        String trimmed = rowSpec.trim();
-        if (trimmed.isEmpty() || trimmed.length() > 10) {
-            return 0;
-        }
-        for (int i = 0; i < trimmed.length(); i++) {
-            char c = trimmed.charAt(i);
-            if (c < '0' || c > '9') {
-                return 0;
-            }
-        }
-        try {
-            int parsed = Integer.parseInt(trimmed);
-            return parsed > 0 ? parsed : 0;
-        }
-        catch (NumberFormatException e) {
-            return 0;
-        }
     }
 
     private static boolean isPositiveRowCount(String value) {

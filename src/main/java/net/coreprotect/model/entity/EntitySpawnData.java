@@ -7,7 +7,7 @@ import org.bukkit.entity.EntityType;
 
 public final class EntitySpawnData {
 
-    public static final int MAX_PERSISTENCE_ATTEMPTS = 3;
+    private static final int MAX_PERSISTENCE_ATTEMPTS = 3;
 
     public enum Operation {
         VERIFY,
@@ -176,10 +176,6 @@ public final class EntitySpawnData {
         return removalTime;
     }
 
-    public int getPersistenceAttempts() {
-        return persistenceAttempts;
-    }
-
     public EntitySpawnData retryLog() {
         if (operation != null || persistenceAttempts >= MAX_PERSISTENCE_ATTEMPTS) {
             return null;
@@ -188,23 +184,10 @@ public final class EntitySpawnData {
     }
 
     public EntitySpawnData retryVerification(long epoch) {
-        return retryVerification(uuid, epoch);
-    }
-
-    public EntitySpawnData retryVerification(UUID targetUuid, long epoch) {
         if (operation != Operation.VERIFY || persistenceAttempts >= MAX_PERSISTENCE_ATTEMPTS) {
             return null;
         }
-        UUID resolvedUuid = targetUuid != null ? targetUuid : uuid;
-        return new EntitySpawnData(operation, resolvedUuid, previousUuid, entityType, location, blockRowId, trackingRowId, state,
+        return new EntitySpawnData(operation, uuid, previousUuid, entityType, location, blockRowId, trackingRowId, state,
                 rolledBack, epoch, killRowId, pairedBlockRowId, persistenceAttempts + 1, removalOrigin, removalTime);
-    }
-
-    public EntitySpawnData relocateVerification(UUID targetUuid) {
-        if (operation != Operation.VERIFY || targetUuid == null || targetUuid.equals(uuid)) {
-            return this;
-        }
-        return new EntitySpawnData(operation, targetUuid, previousUuid, entityType, location, blockRowId, trackingRowId, state,
-                rolledBack, verificationEpoch, killRowId, pairedBlockRowId, persistenceAttempts, removalOrigin, removalTime);
     }
 }

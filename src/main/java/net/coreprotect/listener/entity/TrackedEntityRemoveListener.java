@@ -7,6 +7,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityRemoveEvent;
 
+import net.coreprotect.consumer.Queue;
 import net.coreprotect.listener.player.EntityInteractionListener;
 import net.coreprotect.listener.player.InventoryChangeListener;
 import net.coreprotect.utility.EntitySpawnTracking;
@@ -34,10 +35,6 @@ public final class TrackedEntityRemoveListener implements Listener {
             }
         }
         switch (event.getCause()) {
-            case ENTER_BLOCK:
-                EntitySpawnTracking.handleUnload(entity);
-                return;
-            case TRANSFORMATION:
             case UNLOAD:
                 return;
             case DEATH:
@@ -58,7 +55,8 @@ public final class TrackedEntityRemoveListener implements Listener {
         if (EntitySpawnTracking.isTrackedOrPendingIdentity(entity)) {
             InventoryChangeListener.flushEntityContainer(entity);
             EntityInteractionListener.flushPendingInteractions(entity);
-            EntitySpawnTracking.recordRemoval(entity);
+            Queue.queueEntitySpawnRemoved(entity);
+            EntitySpawnTracking.clearTracking(entity.getUniqueId());
         }
     }
 }

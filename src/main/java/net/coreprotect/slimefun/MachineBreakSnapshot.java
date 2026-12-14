@@ -71,13 +71,70 @@ public final class MachineBreakSnapshot {
         data.put("id", id);
         data.put("block-info", json);
         data.put("slots", savedSlots);
-        return new MachineBreakSnapshot(data);
+        MachineBreakSnapshot result = new MachineBreakSnapshot(data);
+        // Do not enqueue a snapshot which the configured database codec cannot persist.
+        List<Object> metadata = new ArrayList<>();
+        metadata.add(result.metadataEntry());
+        byte[] encoded = net.coreprotect.database.statement.BlockStatement.serializeMetadata(metadata);
+        List<Object> decoded = net.coreprotect.database.statement.BlockStatement.deserializeMetadata(encoded);
+        if (decoded == null || decoded.size() != 1 || !isMetadataEntry(decoded.get(0))) {
+            throw new IllegalStateException("Slimefun machine snapshot cannot be persisted");
+        }
+        return result;
+    }
+
+    public String machineId() {
+        return (String) data.get("id");
+    }
+
+    public List<ItemStack> storedItems() {
+        List<ItemStack> result = new ArrayList<>();
+        for (Object value : (List<?>) data.get("slots")) {
+            Map<?, ?> slot = (Map<?, ?>) value;
+            if (slot.containsKey("item")) {
+                ItemStack item = ItemUtils.unserializeItemStack(slot.get("item"));
+                if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
+                    throw new IllegalStateException("Cannot decode a captured machine item");
+                }
+                result.add(item);
+            }
+        }
+        return result;
+    }
+
+    public void setDropReceipt(List<Map<String, Object>> drops) {
+        data.put("drop-receipt-v1", new ArrayList<>(drops));
+        try {
+            byte[] encoded = net.coreprotect.database.statement.BlockStatement.serializeMetadata(java.util.Collections.singletonList(metadataEntry()));
+            List<Object> decoded = net.coreprotect.database.statement.BlockStatement.deserializeMetadata(encoded);
+            if (decoded == null || decoded.size() != 1 || !isMetadataEntry(decoded.get(0))) {
+                throw new IllegalStateException("machine drop receipt cannot be persisted");
+            }
+        }
+        catch (RuntimeException e) {
+            data.remove("drop-receipt-v1");
+            throw e;
+        }
     }
 
     public Map<String, Object> metadataEntry() {
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put(METADATA_KEY, data);
         return entry;
+    }
+
+    public static boolean isMachineRow(Object[] row) {
+        if (row == null || row.length <= 14 || !(row[12] instanceof byte[])
+                || !(row[14] instanceof Integer) || (Integer) row[14] != 0
+                || !(row[8] instanceof Integer) || (Integer) row[8] != 0) {
+            return false;
+        }
+        List<Object> metadata = net.coreprotect.database.statement.BlockStatement.deserializeMetadata((byte[]) row[12]);
+        return metadata != null && metadata.stream().anyMatch(MachineBreakSnapshot::isMetadataEntry);
+    }
+
+    public static String rowLocation(Object[] row) {
+        return row[10] + ":" + row[3] + "," + row[4] + "," + row[5];
     }
 
     public static boolean isMetadataEntry(Object value) {

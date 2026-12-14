@@ -34,7 +34,10 @@ public final class LegacyMachineRollback {
      * A failure after changing the block may leave a partially restored machine;
      * callers must report it and must not mark the database row as applied.
      */
-    public static void restore(Plugin slimefun, Block block, BlockData blockData, Object metadata) throws ReflectiveOperationException {
+    public static void restore(Plugin slimefun, Block block, BlockData blockData, Object metadata, MachineDropReceipt reclaimDrops) throws ReflectiveOperationException {
+        if (reclaimDrops == null) {
+            throw new IllegalArgumentException("missing machine drop reclamation");
+        }
         if (slimefun == null || !slimefun.isEnabled() || block == null || blockData == null || blockData.getMaterial().isAir()) {
             throw new IllegalStateException("Slimefun, block or block data is unavailable");
         }
@@ -130,15 +133,31 @@ public final class LegacyMachineRollback {
                 throw new IllegalStateException("the restored machine's stored slots are not empty");
             }
         }
-        for (Map.Entry<Integer, ItemStack> entry : slots.entrySet()) {
-            if (entry.getValue() != null) {
-                replaceItem.invoke(menu, entry.getKey(), entry.getValue().clone(), false);
+        try {
+            for (Map.Entry<Integer, ItemStack> entry : slots.entrySet()) {
+                if (entry.getValue() != null) {
+                    replaceItem.invoke(menu, entry.getKey(), entry.getValue().clone(), false);
+                }
             }
+            for (Map.Entry<Integer, ItemStack> entry : slots.entrySet()) {
+                if (!java.util.Objects.equals(entry.getValue(), inventory.getItem(entry.getKey()))) {
+                    throw new IllegalStateException("a machine item could not be restored exactly");
+                }
+            }
+            // Ticker stays disabled while the original item entities are reclaimed.
+            reclaimDrops.reclaim();
         }
-        for (Map.Entry<Integer, ItemStack> entry : slots.entrySet()) {
-            if (!java.util.Objects.equals(entry.getValue(), inventory.getItem(entry.getKey()))) {
-                throw new IllegalStateException("a machine item could not be restored exactly");
+        catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            // Originals must remain the source of truth if reclamation could not finish.
+            for (int slot : slots.keySet()) {
+                try {
+                    replaceItem.invoke(menu, slot, null, false);
+                }
+                catch (ReflectiveOperationException | RuntimeException cleanupFailure) {
+                    e.addSuppressed(cleanupFailure);
+                }
             }
+            throw e;
         }
         // A second call updates Slimefun's ticker registration after item restoration.
         setInfo.invoke(null, block, json, true);

@@ -339,6 +339,9 @@ public final class LookupResultUi {
         if (!draft.rollbackState().isEmpty()) {
             parts.add(Chat.escapeComponentTags(draft.rollbackState()));
         }
+        if (hasSlimefunFilter(request)) {
+            parts.add("sf:" + Chat.escapeComponentTags(request.filters.slimefunId));
+        }
         return String.join(" · ", parts);
     }
 
@@ -488,10 +491,12 @@ public final class LookupResultUi {
                                 headerLine, currentPage, rowsPerPage, totalPages, rowSpecs, chatLines, sourceDraft, null),
                         editDraft, null))));
 
-        screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_EDIT_FILTERS), UiAction.callback((p, r) ->
-                openEditFilters(p, safeLabel, request, sessionEntry, sessionGeneration, editDraft,
-                        () -> renderStandardResults(p, safeLabel, request, sessionEntry, sessionGeneration, requestSeq,
-                                headerLine, currentPage, rowsPerPage, totalPages, rowSpecs, chatLines, sourceDraft, null)))));
+        if (!hasSlimefunFilter(request)) {
+            screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_EDIT_FILTERS), UiAction.callback((p, r) ->
+                    openEditFilters(p, safeLabel, request, sessionEntry, sessionGeneration, editDraft,
+                            () -> renderStandardResults(p, safeLabel, request, sessionEntry, sessionGeneration, requestSeq,
+                                    headerLine, currentPage, rowsPerPage, totalPages, rowSpecs, chatLines, sourceDraft, null)))));
+        }
 
         if (isRollbackEligible(request)) {
             long oldestResultTime = resolveOldestResultTime(sessionEntry);
@@ -600,9 +605,11 @@ public final class LookupResultUi {
             screen.addButton(UiButton.of(Phrase.build(Phrase.LOOKUP_PAGE, "1"), UiAction.callback((p, r) ->
                     resumeStandardPage(p, safeLabel, request, sessionEntry, sessionGeneration, 1, request.pageSize, null, editDraft))));
         }
-        screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_EDIT_FILTERS), UiAction.callback((p, r) ->
-                openEditFilters(p, safeLabel, request, sessionEntry, sessionGeneration, editDraft,
-                        () -> showNoResults(p, safeLabel, request, sessionEntry, sessionGeneration, pageOverflow, sourceDraft)))));
+        if (!hasSlimefunFilter(request)) {
+            screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_EDIT_FILTERS), UiAction.callback((p, r) ->
+                    openEditFilters(p, safeLabel, request, sessionEntry, sessionGeneration, editDraft,
+                            () -> showNoResults(p, safeLabel, request, sessionEntry, sessionGeneration, pageOverflow, sourceDraft)))));
+        }
         screen.addButton(menuButton(safeLabel));
         screen.exitButton(closeButton());
         return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
@@ -1063,8 +1070,12 @@ public final class LookupResultUi {
         return sourceDraft != null ? sourceDraft : UiFilterDraft.EMPTY;
     }
 
+    private static boolean hasSlimefunFilter(StandardLookupRequest request) {
+        return request != null && request.filters != null && request.filters.slimefunId != null;
+    }
+
     public static boolean isRollbackEligible(StandardLookupRequest request) {
-        if (request == null || request.origin == StandardLookupRequest.Origin.INSPECT) {
+        if (request == null || request.origin == StandardLookupRequest.Origin.INSPECT || hasSlimefunFilter(request)) {
             return false;
         }
         if (request.filters != null && request.filters.users != null && request.filters.users.contains("#container")) {

@@ -80,6 +80,12 @@ public class BlockBreakLogger {
             }
             int userId = UserStatement.getId(preparedStmt, event.getUser(), true);
             Location eventLocation = event.getLocation();
+            if (meta != null && meta.stream().anyMatch(net.coreprotect.slimefun.MachineBreakSnapshot::isMetadataEntry)
+                    && (eventLocation == null || !java.util.Objects.equals(location.getWorld(), eventLocation.getWorld())
+                            || location.getBlockX() != eventLocation.getBlockX() || location.getBlockY() != eventLocation.getBlockY()
+                            || location.getBlockZ() != eventLocation.getBlockZ())) {
+                throw new IllegalStateException("A Slimefun machine snapshot cannot be logged at a different location");
+            }
             int wid = WorldUtils.getWorldId(eventLocation.getWorld().getName());
             int time = (int) (System.currentTimeMillis() / 1000L);
             int x = eventLocation.getBlockX();

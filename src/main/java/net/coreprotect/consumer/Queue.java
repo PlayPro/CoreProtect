@@ -200,7 +200,12 @@ public class Queue {
         queueBlockBreak(user, block, type, blockData, breakType, extraData, blockNumber, null);
     }
 
-    private static void queueBlockBreak(String user, BlockState block, Material type, String blockData, Material breakType, int extraData, int blockNumber, String deferredArtName) {
+    /** Queue the root player break and its already-captured optional Slimefun state together. */
+    public static void queueBlockBreakWithMachineSnapshot(String user, BlockState block, Material type, String blockData, Material breakType, int extraData, int blockNumber, net.coreprotect.slimefun.MachineBreakSnapshot snapshot) {
+        queueBlockBreak(user, block, type, blockData, breakType, extraData, blockNumber, snapshot);
+    }
+
+    private static void queueBlockBreak(String user, BlockState block, Material type, String blockData, Material breakType, int extraData, int blockNumber, Object capturedDetail) {
         boolean matchingMaterial = type != null && block != null && type == block.getType();
         if (matchingMaterial && type == Material.SPAWNER && block instanceof CreatureSpawner) { // Mob spawner
             CreatureSpawner mobSpawner = (CreatureSpawner) block;
@@ -231,7 +236,8 @@ public class Queue {
             }
         }
 
-        Object detail = (extraData < 0 && type == Material.PAINTING && deferredArtName != null && !deferredArtName.isEmpty()) ? deferredArtName : null;
+        Object detail = capturedDetail instanceof net.coreprotect.slimefun.MachineBreakSnapshot ? capturedDetail
+                : (extraData < 0 && type == Material.PAINTING && capturedDetail instanceof String && !((String) capturedDetail).isEmpty()) ? capturedDetail : null;
         queueStandardData(new Object[] { null, Process.BLOCK_BREAK, type, extraData, breakType, 0, blockNumber, blockData }, new String[] { user, null }, block, false, detail, Consumer.reserveConsumer());
     }
 

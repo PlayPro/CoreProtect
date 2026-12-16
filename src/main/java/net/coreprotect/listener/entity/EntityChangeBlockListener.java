@@ -68,7 +68,7 @@ public final class EntityChangeBlockListener implements Listener {
                 return;
             }
             if (BlockUtils.isAir(newType)) {
-                String directActor = config.ENTITY_CHANGE ? getBlockChangeActor(entity, type) : null;
+                String directActor = config.ENTITY_CHANGE ? getBlockChangeActor(entity, type, newType) : null;
                 if (directActor == null) {
                     BlockFadeListener.recordBrittleIceActor(block, EntityUtils.getBreakUser(entity, "#entity"), entity instanceof Player);
                     return;
@@ -97,7 +97,7 @@ public final class EntityChangeBlockListener implements Listener {
             return;
         }
 
-        String user = getBlockChangeActor(entity, type);
+        String user = getBlockChangeActor(entity, type, newType);
         if (user == null) {
             return;
         }
@@ -115,7 +115,7 @@ public final class EntityChangeBlockListener implements Listener {
         }
     }
 
-    private static String getBlockChangeActor(Entity entity, Material type) {
+    private static String getBlockChangeActor(Entity entity, Material type, Material newType) {
         if (entity instanceof Enderman) {
             return "#enderman";
         }
@@ -141,7 +141,7 @@ public final class EntityChangeBlockListener implements Listener {
             return "#silverfish";
         }
         if (entity instanceof Projectile || entity instanceof Sheep || entity instanceof Rabbit || entity instanceof Villager
-                || (entity instanceof LivingEntity && type.name().equals("POWDER_SNOW"))) {
+                || (entity instanceof LivingEntity && (type.name().equals("POWDER_SNOW") || newType == Material.COBWEB))) {
             return EntityUtils.getBreakUser(entity, "#entity");
         }
         return null;

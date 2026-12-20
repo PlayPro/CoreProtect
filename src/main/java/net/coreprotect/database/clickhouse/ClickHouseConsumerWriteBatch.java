@@ -25,12 +25,14 @@ import net.coreprotect.consumer.Consumer;
 import net.coreprotect.database.ConsumerEntitySpawnUpdates;
 import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.Database;
+import net.coreprotect.model.entity.EntitySpawnIdentity;
 import net.coreprotect.model.rollback.RollbackUpdateTargets;
 import net.coreprotect.utility.ErrorReporter;
 import net.coreprotect.utility.StringUtils;
 
 public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
 
+    public static final int ENTITY_BATCH_SIZE = 500;
     private static final int TARGET_BATCH_ROWS = 100_000;
 
     private final ClickHouseDatabase database;
@@ -84,6 +86,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
         ClickHouseWriteBatch current = requireBatch();
         boolean published = false;
         try {
+            entitySpawnUpdates.validateKillLinks();
             database.publish(current);
             published = true;
             try {
@@ -410,6 +413,11 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
     public ConsumerEntitySpawnUpdates entitySpawnUpdates() {
         requireBatch();
         return entitySpawnUpdates;
+    }
+
+    public Map<Integer, EntitySpawnIdentity> prefetchEntityIdentities(Set<UUID> uuids, Set<Integer> rowIds) throws Exception {
+        requireBatch();
+        return entitySpawnUpdates.prefetchIdentities(uuids, rowIds);
     }
 
     @Override

@@ -35,7 +35,6 @@ import net.coreprotect.utility.WorldUtils;
 
 final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
 
-    private static final int SELECT_BATCH_SIZE = 500;
     private static final String COLUMNS = "rowid,producer_id,if(block_rowid_present=1,block_rowid,NULL) AS block_rowid,if(kill_rowid_present=1,kill_rowid,NULL) AS kill_rowid,uuid,current_wid,current_x,current_y,current_z,yaw,pitch,"
             + ClickHouseSchema.binary("if(entity_data_present=1,entity_data,NULL)", "data")
             + ",removed,batch_sequence,batch_ordinal,time,wid,x AS key_x,z AS key_z";
@@ -48,6 +47,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
     private final Set<Integer> loadedTrackingRowIds = new HashSet<>();
     private final Set<UUID> loadedUuids = new HashSet<>();
     private final Set<Integer> loadedKillRowIds = new HashSet<>();
+    private final Map<Integer, Integer> pendingKillLinks = new LinkedHashMap<>();
     private final EntitySpawnUpdateCoordinator coordinator = new EntitySpawnUpdateCoordinator();
     private boolean closed;
 
@@ -77,6 +77,28 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
     void register(ClickHouseEntityState state) {
         ensureOpen();
         cacheState(state, true);
+    }
+
+    Map<Integer, EntitySpawnIdentity> prefetchIdentities(Set<UUID> uuids, Set<Integer> rowIds) throws Exception {
+        ensureOpen();
+        Map<Integer, EntitySpawnIdentity> identities = new LinkedHashMap<>();
+        try {
+            loadUuids(uuids, identities);
+            loadTrackingRows(rowIds, identities);
+        }
+        catch (SQLDataException invalidState) {
+            if (invalidState.getSuppressed().length != 0) {
+                throw invalidState;
+            }
+            try (Connection connection = owner.openConnection()) {
+                identities.clear();
+                for (EntitySpawnIdentity identity : EntitySpawnStatement.loadIdentities(connection, uuids).values()) {
+                    identities.put(identity.getRowId(), identity);
+                }
+                identities.putAll(EntitySpawnStatement.loadIdentitiesByRowIds(connection, rowIds));
+            }
+        }
+        return identities;
     }
 
     @Override
@@ -120,8 +142,8 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
             }
         }
         try {
-            loadTrackingRows(rowIds);
-            loadUuids(uuids);
+            loadUuids(uuids, null);
+            loadTrackingRows(rowIds, null);
             loadKillRowIds(killRowIds);
             owner.prefetchBlockTargets(blockRowIds);
         }
@@ -147,11 +169,27 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
             return;
         }
         int trackingRowId = toTrackingRowId(state.getPointer().getRowId());
-        requireAvailable(uuid, killRowId, trackingRowId);
+        Integer ownerId = pendingKillLinks.putIfAbsent(killRowId, trackingRowId);
+        if (ownerId != null && ownerId != trackingRowId) {
+            throw new PermanentTransitionException("ClickHouse entity kill row " + killRowId + " already belongs to entity spawn row " + ownerId);
+        }
         if (Objects.equals(state.getKillRowId(), killRowId)) {
             return;
         }
         append(trackingRowId, state.withKillRowId(killRowId));
+    }
+
+    void validateKillLinks() throws Exception {
+        if (pendingKillLinks.isEmpty()) {
+            return;
+        }
+        loadKillRowIds(pendingKillLinks.keySet());
+        for (ClickHouseEntityState state : states.values()) {
+            Integer ownerId = pendingKillLinks.get(state.getKillRowId());
+            if (ownerId != null) {
+                rejectDifferentOwner(state, ownerId, "entity kill row " + state.getKillRowId());
+            }
+        }
     }
 
     void requireAvailable(UUID uuid, Integer killRowId, Integer allowedTrackingRowId) throws Exception {
@@ -279,6 +317,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
         replace(loadedTrackingRowIds, checkpoint.loadedTrackingRowIds);
         replace(loadedUuids, checkpoint.loadedUuids);
         replace(loadedKillRowIds, checkpoint.loadedKillRowIds);
+        replace(pendingKillLinks, checkpoint.pendingKillLinks);
         coordinator.restore(checkpoint.coordinator);
     }
 
@@ -449,7 +488,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
 
     private ClickHouseEntityState findByRowId(int trackingRowId) throws Exception {
         if (!loadedTrackingRowIds.contains(trackingRowId)) {
-            loadTrackingRows(Collections.singleton(trackingRowId));
+            loadTrackingRows(Collections.singleton(trackingRowId), null);
         }
         return states.get(trackingRowId);
     }
@@ -457,81 +496,96 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
     private ClickHouseEntityState findByUuid(UUID uuid, Boolean removed) throws Exception {
         Objects.requireNonNull(uuid, "uuid");
         if (!loadedUuids.contains(uuid)) {
-            loadUuids(Collections.singleton(uuid));
+            loadUuids(Collections.singleton(uuid), null);
         }
-        Map<Integer, ClickHouseEntityState> matches = new LinkedHashMap<>();
-        for (Map.Entry<Integer, ClickHouseEntityState> entry : states.entrySet()) {
-            if (matches(entry.getValue(), uuid, removed)) {
-                matches.put(entry.getKey(), entry.getValue());
+        ClickHouseEntityState match = null;
+        for (ClickHouseEntityState state : states.values()) {
+            if (matches(state, uuid, removed)) {
+                if (match != null) {
+                    throw new PermanentTransitionException("ClickHouse entity UUID resolves to multiple tracking rows: " + uuid);
+                }
+                match = state;
             }
         }
-        if (matches.size() > 1) {
-            throw new PermanentTransitionException("ClickHouse entity UUID resolves to multiple tracking rows: " + uuid);
-        }
-        return matches.isEmpty() ? null : matches.values().iterator().next();
+        return match;
     }
 
     private ClickHouseEntityState findByKillRowId(int killRowId) throws Exception {
         if (!loadedKillRowIds.contains(killRowId)) {
             loadKillRowIds(Collections.singleton(killRowId));
         }
-        Map<Integer, ClickHouseEntityState> matches = new LinkedHashMap<>();
-        for (Map.Entry<Integer, ClickHouseEntityState> entry : states.entrySet()) {
-            if (Objects.equals(entry.getValue().getKillRowId(), killRowId)) {
-                matches.put(entry.getKey(), entry.getValue());
+        ClickHouseEntityState match = null;
+        for (ClickHouseEntityState state : states.values()) {
+            if (Objects.equals(state.getKillRowId(), killRowId)) {
+                if (match != null) {
+                    throw new PermanentTransitionException("ClickHouse kill row resolves to multiple entity spawn rows: " + killRowId);
+                }
+                match = state;
             }
         }
-        if (matches.size() > 1) {
-            throw new PermanentTransitionException("ClickHouse kill row resolves to multiple entity spawn rows: " + killRowId);
-        }
-        return matches.isEmpty() ? null : matches.values().iterator().next();
+        return match;
     }
 
-    private void loadTrackingRows(Set<Integer> rowIds) throws Exception {
-        loadValues("rowid", missing(rowIds, loadedTrackingRowIds), "");
+    private void loadTrackingRows(Set<Integer> rowIds, Map<Integer, EntitySpawnIdentity> identities) throws Exception {
+        loadValues("rowid", missing(rowIds, loadedTrackingRowIds), "", identities);
         loadedTrackingRowIds.addAll(rowIds);
     }
 
-    private void loadUuids(Set<UUID> uuids) throws Exception {
+    private void loadUuids(Set<UUID> uuids, Map<Integer, EntitySpawnIdentity> identities) throws Exception {
         List<UUID> missing = missing(uuids, loadedUuids);
         List<String> values = new ArrayList<>(missing.size());
         for (UUID uuid : missing) {
             values.add(uuid.toString());
         }
-        loadValues("uuid", values, "");
+        loadValues("uuid", values, "", identities);
         loadedUuids.addAll(uuids);
     }
 
     private void loadKillRowIds(Set<Integer> killRowIds) throws Exception {
-        loadValues("kill_rowid", missing(killRowIds, loadedKillRowIds), " AND kill_rowid_present=1");
+        loadValues("kill_rowid", missing(killRowIds, loadedKillRowIds), " AND kill_rowid_present=1", null);
         loadedKillRowIds.addAll(killRowIds);
     }
 
-    private void loadValues(String column, List<?> values, String additionalFilter) throws Exception {
+    private void loadValues(String column, List<?> values, String additionalFilter, Map<Integer, EntitySpawnIdentity> identities) throws Exception {
         if (values.isEmpty()) {
             return;
         }
         try (Connection connection = owner.openConnection()) {
-            for (int offset = 0; offset < values.size(); offset += SELECT_BATCH_SIZE) {
-                List<?> batch = values.subList(offset, Math.min(offset + SELECT_BATCH_SIZE, values.size()));
+            for (int offset = 0; offset < values.size(); offset += ClickHouseConsumerWriteBatch.ENTITY_BATCH_SIZE) {
+                List<?> batch = values.subList(offset, Math.min(offset + ClickHouseConsumerWriteBatch.ENTITY_BATCH_SIZE, values.size()));
                 StringJoiner placeholders = new StringJoiner(",");
                 for (int ignored = 0; ignored < batch.size(); ignored++) {
                     placeholders.add("?");
                 }
-                String sql = "SELECT " + COLUMNS + " FROM " + eventTable + " FINAL"
-                        + " WHERE family=? AND origin_x IS NOT NULL"
+                String filter = column + " IN(" + placeholders + ")";
+                boolean mutable = !column.equals("rowid");
+                String sql = "SELECT " + COLUMNS + (identities == null ? "" : ",origin_x,origin_y,origin_z")
+                        + " FROM " + eventTable + " FINAL"
+                        + (mutable ? ClickHouseSchema.entitySpawnPrewhere(eventTable, filter) : "")
+                        + " WHERE family=? AND lookup_kind=0 AND origin_x IS NOT NULL"
                         + " AND (dataset_id=toUUID(?) OR (dataset_id=toUUID('" + ClickHouseSchema.ZERO_UUID + "') AND write_version<" + ClickHouseSchema.VERSION + "))"
-                        + " AND " + column + " IN(" + placeholders + ")" + additionalFilter;
+                        + " AND " + filter + additionalFilter;
                 try (PreparedStatement statement = connection.prepareStatement(sql)) {
-                    statement.setString(1, ClickHouseFamily.ENTITY_SPAWN.getTableName());
-                    statement.setString(2, Objects.requireNonNull(datasetId, "datasetId").toString());
-                    for (int index = 0; index < batch.size(); index++) {
-                        statement.setObject(index + 3, batch.get(index));
+                    int parameter = 1;
+                    if (mutable) {
+                        for (Object value : batch) {
+                            statement.setObject(parameter++, value);
+                        }
+                    }
+                    statement.setString(parameter++, ClickHouseFamily.ENTITY_SPAWN.getTableName());
+                    statement.setString(parameter++, Objects.requireNonNull(datasetId, "datasetId").toString());
+                    for (Object value : batch) {
+                        statement.setObject(parameter++, value);
                     }
                     try (ResultSet resultSet = statement.executeQuery()) {
                         while (resultSet.next()) {
                             ClickHouseEntityState state = readState(resultSet);
                             cacheState(state, false);
+                            if (identities != null) {
+                                int id = toTrackingRowId(state.getPointer().getRowId());
+                                identities.put(id, new EntitySpawnIdentity(id, state.getUuid(), state.getPointer().getWorldId(),
+                                        resultSet.getDouble("origin_x"), resultSet.getDouble("origin_y"), resultSet.getDouble("origin_z"), state.getBlockRowId() != null));
+                            }
                         }
                     }
                 }
@@ -620,6 +674,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
         loadedTrackingRowIds.clear();
         loadedUuids.clear();
         loadedKillRowIds.clear();
+        pendingKillLinks.clear();
     }
 
     private static boolean isTransition(EntitySpawnData data) {
@@ -689,6 +744,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
         private final Set<Integer> loadedTrackingRowIds;
         private final Set<UUID> loadedUuids;
         private final Set<Integer> loadedKillRowIds;
+        private final Map<Integer, Integer> pendingKillLinks;
         private final EntitySpawnUpdateCoordinator.Checkpoint coordinator;
 
         private Checkpoint(ClickHouseEntitySpawnUpdates updates) {
@@ -696,6 +752,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
             loadedTrackingRowIds = new HashSet<>(updates.loadedTrackingRowIds);
             loadedUuids = new HashSet<>(updates.loadedUuids);
             loadedKillRowIds = new HashSet<>(updates.loadedKillRowIds);
+            pendingKillLinks = new LinkedHashMap<>(updates.pendingKillLinks);
             coordinator = updates.coordinator.checkpoint();
         }
     }

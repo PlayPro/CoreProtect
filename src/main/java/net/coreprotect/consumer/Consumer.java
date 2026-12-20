@@ -29,6 +29,7 @@ import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.Database;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.model.rollback.RollbackUpdateTargets;
@@ -58,6 +59,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     private static final Map<String, Object> activeRollbackTokens = new HashMap<>();
     private static final ThreadLocal<RollbackClaim> LAST_CLAIMED_ROLLBACK = new ThreadLocal<>();
     private static final Object consumerDelayMonitor = new Object();
+    private static volatile long consumerWakeSequence;
     private static long pendingRollbackPublications = 0;
     private static volatile boolean backgroundPurgeRunning = false;
     private static volatile boolean backgroundPurgePausesPersistence = false;
@@ -73,6 +75,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     private static volatile boolean persistenceHalted = false;
 
     private static final int ROLLBACK_UPDATE_BATCH_SIZE = 1000;
+    private static final int CLICKHOUSE_FLUSH_THRESHOLD = 1000;
     private static final Object rollbackQueueAdmissionLock = new Object();
     private static final ConcurrentHashMap<Integer, InMemoryBatchQueue<ConsumerRecord>> consumerQueues = new ConcurrentHashMap<>(4, 0.75f, 2);
     private static final ConcurrentHashMap<IdentityKey, ConsumerRecord> consumerRecordTokens = new ConcurrentHashMap<>();
@@ -149,6 +152,9 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             }
             else {
                 queue.enqueue(record);
+            }
+            if (ConfigHandler.databaseType == DatabaseType.CLICKHOUSE && queue.size() == CLICKHOUSE_FLUSH_THRESHOLD) {
+                wakeConsumer();
             }
             return record;
         }
@@ -395,6 +401,18 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         }
     }
 
+    static boolean hasConsumerBacklog() {
+        if (ConfigHandler.databaseType != DatabaseType.CLICKHOUSE) {
+            return hasPendingConsumerData();
+        }
+        synchronized (rollbackPurgeGate) {
+            if (pendingRollbackPublications > 0) {
+                return true;
+            }
+        }
+        return getConsumerSize(1 - currentConsumer) > 0 || getConsumerSize(currentConsumer) >= CLICKHOUSE_FLUSH_THRESHOLD;
+    }
+
     public static void initialize() {
         synchronized (rollbackPurgeGate) {
             persistenceHalted = false;
@@ -473,7 +491,12 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
 
     public static void notifyConfigReloaded() {
         resetSqliteCheckpointTimer();
+        wakeConsumer();
+    }
+
+    public static void wakeConsumer() {
         synchronized (consumerDelayMonitor) {
+            consumerWakeSequence++;
             consumerDelayMonitor.notifyAll();
         }
     }
@@ -607,9 +630,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             }
         }
         if (notifyConsumer) {
-            synchronized (consumerDelayMonitor) {
-                consumerDelayMonitor.notifyAll();
-            }
+            wakeConsumer();
         }
     }
 
@@ -722,9 +743,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 CoreProtectRuntime.active().endLegacyReload(resumePersistence);
             }
             if (notifyConsumer) {
-                synchronized (consumerDelayMonitor) {
-                    consumerDelayMonitor.notifyAll();
-                }
+                wakeConsumer();
             }
         }
     }
@@ -1055,6 +1074,9 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             pendingRollbackPublications += count;
             CoreProtectRuntime.active().registerRollbackPublications(count);
         }
+        if (ConfigHandler.databaseType == DatabaseType.CLICKHOUSE) {
+            wakeConsumer();
+        }
     }
 
     public static void completeRollbackPublications(int count) {
@@ -1100,6 +1122,14 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
 
     public static boolean isShutdownDrainStopped() {
         return databaseReloadBlockedForShutdown && !ConfigHandler.shutdownDrainRunning;
+    }
+
+    private static int rotateConsumer() {
+        synchronized (consumer_id) {
+            int processId = currentConsumer;
+            currentConsumer = 1 - processId;
+            return processId;
+        }
     }
 
     private static boolean pauseConsumer(int process_id) throws InterruptedException {
@@ -1421,17 +1451,9 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                             continue;
                         }
                     }
-                    int process_id = 0;
-                    synchronized (Consumer.consumer_id) {
-                        if (currentConsumer == 0) {
-                            currentConsumer = 1;
-                        }
-                        else {
-                            process_id = 1;
-                            currentConsumer = 0;
-                        }
-                    }
-                    boolean hasBacklog = lastRun || !drained[0] || !drained[1] || hasPendingConsumerData();
+                    long wakeSequence = consumerWakeSequence;
+                    int process_id = ConfigHandler.databaseType == DatabaseType.CLICKHOUSE ? -1 : rotateConsumer();
+                    boolean hasBacklog = lastRun || !drained[0] || !drained[1] || hasConsumerBacklog();
                     long delayMillis = consumerDelay(hasBacklog, stalled[0] || stalled[1]);
                     if (hasBacklog && deferredReadyAtMillis > 0L) {
                         long remainingMillis = deferredReadyAtMillis - System.currentTimeMillis();
@@ -1440,10 +1462,14 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                     }
                     if (delayMillis > 0L) {
                         synchronized (consumerDelayMonitor) {
-                            if (!isShutdownDrainStopped() && !DuckDBRecovery.isPending()) {
+                            if (wakeSequence == consumerWakeSequence && !isShutdownDrainStopped() && !DuckDBRecovery.isPending()
+                                    && (lastRun || ConfigHandler.serverRunning || ConfigHandler.converterRunning)) {
                                 consumerDelayMonitor.wait(delayMillis);
                             }
                         }
+                    }
+                    if (process_id < 0) {
+                        process_id = rotateConsumer();
                     }
                     if (!pauseConsumer(process_id)) {
                         continue;

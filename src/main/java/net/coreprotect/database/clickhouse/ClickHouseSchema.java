@@ -593,6 +593,18 @@ public final class ClickHouseSchema {
         }
     }
 
+    static String entitySpawnPrewhere(String eventTable, String filter) {
+        String keys = "wid,x,z,time,rowid";
+        return " PREWHERE family='entity_spawn' AND lookup_kind=0 AND (" + keys + ") IN (SELECT " + keys
+                + " FROM " + eventTable + " WHERE family='entity_spawn' AND lookup_kind=0 AND " + filter + ")";
+    }
+
+    public static String entityRowIdByUuid(String prefix) {
+        String events = ClickHouseIdentifiers.quote(ClickHouseIdentifiers.requirePrefix(prefix) + "event_data", "ClickHouse table");
+        return "SELECT rowid AS id FROM " + events + " FINAL" + entitySpawnPrewhere(events, "uuid=?")
+                + " WHERE origin_x IS NOT NULL AND uuid=? LIMIT 1";
+    }
+
     private static String entitySpawnView(Names names) {
         return "CREATE OR REPLACE VIEW " + names.table(ClickHouseFamily.ENTITY_SPAWN.getTableName())
                 + " AS SELECT e.rowid AS rowid,e.time AS time"

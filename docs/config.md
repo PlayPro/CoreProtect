@@ -47,6 +47,8 @@ clickhouse-password: ""
 clickhouse-tls: false
 ```
 
+The optional `clickhouse-consumer-delay` setting controls how long ordinary log entries can accumulate between writes. It defaults to 2,500 milliseconds and accepts values from 250 to 5,000. A longer delay can reduce small inserts at the cost of a longer wait for recent events to appear in lookups. Full batches, pending rollback updates and shutdown drains can run sooner.
+
 Create the configured database first with a database engine that provides persistent UUID-backed table identities. `Atomic` is the normal choice for self-hosted ClickHouse and is the default there; for example, `CREATE DATABASE coreprotect ENGINE = Atomic`. CoreProtect checks this capability before creating any tables, then creates and validates its prefixed tables and views. The account needs permission to read `system.databases` and `system.tables`, create and read/write the CoreProtect objects, run mutations and partition drops, and drop or truncate purge-target tables. Server-wide database-creation permission is not required; `#optimize` additionally requires table optimization permission.
 
 To share a ClickHouse database and prefix, disable `database-lock` on every installation. Use the same CoreProtect version and direct endpoint to one physical ClickHouse server, with separate CoreProtect data directories. Load balancing across independent nodes, replicated tables, and distributed tables are unsupported. Synchronize system clocks; events from different installations within the same second have no guaranteed order. Use globally unique world names unless their coordinate histories should be combined.

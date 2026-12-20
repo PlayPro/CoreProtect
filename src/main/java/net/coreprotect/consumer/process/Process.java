@@ -36,7 +36,9 @@ import net.coreprotect.database.Database;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.database.RelationalDatabaseLock;
+import net.coreprotect.database.clickhouse.ClickHouseConsumerWriteBatch;
 import net.coreprotect.database.logger.EntityInteractionLogger;
+import net.coreprotect.database.logger.EntityKillLogger;
 import net.coreprotect.database.rollback.EntitySpawnRollbackHandler;
 import net.coreprotect.database.statement.EntitySpawnStatement;
 import net.coreprotect.model.entity.EntityContainerRollbackUpdate;
@@ -385,11 +387,14 @@ public class Process {
         }
 
         for (int busyAttempt = 1; busyAttempt <= ConsumerBatch.SQLITE_BUSY_MAX_ATTEMPTS; busyAttempt++) {
-            if (Consumer.isPersistenceHalted() || Consumer.isShutdownDrainStopped() || Thread.currentThread().isInterrupted()) {
-                deferConsumerRetry();
-                return -1L;
-            }
-            AttemptResult result = processConsumerAttempt(processId, lastRun, consumerData);
+            AttemptResult result;
+            do {
+                if (Consumer.isPersistenceHalted() || Consumer.isShutdownDrainStopped() || Thread.currentThread().isInterrupted()) {
+                    deferConsumerRetry();
+                    return -1L;
+                }
+                result = processConsumerAttempt(processId, lastRun, consumerData);
+            } while (result == AttemptResult.NEXT_BATCH);
             if (!result.retrySqliteBusy) {
                 return result.deferredReadyAtMillis;
             }
@@ -442,6 +447,7 @@ public class Process {
         Throwable busyRetryFailure = null;
         long earliestDeferredReadyAtMillis = Long.MAX_VALUE;
         boolean hasNonDeferredWork = false;
+        boolean continueBatch = false;
         enterConsumerWriteScope();
         try {
             connection = Database.getConnection(false, 500);
@@ -513,12 +519,11 @@ public class Process {
 
             boolean hasUserPreflight = false;
             boolean hasEntitySpawnUpdates = false;
-            boolean hasEntitySpawnLogs = false;
-            boolean hasEntityContainerTransactions = false;
-            boolean hasEntityInteractions = false;
+            int clickHouseEntityCount = 0;
+            ClickHouseConsumerWriteBatch clickHouseBatch = batch instanceof ClickHouseConsumerWriteBatch ? (ClickHouseConsumerWriteBatch) batch : null;
             List<EntitySpawnData> entitySpawnUpdateData = new ArrayList<>();
             List<Integer> entitySpawnUpdateIndexes = new ArrayList<>();
-            Set<UUID> entityIdentityUuids = new HashSet<>();
+            Map<UUID, Integer> lastIdentityUse = new LinkedHashMap<>();
             Set<Integer> entityIdentityRowIds = new HashSet<>();
             for (int index = 0; index < consumerDataSize; index++) {
                 Object[] data = batchData.get(index);
@@ -544,20 +549,17 @@ public class Process {
                     }
                     int action = (int) data[1];
                     hasEntitySpawnUpdates |= action == Process.ENTITY_SPAWN_UPDATE || action == Process.ENTITY_CONTAINER_TRANSITION_UPDATE;
-                    hasEntitySpawnLogs |= action == Process.ENTITY_SPAWN_LOG;
-                    hasEntityContainerTransactions |= action == Process.ENTITY_CONTAINER_TRANSACTION;
-                    hasEntityInteractions |= action == Process.ENTITY_INTERACTION;
 
                     if (action == Process.ENTITY_CONTAINER_TRANSACTION) {
                         Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
                         if (object instanceof EntityContainerTransaction) {
-                            entityIdentityUuids.add(((EntityContainerTransaction) object).getEntityUuid());
+                            lastIdentityUse.put(((EntityContainerTransaction) object).getEntityUuid(), index);
                         }
                     }
                     else if (action == Process.ENTITY_INTERACTION) {
                         Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
                         if (object instanceof EntityInteraction) {
-                            entityIdentityUuids.add(((EntityInteraction) object).getEntityUuid());
+                            lastIdentityUse.put(((EntityInteraction) object).getEntityUuid(), index);
                         }
                     }
                     else if (action == Process.ENTITY_SPAWN_LOG) {
@@ -565,9 +567,17 @@ public class Process {
                         if (object instanceof EntitySpawnData) {
                             UUID uuid = ((EntitySpawnData) object).getUuid();
                             if (uuid != null) {
-                                entityIdentityUuids.add(uuid);
+                                lastIdentityUse.put(uuid, index);
                             }
                         }
+                    }
+                    else if (action == Process.ENTITY_KILL && clickHouseBatch != null) {
+                        Object detail = QueuePayload.detail(consumerObject.get((int) data[0]));
+                        String uuid = detail instanceof List ? EntityKillLogger.trackedUuid((List<?>) detail) : null;
+                        if (uuid == null) {
+                            continue;
+                        }
+                        lastIdentityUse.put(UUID.fromString(uuid), index);
                     }
                     else if (action == Process.ENTITY_SPAWN_UPDATE || action == Process.ENTITY_CONTAINER_TRANSITION_UPDATE) {
                         Object object = QueuePayload.primary(consumerObject.get((int) data[0]));
@@ -578,10 +588,17 @@ public class Process {
                         entitySpawnUpdateData.add(spawnData);
                         entitySpawnUpdateIndexes.add(index);
                         if (spawnData.getPreviousUuid() != null) {
-                            entityIdentityUuids.add(spawnData.getPreviousUuid());
+                            lastIdentityUse.put(spawnData.getPreviousUuid(), index);
                         }
                         if (spawnData.getTrackingRowId() > 0 && spawnData.getUuid() != null) {
                             entityIdentityRowIds.add(spawnData.getTrackingRowId());
+                        }
+                    }
+                    if (clickHouseBatch != null && (isEntityBatchAction(action) || action == ENTITY_KILL || action == ENTITY_CONTAINER_TRANSITION_UPDATE)) {
+                        clickHouseEntityCount++;
+                        if (clickHouseEntityCount == ClickHouseConsumerWriteBatch.ENTITY_BATCH_SIZE && index + 1 < consumerDataSize) {
+                            consumerDataSize = index + 1;
+                            batchData.subList(consumerDataSize, batchData.size()).clear();
                         }
                     }
                 }
@@ -628,8 +645,9 @@ public class Process {
                 }
                 lockUpdatePending = false;
             }
-            if (hasEntityContainerTransactions || hasEntityInteractions || hasEntitySpawnLogs || !entityIdentityUuids.isEmpty() || !entityIdentityRowIds.isEmpty()) {
-                entitySpawnIdentities.putAll(EntitySpawnStatement.loadIdentities(connection, entityIdentityUuids));
+            boolean loadIdentities = !lastIdentityUse.isEmpty() || !entityIdentityRowIds.isEmpty();
+            if (loadIdentities && clickHouseBatch == null) {
+                entitySpawnIdentities.putAll(EntitySpawnStatement.loadIdentities(connection, lastIdentityUse.keySet()));
                 Map<Integer, EntitySpawnIdentity> identitiesByRowId = EntitySpawnStatement.loadIdentitiesByRowIds(connection, entityIdentityRowIds);
                 bindPendingEntitySpawnIdentities(batchData, consumerObject, entitySpawnIdentities, identitiesByRowId);
             }
@@ -643,6 +661,15 @@ public class Process {
                 previousLockUpdate = lastLockUpdate;
                 updateLockTable(writeBatch, (lastRun ? 0 : 1));
                 lockUpdatePending = lastLockUpdate != previousLockUpdate;
+            }
+            if (loadIdentities && clickHouseBatch != null) {
+                Map<Integer, EntitySpawnIdentity> identitiesByRowId = clickHouseBatch.prefetchEntityIdentities(lastIdentityUse.keySet(), entityIdentityRowIds);
+                for (EntitySpawnIdentity identity : identitiesByRowId.values()) {
+                    if (lastIdentityUse.containsKey(identity.getUuid())) {
+                        entitySpawnIdentities.put(identity.getUuid(), identity);
+                    }
+                }
+                bindPendingEntitySpawnIdentities(batchData, consumerObject, entitySpawnIdentities, identitiesByRowId);
             }
             entitySpawnUpdates = hasEntitySpawnUpdates ? writeBatch.entitySpawnUpdates() : null;
             if (entitySpawnUpdates != null) {
@@ -946,7 +973,7 @@ public class Process {
                             if (action != Process.ITEM_TRANSACTION) {
                                 hasNonDeferredWork = true;
                             }
-                            if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isDuckDB() && !isolatedTransaction && isDuckDBEntityBatchAction(action)) {
+                            if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isDuckDB() && !isolatedTransaction && isEntityBatchAction(action)) {
                                 batchedDuckDBEntityEvent = true;
                             }
                         }
@@ -1012,6 +1039,13 @@ public class Process {
                             retryConsumerBatch(processId, consumerData, batchData, users, consumerObject, processedThrough);
                             return AttemptResult.done();
                         }
+                        if (clickHouseBatch != null && !lastIdentityUse.isEmpty()) {
+                            int completedIndex = i;
+                            lastIdentityUse.values().removeIf(index -> index <= completedIndex);
+                            if (!lastIdentityUse.isEmpty()) {
+                                clickHouseBatch.prefetchEntityIdentities(lastIdentityUse.keySet(), Collections.emptySet());
+                            }
+                        }
                         if (entitySpawnUpdates != null) {
                             int firstRemaining = 0;
                             while (firstRemaining < entitySpawnUpdateIndexes.size() && entitySpawnUpdateIndexes.get(firstRemaining) <= i) {
@@ -1074,6 +1108,7 @@ public class Process {
                 return AttemptResult.done();
             }
             consumerDataCleared = clearConsumerData(processId, consumerData, batchData, users, consumerObject, consumerDataSize);
+            continueBatch = !consumerDataCleared && clickHouseEntityCount == ClickHouseConsumerWriteBatch.ENTITY_BATCH_SIZE;
             retrySubbatchLimits.remove(processId);
         }
         catch (Exception e) {
@@ -1179,6 +1214,9 @@ public class Process {
             if (earliestDeferredReadyAtMillis != Long.MAX_VALUE && !hasNonDeferredWork) {
                 return AttemptResult.deferredUntil(earliestDeferredReadyAtMillis);
             }
+        }
+        else if (continueBatch) {
+            return AttemptResult.NEXT_BATCH;
         }
         else if (!Consumer.isPersistenceHalted()) {
             deferConsumerRetry();
@@ -1890,7 +1928,7 @@ public class Process {
         }
     }
 
-    private static boolean isDuckDBEntityBatchAction(int action) {
+    private static boolean isEntityBatchAction(int action) {
         return action == ENTITY_CONTAINER_TRANSACTION || action == ENTITY_INTERACTION || action == ENTITY_CONTAINER_ROLLBACK_UPDATE || action == ENTITY_SPAWN_LOG || action == ENTITY_SPAWN_UPDATE;
     }
 
@@ -2032,6 +2070,7 @@ public class Process {
 
     private static final class AttemptResult {
 
+        private static final AttemptResult NEXT_BATCH = new AttemptResult(false, null, -1L);
         private final boolean retrySqliteBusy;
         private final Throwable busyFailure;
         private final long deferredReadyAtMillis;

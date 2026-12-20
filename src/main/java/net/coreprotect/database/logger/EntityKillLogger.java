@@ -23,6 +23,10 @@ public class EntityKillLogger {
         throw new IllegalStateException("Database class");
     }
 
+    public static String trackedUuid(List<?> data) {
+        return data.size() > 7 && data.get(7) instanceof String ? (String) data.get(7) : null;
+    }
+
     public static void log(ConsumerWriteBatch preparedStmt, ConsumerWriteBatch preparedStmt2, ConsumerWriteBatch preparedStmtEntityKillLinks, int batchCount, String user, Location location, List<Object> data, int type) {
         log(preparedStmt, preparedStmt2, preparedStmtEntityKillLinks, batchCount, user, location, data, EntityUtils.getEntityType(type));
     }
@@ -61,8 +65,9 @@ public class EntityKillLogger {
                 return;
             }
 
-            if (data.size() > 7 && data.get(7) instanceof String) {
-                EntitySpawnStatement.addKillLink(preparedStmtEntityKillLinks, (String) data.get(7), entity_key);
+            String uuid = trackedUuid(data);
+            if (uuid != null) {
+                EntitySpawnStatement.addKillLink(preparedStmtEntityKillLinks, uuid, entity_key);
             }
 
             BlockStatement.insert(preparedStmt, batchCount, time, userId, wid, x, y, z, EntityUtils.getEntityId(checkType), entity_key, null, null, LookupActions.ENTITY_KILL, 0);

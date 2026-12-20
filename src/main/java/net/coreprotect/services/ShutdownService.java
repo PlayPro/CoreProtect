@@ -89,6 +89,7 @@ public class ShutdownService {
                 PurgeCommand.cancelForShutdown();
                 waitForMaintenanceCompletion(shutdownTime);
                 ConfigHandler.serverRunning = false;
+                Consumer.wakeConsumer();
                 if (runtime != null) {
                     runtime.runtimeFlags().setServerRunning(false);
                 }

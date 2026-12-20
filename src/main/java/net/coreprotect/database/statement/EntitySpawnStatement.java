@@ -25,6 +25,7 @@ import net.coreprotect.database.ConsumerWriteBatch;
 import net.coreprotect.database.Database;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.EntitySpawnUpdateCoordinator;
+import net.coreprotect.database.clickhouse.ClickHouseSchema;
 import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.model.entity.EntityContainerRollbackUpdate;
 import net.coreprotect.model.entity.EntityInteractionOrigin;
@@ -75,9 +76,14 @@ public final class EntitySpawnStatement {
     }
 
     public static Integer findRowIdByUuid(Connection connection, UUID uuid) throws SQLException {
-        String query = "SELECT rowid AS id FROM " + ConfigHandler.prefix + "entity_spawn WHERE uuid=? LIMIT 1";
+        boolean clickHouse = ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse();
+        String query = clickHouse ? ClickHouseSchema.entityRowIdByUuid(ConfigHandler.prefix)
+                : "SELECT rowid AS id FROM " + ConfigHandler.prefix + "entity_spawn WHERE uuid=? LIMIT 1";
         try (PreparedStatement statement = connection.prepareStatement(query)) {
             statement.setString(1, uuid.toString());
+            if (clickHouse) {
+                statement.setString(2, uuid.toString());
+            }
             try (ResultSet resultSet = statement.executeQuery()) {
                 return resultSet.next() ? resultSet.getInt("id") : null;
             }

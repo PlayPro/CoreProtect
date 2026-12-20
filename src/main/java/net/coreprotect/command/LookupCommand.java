@@ -1,5 +1,6 @@
 package net.coreprotect.command;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -152,6 +153,23 @@ public class LookupCommand {
             emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_PARAMETERS, "/" + safeLabel + " l <params>"));
             return null;
         }
+        String slimefunId = null;
+        List<String> remainingArgs = new ArrayList<>();
+        for (int index = 0; index < args.length; index++) {
+            String token = args[index];
+            if (index > 0 && token != null && token.regionMatches(true, 0, "sf:", 0, 3)) {
+                String candidate = token.substring(3);
+                if (slimefunId != null || !net.coreprotect.utility.SlimefunItemId.safeForDisplay(candidate)) {
+                    emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- Invalid Slimefun ID. Use sf:<ID> once.");
+                    return null;
+                }
+                slimefunId = candidate;
+            }
+            else {
+                remainingArgs.add(token);
+            }
+        }
+        args = remainingArgs.toArray(new String[0]);
         int resultc = args.length;
         MessageFilterParser.ParseResult messageFilterResult = CommandParser.parseMessageFilters(args);
         args = messageFilterResult.getArguments();
@@ -223,6 +241,14 @@ public class LookupCommand {
         LookupRollbackState rollbackState = rollbackStateResult.getState();
         boolean worldedit = CommandParser.parseWorldEdit(args);
         boolean forceglobal = worldFilterName != null || CommandParser.parseForceGlobal(args);
+
+        if (slimefunId != null && (startTime <= 0 || outputMode != LookupOutputMode.DETAIL
+                || argAction.isEmpty() || argAction.stream().anyMatch(action -> action != LookupActions.CONTAINER && action != LookupActions.ITEM)
+                || argUsers.contains("#container"))) {
+            emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE
+                    + "- Slimefun ID lookup requires t:<time> and a:container, a:item or a:inventory; summary/count and #container are unsupported.");
+            return null;
+        }
 
         if (argBlocks == null || argExclude == null || argExcludeUsers == null) {
             return null;
@@ -467,8 +493,11 @@ public class LookupCommand {
 
             long now = System.currentTimeMillis() / 1000L;
             long timeStart = startTime > 0 ? now - startTime : 0;
-            long timeEnd = endTime > 0 ? now - endTime : 0;
-            StandardLookupRequest.Filters filters = new StandardLookupRequest.Filters(rollbackusers, argBlocks, argExclude, argExcludeUsers, argAction, argEntityActionFilter, argFilters, implicitNearBlocks);
+            // Metadata scans use multiple queries and may be paged later. Bound
+            // their upper time even when the user did not specify an end, so new
+            // activity does not continually shift the candidate window.
+            long timeEnd = endTime > 0 ? now - endTime : (slimefunId != null ? now : 0);
+            StandardLookupRequest.Filters filters = new StandardLookupRequest.Filters(rollbackusers, argBlocks, argExclude, argExcludeUsers, argAction, argEntityActionFilter, argFilters, implicitNearBlocks, slimefunId);
             StandardLookupRequest.Scope scope = new StandardLookupRequest.Scope(lo, x, y, z, wid, argWid, pendingWorldName, timeStart, timeEnd, argRadius);
             StandardLookupRequest.Origin origin = nearCommand ? StandardLookupRequest.Origin.NEAR
                     : permission ? StandardLookupRequest.Origin.LOOKUP : StandardLookupRequest.Origin.INSPECT;
@@ -865,6 +894,10 @@ public class LookupCommand {
         LookupSession session = currentStore.session();
         if (!canResumeStandardLookup(player, session.request)) {
             emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+            return false;
+        }
+        if (session.request.filters.slimefunId != null && overrideMode != null && overrideMode != LookupOutputMode.DETAIL) {
+            emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- Summary and count are unavailable for Slimefun ID searches.");
             return false;
         }
         if (!checkMaintenance(player, errorSink) || !checkLookupThrottle(player, errorSink)) {

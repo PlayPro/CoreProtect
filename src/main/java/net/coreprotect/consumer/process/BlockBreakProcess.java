@@ -1,6 +1,7 @@
 package net.coreprotect.consumer.process;
 
 import net.coreprotect.database.ConsumerWriteBatch;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -39,6 +40,28 @@ class BlockBreakProcess {
             }
             boolean matchingMaterial = blockType == null || blockType == block.getType();
             List<Object> meta = matchingMaterial ? BlockUtils.processMeta(block) : null;
+            Map<Integer, Object> consumerObjects = Consumer.consumerObjects.get(processId);
+            Object detail = consumerObjects != null ? QueuePayload.detail(consumerObjects.get(id)) : null;
+            if (detail instanceof net.coreprotect.slimefun.MachineBreakSnapshot) {
+                if (!matchingMaterial) {
+                    throw new IllegalStateException("Cannot persist a Slimefun snapshot with a mismatching block type");
+                }
+                meta = meta == null ? new ArrayList<>() : new ArrayList<>(meta);
+                meta.add(((net.coreprotect.slimefun.MachineBreakSnapshot) detail).metadataEntry());
+                // Legacy metadata serialization can return null on error. Never
+                // write the break as an ordinary block if its marker is lost.
+                byte[] encoded = net.coreprotect.database.statement.BlockStatement.serializeMetadata(meta);
+                List<Object> decoded = net.coreprotect.database.statement.BlockStatement.deserializeMetadata(encoded);
+                if (decoded == null || decoded.stream().filter(net.coreprotect.slimefun.MachineBreakSnapshot::isMetadataEntry).count() != 1) {
+                    throw new IllegalStateException("Cannot persist the Slimefun machine marker");
+                }
+                Object restoredEntry = decoded.stream().filter(net.coreprotect.slimefun.MachineBreakSnapshot::isMetadataEntry).findFirst().get();
+                byte[] expected = net.coreprotect.utility.serialize.BlockMetaCodec.encode(List.of(((net.coreprotect.slimefun.MachineBreakSnapshot) detail).metadataEntry()));
+                byte[] actual = net.coreprotect.utility.serialize.BlockMetaCodec.encode(List.of(restoredEntry));
+                if (!java.util.Arrays.equals(expected, actual)) {
+                    throw new IllegalStateException("Slimefun machine metadata changed while preparing the database record");
+                }
+            }
             if (blockType != null && matchingMaterial
                     && (block instanceof Skull || (block instanceof WorldEditBlockState && BlockUtils.isSkull(blockType)))) {
                 SkullBreakLogger.log(preparedStmt, preparedStmtSkulls, batchCount, user, block, meta, blockData);

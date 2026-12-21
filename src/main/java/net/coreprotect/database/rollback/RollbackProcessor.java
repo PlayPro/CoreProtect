@@ -99,14 +99,28 @@ public class RollbackProcessor extends Queue {
      * @return True if successful, false if there was an error
      */
     public static boolean processChunk(int finalChunkX, int finalChunkZ, long chunkKey, ArrayList<Object[]> blockList, ArrayList<Object[]> itemList, int rollbackType, int preview, String finalUserString, Player finalUser, World bukkitRollbackWorld, boolean inventoryRollback, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context inventoryContext, RollbackCounters counters) {
-        return processChunk(finalChunkX, finalChunkZ, chunkKey, blockList, itemList, rollbackType, preview, finalUserString, finalUser, bukkitRollbackWorld, inventoryRollback, blockDataCache, inventoryContext, counters, null, null);
+        return processChunkSlice(finalChunkX, finalChunkZ, blockList, itemList, rollbackType, preview, finalUserString, finalUser, bukkitRollbackWorld, inventoryRollback, blockDataCache, inventoryContext, counters, null, null, new ChunkProgress(), () -> false) == ChunkResult.COMPLETE;
     }
 
-    static boolean processChunk(int finalChunkX, int finalChunkZ, long chunkKey, ArrayList<Object[]> blockList, ArrayList<Object[]> itemList, int rollbackType, int preview, String finalUserString, Player finalUser, World bukkitRollbackWorld, boolean inventoryRollback, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context inventoryContext, RollbackCounters counters, RollbackRowSnapshot.Builder snapshotBuilder, RollbackDiagnostics diagnostics) {
-        ChunkBlockChanges chunkChanges = new ChunkBlockChanges();
+    enum ChunkResult {
+        COMPLETE, YIELDED, FAILED
+    }
+
+    static final class ChunkProgress {
+        private final ChunkBlockChanges changes = new ChunkBlockChanges();
+        private final RollbackBlockHandler.BlockChangeCursor writes = new RollbackBlockHandler.BlockChangeCursor();
+        private int nextRow;
+
+        void publishAppliedRows(String actor, int rollbackType, RollbackCounters counters, RollbackRowSnapshot.Builder snapshotBuilder) {
+            changes.publishAppliedRows(actor, rollbackType, counters, snapshotBuilder);
+        }
+    }
+
+    static ChunkResult processChunkSlice(int finalChunkX, int finalChunkZ, ArrayList<Object[]> blockList, ArrayList<Object[]> itemList, int rollbackType, int preview, String finalUserString, Player finalUser, World bukkitRollbackWorld, boolean inventoryRollback, RollbackBlockDataCache blockDataCache, EntitySpawnRollbackHandler.Context inventoryContext, RollbackCounters counters, RollbackRowSnapshot.Builder snapshotBuilder, RollbackDiagnostics diagnostics, ChunkProgress progress, BooleanSupplier shouldYield) {
+        ChunkBlockChanges chunkChanges = progress.changes;
         try {
             if (preview > 0 && finalUser == null) {
-                return true;
+                return ChunkResult.COMPLETE;
             }
 
             boolean clearInventories = Config.getGlobal().ROLLBACK_ITEMS;
@@ -122,7 +136,8 @@ public class RollbackProcessor extends Queue {
             }
 
             // Process blocks
-            for (Object[] row : data) {
+            while (progress.nextRow < data.size()) {
+                Object[] row = data.get(progress.nextRow++);
                 int rowX = (Integer) row[3];
                 int rowY = (Integer) row[4];
                 int rowZ = (Integer) row[5];
@@ -261,13 +276,18 @@ public class RollbackProcessor extends Queue {
                     boolean markApplied = result.applied() && oldTypeMaterial != null && rowType != null && rowRolledBack == rollbackType;
                     chunkChanges.recordReplay(block, row, result, markApplied);
                 }
+                if (shouldYield.getAsBoolean()) {
+                    return ChunkResult.YIELDED;
+                }
+            }
+            if (!progress.writes.apply(chunkChanges, preview, finalUser, chunkChanges::confirmPendingWrite, shouldYield)) {
+                return ChunkResult.YIELDED;
             }
             data.clear();
 
-            RollbackBlockHandler.applyBlockChanges(chunkChanges, preview, finalUser, chunkChanges::confirmPendingWrite);
             chunkChanges.publishAppliedRows(finalUserString, rollbackType, counters, snapshotBuilder);
             if (preview > 0) {
-                return true;
+                return ChunkResult.COMPLETE;
             }
 
             if (inventoryRollback) {
@@ -299,7 +319,7 @@ public class RollbackProcessor extends Queue {
                 }
             }
 
-            return true;
+            return ChunkResult.COMPLETE;
         }
         catch (Exception e) {
             try {
@@ -314,7 +334,7 @@ public class RollbackProcessor extends Queue {
             else {
                 ErrorReporter.report(e);
             }
-            return false;
+            return ChunkResult.FAILED;
         }
     }
 

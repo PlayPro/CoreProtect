@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 public class InMemoryBatchQueue<T> implements BatchQueue<T> {
 
@@ -33,6 +34,19 @@ public class InMemoryBatchQueue<T> implements BatchQueue<T> {
     @Override
     public int size() {
         return size.get();
+    }
+
+    void remove(T entry) {
+        if (queue.removeFirstOccurrence(entry)) {
+            size.decrementAndGet();
+        }
+    }
+
+    void discardPrefix(Predicate<T> discard) {
+        T entry;
+        while ((entry = queue.peekFirst()) != null && discard.test(entry)) {
+            remove(entry);
+        }
     }
 
     @Override

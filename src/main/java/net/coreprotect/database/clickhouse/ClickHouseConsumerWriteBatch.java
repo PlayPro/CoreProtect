@@ -33,13 +33,15 @@ import net.coreprotect.utility.StringUtils;
 public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
 
     public static final int ENTITY_BATCH_SIZE = 500;
-    private static final int TARGET_BATCH_ROWS = 100_000;
+    public static final int TARGET_BATCH_ROWS = 100_000;
+    public static final int ROLLBACK_PREFETCH_ROWS = TARGET_BATCH_ROWS / 2;
 
     private final ClickHouseDatabase database;
     private final String userTable;
     private final String usernameLogTable;
     private final ClickHouseEntitySpawnUpdates entitySpawnUpdates;
     private final EnumMap<ClickHouseFamily, Map<Long, ClickHouseEventPointer>> localPointers = new EnumMap<>(ClickHouseFamily.class);
+    private final EnumMap<ClickHouseFamily, Map<Long, ClickHouseEventPointer>> rollbackTargets = new EnumMap<>(ClickHouseFamily.class);
     private final Map<Long, Integer> localBlockActions = new HashMap<>();
     private final Map<String, UserRow> usersByName = new HashMap<>();
     private final Map<String, UserRow> usersByUuid = new HashMap<>();
@@ -382,15 +384,53 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
         events().addEntityInteraction(time, userId, entitySpawnRowId, worldId, x, y, z, type, action, metadata, rolledBack);
     }
 
+    public void prefetchRollbackTargets(Map<Integer, Set<Long>> groups) throws SQLException {
+        requireBatch();
+        rollbackTargets.clear();
+        EnumMap<ClickHouseFamily, Map<Long, ClickHouseEventPointer>> resolved = new EnumMap<>(ClickHouseFamily.class);
+        for (Map.Entry<Integer, Set<Long>> group : groups.entrySet()) {
+            ClickHouseFamily family = rollbackFamily(group.getKey());
+            Map<Long, ClickHouseEventPointer> local = localPointers.get(family);
+            Map<Long, ClickHouseEventPointer> targets = resolved.computeIfAbsent(family, ignored -> new LinkedHashMap<>());
+            for (Long rowId : group.getValue()) {
+                if (rowId != null && rowId > 0 && (local == null || !local.containsKey(rowId))) {
+                    targets.put(rowId, null);
+                }
+            }
+        }
+        for (Map.Entry<ClickHouseFamily, Map<Long, ClickHouseEventPointer>> group : resolved.entrySet()) {
+            Map<Long, ClickHouseEventPointer> targets = group.getValue();
+            if (!targets.isEmpty()) {
+                try {
+                    targets.putAll(database.resolveAvailableEventPointers(group.getKey(), new ArrayList<>(targets.keySet())));
+                }
+                catch (SQLDataException | SQLIntegrityConstraintViolationException exception) {
+                    if (exception.getSuppressed().length != 0) {
+                        throw exception;
+                    }
+                    targets.clear();
+                }
+            }
+        }
+        rollbackTargets.putAll(resolved);
+    }
+
     @Override
     public void updateRolledBack(int target, int rolledBack, List<Long> rowIds) throws Exception {
         ClickHouseFamily family = rollbackFamily(target);
         Set<Long> unique = validateRowIds(rowIds);
         Map<Long, ClickHouseEventPointer> resolved = new LinkedHashMap<>();
         Map<Long, ClickHouseEventPointer> local = localPointers.get(family);
+        Map<Long, ClickHouseEventPointer> prefetched = rollbackTargets.get(family);
         List<Long> remote = new ArrayList<>();
         for (Long rowId : unique) {
             ClickHouseEventPointer pointer = local == null ? null : local.get(rowId);
+            if (pointer == null && prefetched != null && prefetched.containsKey(rowId)) {
+                pointer = prefetched.get(rowId);
+                if (pointer == null) {
+                    continue;
+                }
+            }
             if (pointer == null) {
                 remote.add(rowId);
             }
@@ -683,6 +723,7 @@ public final class ClickHouseConsumerWriteBatch implements ConsumerWriteBatch {
 
     private void clearBatchState() {
         localPointers.clear();
+        rollbackTargets.clear();
         localBlockActions.clear();
         usersByName.clear();
         usersByUuid.clear();

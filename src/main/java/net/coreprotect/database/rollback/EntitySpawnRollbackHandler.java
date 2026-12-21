@@ -1368,6 +1368,7 @@ public final class EntitySpawnRollbackHandler {
 
     static final class Context implements AutoCloseable {
 
+        RollbackProcessor.ChunkProgress partialChunk;
         private final String userString;
         private final int preview;
         private final int rollbackType;
@@ -1748,6 +1749,17 @@ public final class EntitySpawnRollbackHandler {
         @Override
         public void close() {
             cancelAndAwaitMutations();
+            if (partialChunk != null) {
+                RollbackCounters counters = new RollbackCounters();
+                try {
+                    partialChunk.publishAppliedRows(userString, rollbackType, counters, snapshotBuilder);
+                    addChunkCounts(counters);
+                }
+                catch (Exception failure) {
+                    diagnostics.report("Failed to record partially applied chunk changes", failure);
+                }
+                partialChunk = null;
+            }
             for (Integer trackingRowId : new HashSet<>(claimedRows)) {
                 releaseClaim(trackingRowId);
             }

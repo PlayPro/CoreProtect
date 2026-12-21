@@ -1,11 +1,13 @@
 package net.coreprotect.database.rollback;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -626,34 +628,43 @@ public class RollbackBlockHandler extends Queue {
      *            The user performing the rollback
      */
     public static void applyBlockChanges(Map<Block, PendingBlockChange> chunkChanges, int preview, Player user) {
-        applyBlockChanges(chunkChanges, preview, user, block -> { });
+        new BlockChangeCursor().apply(chunkChanges, preview, user, block -> { }, () -> false);
     }
 
-    static void applyBlockChanges(Map<Block, PendingBlockChange> chunkChanges, int preview, Player user, Consumer<Block> onApplied) {
-        if (preview > 0) {
-            if (user != null) {
-                for (Entry<Block, PendingBlockChange> chunkChange : chunkChanges.entrySet()) {
-                    Util.sendBlockChange(user, chunkChange.getKey().getLocation(), chunkChange.getValue().blockData());
+    static final class BlockChangeCursor {
+        private int phase;
+        private Iterator<Entry<Block, PendingBlockChange>> entries;
+
+        boolean apply(Map<Block, PendingBlockChange> changes, int preview, Player user, Consumer<Block> onApplied, BooleanSupplier shouldYield) {
+            int phases = preview > 0 ? 1 : 4;
+            while (phase < phases) {
+                if (entries == null) {
+                    entries = changes.entrySet().iterator();
                 }
+                boolean airChange = phase < 2;
+                boolean physics = phase == 0 || phase == 3;
+                while (entries.hasNext()) {
+                    Entry<Block, PendingBlockChange> entry = entries.next();
+                    Block block = entry.getKey();
+                    PendingBlockChange change = entry.getValue();
+                    if (preview > 0) {
+                        if (user != null) {
+                            Util.sendBlockChange(user, block.getLocation(), change.blockData());
+                        }
+                    }
+                    else if (isAirChange(change) == airChange && change.applyPhysics() == physics) {
+                        BlockUtils.setTypeAndData(block, null, change.blockData(), !airChange && physics);
+                        onApplied.accept(block);
+                    }
+                    if (shouldYield.getAsBoolean()) {
+                        return false;
+                    }
+                }
+                entries = null;
+                phase++;
             }
-        }
-        else {
-            applyBlockChanges(chunkChanges, true, true, onApplied);
-            applyBlockChanges(chunkChanges, true, false, onApplied);
-            applyBlockChanges(chunkChanges, false, false, onApplied);
-            applyBlockChanges(chunkChanges, false, true, onApplied);
-        }
-        chunkChanges.clear();
-    }
-
-    private static void applyBlockChanges(Map<Block, PendingBlockChange> chunkChanges, boolean airChange, boolean applyPhysics, Consumer<Block> onApplied) {
-        for (Entry<Block, PendingBlockChange> chunkChange : chunkChanges.entrySet()) {
-            PendingBlockChange change = chunkChange.getValue();
-            boolean changeToAir = isAirChange(change);
-            if (changeToAir == airChange && change.applyPhysics() == applyPhysics) {
-                BlockUtils.setTypeAndData(chunkChange.getKey(), null, change.blockData(), !changeToAir && applyPhysics);
-                onApplied.accept(chunkChange.getKey());
-            }
+            changes.clear();
+            return true;
         }
     }
 

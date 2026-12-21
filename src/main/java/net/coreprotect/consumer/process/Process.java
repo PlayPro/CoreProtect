@@ -94,6 +94,7 @@ public class Process {
 
     public static int lastLockUpdate = 0;
     private static volatile int currentConsumerSize = 0;
+    private static final int[] releasedPrefix = new int[2];
     private static final int MAX_EVENT_FAILURES = 3;
     private static final int MAX_TRANSACTION_FAILURES = 3;
     private static final int DUCKDB_ENTITY_BATCH_SIZE = 1000;
@@ -121,6 +122,10 @@ public class Process {
         return currentConsumerSize;
     }
 
+    protected static int pendingConsumerSize(int processId, List<Object[]> records) {
+        return records.size() - releasedPrefix[processId];
+    }
+
     public static boolean isConsumerWriteFailurePropagationActive() {
         return CONSUMER_WRITE_SCOPE_DEPTH.get() > 0;
     }
@@ -140,6 +145,8 @@ public class Process {
     }
 
     protected static void resetPreparationFailures() {
+        releasedPrefix[0] = 0;
+        releasedPrefix[1] = 0;
         eventFailures.clear();
         transactionFailures.clear();
         fallbackStorageTokens.clear();
@@ -170,11 +177,11 @@ public class Process {
         }
     }
 
-    private static UUID removeStorageToken(Object[] data) {
+    private static UUID removeStorageToken(int processId, Object[] data) {
         if (data == null) {
             return null;
         }
-        UUID token = Consumer.releaseStorageToken(data);
+        UUID token = Consumer.releaseStorageToken(processId, data);
         UUID fallback = fallbackStorageTokens.remove(data);
         return token != null ? token : fallback;
     }
@@ -301,8 +308,13 @@ public class Process {
         return 500;
     }
 
+    static boolean isRollbackUpdate(int action) {
+        return action == ROLLBACK_UPDATE || action == SIGN_ROLLBACK_UPDATE || action == CONTAINER_ROLLBACK_UPDATE || action == INVENTORY_ROLLBACK_UPDATE
+                || action == INVENTORY_CONTAINER_ROLLBACK_UPDATE || action == BLOCK_INVENTORY_ROLLBACK_UPDATE || action == ENTITY_CONTAINER_ROLLBACK_UPDATE;
+    }
+
     public static boolean isRollbackPublication(int action, Object object) {
-        if (action == ROLLBACK_UPDATE || action == SIGN_ROLLBACK_UPDATE || action == CONTAINER_ROLLBACK_UPDATE || action == INVENTORY_ROLLBACK_UPDATE || action == INVENTORY_CONTAINER_ROLLBACK_UPDATE || action == BLOCK_INVENTORY_ROLLBACK_UPDATE || action == ENTITY_CONTAINER_ROLLBACK_UPDATE || action == ENTITY_CONTAINER_TRANSITION_UPDATE) {
+        if (isRollbackUpdate(action) || action == ENTITY_CONTAINER_TRANSITION_UPDATE) {
             return true;
         }
         if (action != ENTITY_SPAWN_UPDATE || !(object instanceof EntitySpawnData)) {
@@ -386,6 +398,17 @@ public class Process {
             return -1L;
         }
 
+        try {
+            return processConsumerBatches(processId, lastRun, consumerData);
+        }
+        finally {
+            synchronized (Queue.class) {
+                compactReleasedPrefix(processId, consumerData);
+            }
+        }
+    }
+
+    private static long processConsumerBatches(int processId, boolean lastRun, ArrayList<Object[]> consumerData) {
         for (int busyAttempt = 1; busyAttempt <= ConsumerBatch.SQLITE_BUSY_MAX_ATTEMPTS; busyAttempt++) {
             AttemptResult result;
             do {
@@ -418,6 +441,54 @@ public class Process {
             }
         }
         return -1L;
+    }
+
+    private static int clickHouseBatchEnd(List<Object[]> records, Map<Integer, Object> payloads, int start) {
+        int entities = 0;
+        int rollbackRows = 0;
+        int end = Math.min(records.size(), start + ClickHouseConsumerWriteBatch.TARGET_BATCH_ROWS);
+        for (int index = start; index < end; index++) {
+            Object[] record = records.get(index);
+            if (record == null || record.length < 2 || !(record[0] instanceof Integer) || !(record[1] instanceof Integer)) {
+                continue;
+            }
+            int action = (int) record[1];
+            if (isRollbackUpdate(action)) {
+                Object rows = QueuePayload.detail(payloads.get(record[0]));
+                if (rows instanceof List) {
+                    rollbackRows += ((List<?>) rows).size();
+                    if (rollbackRows >= ClickHouseConsumerWriteBatch.ROLLBACK_PREFETCH_ROWS) {
+                        return index + 1;
+                    }
+                }
+            }
+            if (action == ENTITY_KILL) {
+                Object detail = QueuePayload.detail(payloads.get(record[0]));
+                if (!(detail instanceof List) || EntityKillLogger.trackedUuid((List<?>) detail) == null) {
+                    continue;
+                }
+            }
+            else if (!isEntityBatchAction(action) && action != ENTITY_CONTAINER_TRANSITION_UPDATE) {
+                continue;
+            }
+            if (++entities == ClickHouseConsumerWriteBatch.ENTITY_BATCH_SIZE) {
+                return index + 1;
+            }
+        }
+        return end;
+    }
+
+    private static void compactReleasedPrefix(int processId, ArrayList<Object[]> records) {
+        if (processId >= 0 && releasedPrefix[processId] > 0) {
+            int count = releasedPrefix[processId];
+            if (records.size() >= count && records.get(0) == null) {
+                records.subList(0, count).clear();
+            }
+            else {
+                records.removeIf(java.util.Objects::isNull);
+            }
+            releasedPrefix[processId] = 0;
+        }
     }
 
     private static AttemptResult processConsumerAttempt(int processId, boolean lastRun, ArrayList<Object[]> consumerData) {
@@ -464,19 +535,26 @@ public class Process {
             maybeCheckpointSqliteWal(statement, lastRun);
 
             int consumerDataSize;
+            boolean hasMore;
             synchronized (Queue.class) {
                 users = Consumer.consumerUsers.get(processId);
                 consumerObject = Consumer.consumerObjects.get(processId);
-                consumerDataSize = consumerData.size();
+                if (releasedPrefix[processId] > 0 && (consumerData.isEmpty() || consumerData.get(0) != null)) {
+                    compactReleasedPrefix(processId, consumerData);
+                }
+                int start = releasedPrefix[processId];
+                int end = ConfigHandler.databaseType == DatabaseType.CLICKHOUSE ? clickHouseBatchEnd(consumerData, consumerObject, start) : consumerData.size();
+                consumerDataSize = end - start;
+                currentConsumerSize = consumerData.size() - start;
+                hasMore = end < consumerData.size();
                 if (consumerDataSize == 0) {
                     Consumer.pruneReleasedConsumerQueue(processId);
                     batchData = Collections.emptyList();
                 }
                 else {
-                    batchData = new ArrayList<>(consumerData);
+                    batchData = new ArrayList<>(start == 0 && !hasMore ? consumerData : consumerData.subList(start, end));
                 }
             }
-            currentConsumerSize = consumerDataSize;
 
             if (currentConsumerSize == 0) { // No data, skip processing
                 boolean shouldUpdateIdleLock = ConfigHandler.databaseType == null
@@ -519,7 +597,6 @@ public class Process {
 
             boolean hasUserPreflight = false;
             boolean hasEntitySpawnUpdates = false;
-            int clickHouseEntityCount = 0;
             ClickHouseConsumerWriteBatch clickHouseBatch = batch instanceof ClickHouseConsumerWriteBatch ? (ClickHouseConsumerWriteBatch) batch : null;
             List<EntitySpawnData> entitySpawnUpdateData = new ArrayList<>();
             List<Integer> entitySpawnUpdateIndexes = new ArrayList<>();
@@ -592,13 +669,6 @@ public class Process {
                         }
                         if (spawnData.getTrackingRowId() > 0 && spawnData.getUuid() != null) {
                             entityIdentityRowIds.add(spawnData.getTrackingRowId());
-                        }
-                    }
-                    if (clickHouseBatch != null && (isEntityBatchAction(action) || action == ENTITY_KILL || action == ENTITY_CONTAINER_TRANSITION_UPDATE)) {
-                        clickHouseEntityCount++;
-                        if (clickHouseEntityCount == ClickHouseConsumerWriteBatch.ENTITY_BATCH_SIZE && index + 1 < consumerDataSize) {
-                            consumerDataSize = index + 1;
-                            batchData.subList(consumerDataSize, batchData.size()).clear();
                         }
                     }
                 }
@@ -678,6 +748,7 @@ public class Process {
             processingStarted = true;
             int subbatchLimit = retrySubbatchLimits.getOrDefault(processId, 0);
             int subbatchEventCount = 0;
+            int rollbackPrefetchedUntil = 0;
             for (int i = 0; i < consumerDataSize; i++) {
                 Object[] data = batchData.get(i);
                 if (data != null) {
@@ -729,6 +800,9 @@ public class Process {
                         }
                     }
 
+                    if (clickHouseBatch != null && i >= rollbackPrefetchedUntil && isRollbackUpdate(action)) {
+                        rollbackPrefetchedUntil = RollbackUpdateProcess.prefetch(clickHouseBatch, batchData, consumerObject, i);
+                    }
                     subbatchEventCount++;
                     Object payload;
                     String[] userData;
@@ -840,22 +914,12 @@ public class Process {
                                     StructureGrowthProcess.process(statement, writeBatch, i, processId, id, user, object, forceData);
                                     break;
                                 case Process.ROLLBACK_UPDATE:
-                                    RollbackUpdateProcess.process(writeBatch, processId, id, forceData, RollbackUpdateTargets.BLOCK);
-                                    break;
                                 case Process.SIGN_ROLLBACK_UPDATE:
-                                    RollbackUpdateProcess.process(writeBatch, processId, id, forceData, RollbackUpdateTargets.SIGN);
-                                    break;
                                 case Process.CONTAINER_ROLLBACK_UPDATE:
-                                    RollbackUpdateProcess.process(writeBatch, processId, id, forceData, RollbackUpdateTargets.CONTAINER);
-                                    break;
                                 case Process.INVENTORY_ROLLBACK_UPDATE:
-                                    RollbackUpdateProcess.process(writeBatch, processId, id, forceData, RollbackUpdateTargets.INVENTORY_ITEM);
-                                    break;
                                 case Process.INVENTORY_CONTAINER_ROLLBACK_UPDATE:
-                                    RollbackUpdateProcess.process(writeBatch, processId, id, forceData, RollbackUpdateTargets.INVENTORY_CONTAINER);
-                                    break;
                                 case Process.BLOCK_INVENTORY_ROLLBACK_UPDATE:
-                                    RollbackUpdateProcess.process(writeBatch, processId, id, forceData, RollbackUpdateTargets.BLOCK_INVENTORY);
+                                    RollbackUpdateProcess.process(writeBatch, processId, id, forceData, Consumer.resolveRollbackTarget(action));
                                     break;
                                 case Process.ENTITY_CONTAINER_ROLLBACK_UPDATE:
                                     List<Object[]> entityContainerRows = QueuePayload.detail(payload);
@@ -1039,6 +1103,7 @@ public class Process {
                             retryConsumerBatch(processId, consumerData, batchData, users, consumerObject, processedThrough);
                             return AttemptResult.done();
                         }
+                        rollbackPrefetchedUntil = 0;
                         if (clickHouseBatch != null && !lastIdentityUse.isEmpty()) {
                             int completedIndex = i;
                             lastIdentityUse.values().removeIf(index -> index <= completedIndex);
@@ -1107,8 +1172,16 @@ public class Process {
                 completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, consumerDataSize, commitResult, trackingSession);
                 return AttemptResult.done();
             }
-            consumerDataCleared = clearConsumerData(processId, consumerData, batchData, users, consumerObject, consumerDataSize);
-            continueBatch = !consumerDataCleared && clickHouseEntityCount == ClickHouseConsumerWriteBatch.ENTITY_BATCH_SIZE;
+            if (hasMore) {
+                synchronized (Queue.class) {
+                    releaseProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, 0, consumerDataSize);
+                    releasedPrefix[processId] += consumerDataSize;
+                }
+                continueBatch = true;
+            }
+            else {
+                consumerDataCleared = clearConsumerData(processId, consumerData, batchData, users, consumerObject, consumerDataSize);
+            }
             retrySubbatchLimits.remove(processId);
         }
         catch (Exception e) {
@@ -1518,7 +1591,7 @@ public class Process {
         synchronized (Queue.class) {
             ArrayList<Object[]> consumerData = Consumer.consumer.get(processId);
             if (consumerData != null) {
-                currentConsumerSize = consumerData.size();
+                currentConsumerSize = pendingConsumerSize(processId, consumerData);
             }
         }
     }
@@ -1553,6 +1626,7 @@ public class Process {
     private static boolean discardProcessedConsumerData(int processId, ArrayList<Object[]> consumerData, List<Object[]> batchData,
             Map<Integer, String[]> users, Map<Integer, Object> consumerObject, int count) {
         synchronized (Queue.class) {
+            compactReleasedPrefix(processId, consumerData);
             int processed = Math.min(count, batchData.size());
             if (processed <= 0) {
                 if (processId >= 0) {
@@ -1561,12 +1635,12 @@ public class Process {
                 return consumerData.isEmpty();
             }
             if (batchData == consumerData) {
-                releaseConsumerEntries(consumerData, batchData, users, consumerObject, 0, processed, false);
+                releaseConsumerEntries(processId, consumerData, batchData, users, consumerObject, 0, processed, false);
                 consumerData.subList(0, processed).clear();
             }
             else {
                 List<Object[]> removing = new ArrayList<>(batchData.subList(0, processed));
-                releaseConsumerEntries(consumerData, batchData, users, consumerObject, 0, processed, false);
+                releaseConsumerEntries(processId, consumerData, batchData, users, consumerObject, 0, processed, false);
                 batchData.subList(0, processed).clear();
                 removeBatchEntriesFromConsumerData(consumerData, removing);
             }
@@ -1595,33 +1669,41 @@ public class Process {
                 return;
             }
         }
-        for (int index = 0; index < count; index++) {
-            Object[] target = removing.get(index);
-            int consumerIndex = indexOfIdentity(consumerData, target);
-            if (consumerIndex >= 0) {
-                consumerData.remove(consumerIndex);
-            }
+        Map<Object[], Integer> remaining = new IdentityHashMap<>();
+        for (Object[] record : removing) {
+            remaining.merge(record, 1, Integer::sum);
         }
+        consumerData.removeIf(record -> {
+            Integer matches = remaining.remove(record);
+            if (matches == null) {
+                return false;
+            }
+            if (matches > 1) {
+                remaining.put(record, matches - 1);
+            }
+            return true;
+        });
     }
 
     private static void releaseProcessedConsumerData(int processId, ArrayList<Object[]> consumerData, List<Object[]> batchData,
             Map<Integer, String[]> users, Map<Integer, Object> consumerObject, int fromIndex, int toIndex) {
         synchronized (Queue.class) {
-            releaseConsumerEntries(consumerData, batchData, users, consumerObject, fromIndex, toIndex, true);
+            releaseConsumerEntries(processId, consumerData, batchData, users, consumerObject, fromIndex, toIndex, true);
             if (processId >= 0) {
                 Consumer.pruneReleasedConsumerQueue(processId);
             }
         }
     }
 
-    private static void releaseConsumerEntries(ArrayList<Object[]> consumerData, List<Object[]> batchData,
+    private static void releaseConsumerEntries(int processId, ArrayList<Object[]> consumerData, List<Object[]> batchData,
             Map<Integer, String[]> users, Map<Integer, Object> consumerObject, int fromIndex, int toIndex, boolean nullConsumerSlots) {
+        int offset = processId < 0 ? 0 : releasedPrefix[processId];
         for (int index = fromIndex; index < toIndex; index++) {
             Object[] data = batchData.get(index);
             if (data == null) {
                 continue;
             }
-            UUID token = removeStorageToken(data);
+            UUID token = removeStorageToken(processId, data);
             if (token != null) {
                 eventFailures.remove(token);
                 transactionFailures.remove(token);
@@ -1635,12 +1717,13 @@ public class Process {
                 if (batchData == consumerData) {
                     consumerData.set(index, null);
                 }
-                else if (index < consumerData.size() && consumerData.get(index) == data) {
-                    consumerData.set(index, null);
+                else if (offset + index < consumerData.size() && consumerData.get(offset + index) == data) {
+                    consumerData.set(offset + index, null);
                 }
                 else {
                     int consumerIndex = indexOfIdentity(consumerData, data);
                     if (consumerIndex >= 0) {
+                        offset = consumerIndex - index;
                         consumerData.set(consumerIndex, null);
                     }
                 }
@@ -1662,12 +1745,11 @@ public class Process {
                 return consumerData.isEmpty();
             }
             consumerData.remove(failedIndex);
-            UUID token = removeStorageToken(failedEvent);
+            UUID token = removeStorageToken(processId, failedEvent);
             if (token != null) {
                 eventFailures.remove(token);
                 transactionFailures.remove(token);
             }
-            Consumer.removeConsumerRecordFromQueue(processId, failedEvent);
             if (failedEvent.length > 0 && failedEvent[0] instanceof Integer) {
                 failedIds = Collections.singleton((Integer) failedEvent[0]);
             }

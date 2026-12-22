@@ -123,7 +123,11 @@ public class Process {
     }
 
     protected static int pendingConsumerSize(int processId, List<Object[]> records) {
-        return records.size() - releasedPrefix[processId];
+        int first = releasedPrefix[processId];
+        while (first < records.size() && records.get(first) == null) {
+            first++;
+        }
+        return records.size() - first;
     }
 
     public static boolean isConsumerWriteFailurePropagationActive() {
@@ -523,7 +527,7 @@ public class Process {
         try {
             connection = Database.getConnection(false, 500);
             if (connection == null) {
-                deferUnavailableColumnarDatabase(processId);
+                deferConsumerRetry();
                 return AttemptResult.done();
             }
             pauseClaimed = Consumer.tryClaimConsumerPause();
@@ -780,6 +784,7 @@ public class Process {
                     }
 
                     if (isolatedTransaction && i > processedThrough) {
+                        int batchStart = processedThrough;
                         CommitResult commitResult = commitSubbatch(processId, writeBatch, batchData, processedThrough, i);
                         if (commitResult.outcome == TransactionOutcome.COMMITTED) {
                             lockUpdatePending = false;
@@ -796,6 +801,7 @@ public class Process {
                             completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i, commitResult, trackingSession);
                             return AttemptResult.done();
                         }
+                        releaseProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, batchStart, processedThrough);
                         if (!beginConsumerTransaction(writeBatch)) {
                             retryConsumerBatch(processId, consumerData, batchData, users, consumerObject, processedThrough);
                             return AttemptResult.done();
@@ -921,7 +927,7 @@ public class Process {
                                     }
                                     break;
                                 case Process.ITEM_TRANSACTION:
-                                    long itemResult = ItemTransactionProcess.process(writeBatch, i, processId, id, forceData, replaceData, blockData, user, object, lastRun);
+                                    long itemResult = ItemTransactionProcess.process(writeBatch, i, processId, data, user, object, lastRun);
                                     if (itemResult > 0L) {
                                         earliestDeferredReadyAtMillis = Math.min(earliestDeferredReadyAtMillis, itemResult);
                                     }
@@ -1103,9 +1109,7 @@ public class Process {
                             completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i + 1, commitResult, trackingSession);
                             return AttemptResult.done();
                         }
-                        if (ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse()) {
-                            releaseProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, batchStart, processedThrough);
-                        }
+                        releaseProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, batchStart, processedThrough);
                         boolean backlog = batchLimitReached && ConfigHandler.databaseType != null && ConfigHandler.databaseType.isClickHouse() && i + 1 < consumerDataSize;
                         int continuationDelay = interrupted ? consumerDelay(true, true) : (backlog ? consumerDelay(true) : 0);
                         if (continuationDelay > 0) {
@@ -1151,6 +1155,7 @@ public class Process {
                     }
 
                     if (isolatedTransaction) {
+                        int batchStart = processedThrough;
                         CommitResult commitResult = commitSubbatch(processId, writeBatch, batchData, processedThrough, i + 1);
                         if (commitResult.outcome == TransactionOutcome.COMMITTED) {
                             lockUpdatePending = false;
@@ -1167,6 +1172,7 @@ public class Process {
                             completeFailedSubbatch(processId, consumerData, batchData, users, consumerObject, processedThrough, i + 1, commitResult, trackingSession);
                             return AttemptResult.done();
                         }
+                        releaseProcessedConsumerData(processId, consumerData, batchData, users, consumerObject, batchStart, processedThrough);
                         if (!beginConsumerTransaction(writeBatch)) {
                             retryConsumerBatch(processId, consumerData, batchData, users, consumerObject, processedThrough);
                             return AttemptResult.done();
@@ -1603,18 +1609,6 @@ public class Process {
         deferConsumerRetry();
     }
 
-    private static void deferUnavailableColumnarDatabase(int processId) {
-        if (!ConfigHandler.databaseType.isColumnar()) {
-            return;
-        }
-        synchronized (Queue.class) {
-            ArrayList<Object[]> consumerData = Consumer.consumer.get(processId);
-            if (consumerData != null) {
-                currentConsumerSize = pendingConsumerSize(processId, consumerData);
-            }
-        }
-    }
-
     static void failConsumerBatch(ArrayList<Object[]> consumerData, Map<Integer, String[]> users, Map<Integer, Object> consumerObject, int processedThrough, int discardThrough) {
         failConsumerBatch(resolveProcessId(consumerData), consumerData, consumerData, users, consumerObject, processedThrough, discardThrough);
     }
@@ -1728,6 +1722,9 @@ public class Process {
                 transactionFailures.remove(token);
             }
             Integer id = (Integer) data[0];
+            if ((int) data[1] == ITEM_TRANSACTION) {
+                ItemTransactionProcess.requeueDeferred(data, users.get(id), QueuePayload.primary(consumerObject.get(id)));
+            }
             discardConsumerData(users, consumerObject, id, (int) data[1]);
             if (batchData != consumerData) {
                 batchData.set(index, null);

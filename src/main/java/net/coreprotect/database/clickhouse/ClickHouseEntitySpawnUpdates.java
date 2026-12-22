@@ -23,6 +23,7 @@ import org.bukkit.World;
 
 import net.coreprotect.database.ConsumerEntitySpawnUpdates;
 import net.coreprotect.database.Database;
+import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.EntitySpawnUpdateCoordinator;
 import net.coreprotect.database.statement.EntitySpawnStatement;
 import net.coreprotect.model.action.LookupActions;
@@ -201,6 +202,7 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
     }
 
     boolean checkpointLocation(int trackingRowId, int worldId, double x, double y, double z, float yaw, float pitch) throws Exception {
+        EntitySpawnStatement.requireFiniteCoordinates(x, y, z);
         ClickHouseEntityState state = requireState(trackingRowId);
         if (state.isRemoved()) {
             return false;
@@ -240,8 +242,14 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
             coordinator.applied(data);
         }
         catch (SQLDataException | SQLIntegrityConstraintViolationException exception) {
-            coordinator.permanentTransitionFailed(data, exception);
-            ErrorReporter.report(exception);
+            if (!data.isLifecycle()) {
+                coordinator.permanentTransitionFailed(data, exception);
+                ErrorReporter.report(exception);
+            }
+            else if (!coordinator.rejectedLifecycle(data, exception, DatabaseType.CLICKHOUSE)) {
+                coordinator.failed(data);
+                Database.handleWriteFailure(exception);
+            }
         }
         catch (Exception exception) {
             coordinator.failed(data);
@@ -686,10 +694,11 @@ final class ClickHouseEntitySpawnUpdates implements ConsumerEntitySpawnUpdates {
         return state.getUuid().equals(uuid) && (removed == null || state.isRemoved() == removed);
     }
 
-    private static ClickHouseEntityState withLocation(ClickHouseEntityState state, Location location) {
+    private static ClickHouseEntityState withLocation(ClickHouseEntityState state, Location location) throws SQLDataException {
         if (location == null) {
             return state;
         }
+        EntitySpawnStatement.requireFiniteCoordinates(location.getX(), location.getY(), location.getZ());
         World world;
         try {
             world = location.getWorld();

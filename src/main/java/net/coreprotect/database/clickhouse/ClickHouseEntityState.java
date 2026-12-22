@@ -3,6 +3,8 @@ package net.coreprotect.database.clickhouse;
 import java.util.Objects;
 import java.util.UUID;
 
+import net.coreprotect.database.statement.EntitySpawnStatement;
+
 public final class ClickHouseEntityState {
 
     private final ClickHouseEventPointer pointer;
@@ -30,8 +32,8 @@ public final class ClickHouseEntityState {
         this.x = x;
         this.y = y;
         this.z = z;
-        this.yaw = yaw;
-        this.pitch = pitch;
+        this.yaw = EntitySpawnStatement.finiteRotation(yaw);
+        this.pitch = EntitySpawnStatement.finiteRotation(pitch);
         this.data = data == null ? null : data.clone();
         this.removed = removed;
     }

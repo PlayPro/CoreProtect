@@ -22,7 +22,6 @@ import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
-import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
@@ -204,16 +203,7 @@ public class StatusCommand {
                     consumerLine = Color.DARK_AQUA + Phrase.build(Phrase.STATUS_CONSUMER, Color.WHITE, Phrase.build(Phrase.STATUS_NOT_RUNNING), Selector.SECOND);
                 }
                 else {
-                    int consumerCount = 0;
-                    int currentConsumerSize = Process.getCurrentConsumerSize();
-                    if (currentConsumerSize == 0) {
-                        consumerCount = Consumer.getConsumerSize(0) + Consumer.getConsumerSize(1);
-                    }
-                    else {
-                        int consumerId = (Consumer.currentConsumer == 1) ? 1 : 0;
-                        consumerCount = Consumer.getConsumerSize(consumerId) + currentConsumerSize;
-                    }
-
+                    long consumerCount = Consumer.getPendingCount();
                     if (consumerCount >= 1 && includesSenderCommand) {
                         consumerCount--;
                     }

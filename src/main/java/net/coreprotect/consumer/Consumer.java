@@ -126,6 +126,12 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         }
     }
 
+    public static long getPendingCount() {
+        synchronized (Queue.class) {
+            return (long) getConsumerSize(0) + getConsumerSize(1) + rollbackUpdateQueue.outstandingCount();
+        }
+    }
+
     public static int getConsumerSize(int id) {
         if (id != 0 && id != 1) {
             return 0;

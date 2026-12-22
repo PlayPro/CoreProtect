@@ -1,6 +1,7 @@
 package net.coreprotect.database;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,6 +13,7 @@ import java.util.UUID;
 import org.bukkit.Location;
 
 import net.coreprotect.config.ConfigHandler;
+import net.coreprotect.consumer.EventPreparationException;
 import net.coreprotect.consumer.Queue;
 import net.coreprotect.database.rollback.EntitySpawnRollbackHandler;
 import net.coreprotect.model.entity.EntityContainerRollbackUpdate;
@@ -26,7 +28,7 @@ public final class EntitySpawnUpdateCoordinator {
     private final Map<UUID, Long> verificationConfirmations = new LinkedHashMap<>();
     private final Map<UUID, Long> missingRows = new LinkedHashMap<>();
     private final List<EntitySpawnData> lifecycleData = new ArrayList<>();
-    private final Set<EntitySpawnData> appliedLifecycleData = new HashSet<>();
+    private final Map<EntitySpawnData, Exception> lifecycleResults = new HashMap<>();
     private final Set<UUID> deferredLifecycleUuids = new HashSet<>();
     private final Map<Integer, EntitySpawnData> transitionData = new LinkedHashMap<>();
     private final Set<Integer> transitionRows = new HashSet<>();
@@ -38,7 +40,7 @@ public final class EntitySpawnUpdateCoordinator {
 
     public boolean begin(EntitySpawnData data) {
         Objects.requireNonNull(data, "data");
-        if (isLifecycle(data)) {
+        if (data.isLifecycle()) {
             lifecycleData.add(data);
             if (dependsOnDeferredLifecycle(data)) {
                 deferLifecycle(data);
@@ -55,8 +57,8 @@ public final class EntitySpawnUpdateCoordinator {
     }
 
     public void applied(EntitySpawnData data) {
-        if (isLifecycle(data)) {
-            appliedLifecycleData.add(data);
+        if (data.isLifecycle()) {
+            lifecycleResults.put(data, null);
             if (data.getOperation() == EntitySpawnData.Operation.REMOVED) {
                 clearActiveConfirmations(data.getUuid());
             }
@@ -64,9 +66,18 @@ public final class EntitySpawnUpdateCoordinator {
     }
 
     public void failed(EntitySpawnData data) {
-        if (isLifecycle(data) || introducesTrackedUuid(data)) {
+        if (data.isLifecycle() || introducesTrackedUuid(data)) {
             deferLifecycle(data);
         }
+    }
+
+    public boolean rejectedLifecycle(EntitySpawnData data, Exception failure, DatabaseType databaseType) {
+        if (!data.isLifecycle() || failure.getSuppressed().length != 0 || !EventPreparationException.shouldLimitRetries(failure, databaseType)) {
+            return false;
+        }
+        lifecycleResults.put(data, failure);
+        deferLifecycle(data);
+        return true;
     }
 
     public boolean permanentTransitionFailed(EntitySpawnData data, Exception failure) {
@@ -148,17 +159,62 @@ public final class EntitySpawnUpdateCoordinator {
         verificationConfirmations.remove(uuid);
     }
 
+    private EntitySpawnData retryRejectedLifecycle(EntitySpawnData data, Exception failure) {
+        EntitySpawnData retry = data.retryLifecycle();
+        if (retry == null) {
+            if (data.getOperation() == EntitySpawnData.Operation.VERIFY) {
+                runTrackingConfirmation(() -> EntitySpawnTracking.abandonDatabaseIdentityVerification(data.getUuid(), data.getVerificationEpoch()));
+            }
+            ErrorReporter.report(new IllegalStateException("Dropped entity " + data.getOperation() + " for " + data.getUuid()
+                    + " after " + EntitySpawnData.MAX_PERSISTENCE_ATTEMPTS + " permanent failures", failure));
+        }
+        return retry;
+    }
+
+    private List<EntitySpawnData> lifecycleRetries(boolean committed, Set<UUID> deferredUuids) {
+        List<EntitySpawnData> retries = new ArrayList<>();
+        boolean compactLocations = committed && ConfigHandler.databaseType == DatabaseType.CLICKHOUSE
+                && transitionData.isEmpty() && combinedTransitionData.isEmpty();
+        UUID rejectedLocation = null;
+        EntitySpawnData previous = null;
+        for (EntitySpawnData data : lifecycleData) {
+            if (committed && lifecycleResults.containsKey(data)) {
+                previous = null;
+                rejectedLocation = null;
+                Exception failure = lifecycleResults.get(data);
+                if (failure == null) {
+                    continue;
+                }
+                if (compactLocations && data.getOperation() == EntitySpawnData.Operation.LOCATION) {
+                    rejectedLocation = data.getUuid();
+                }
+                EntitySpawnData retry = retryRejectedLifecycle(data, failure);
+                if (retry != null) {
+                    retries.add(retry);
+                }
+            }
+            else {
+                if (data.getOperation() != EntitySpawnData.Operation.LOCATION || !Objects.equals(data.getUuid(), rejectedLocation)) {
+                    rejectedLocation = null;
+                }
+                if (rejectedLocation != null && previous != null && data.canReplaceDeferredLocation(previous)) {
+                    retries.set(retries.size() - 1, data);
+                }
+                else {
+                    retries.add(data);
+                }
+                previous = data;
+            }
+            deferLifecycle(data);
+            addDeferredUuid(data, deferredUuids);
+        }
+        return retries;
+    }
+
     public void afterCommit(boolean committed) {
-        List<EntitySpawnData> lifecycleRetries = new ArrayList<>();
         List<EntityContainerRollbackUpdate> combinedRetries = new ArrayList<>();
         Set<UUID> deferredUuids = new HashSet<>();
-        for (EntitySpawnData data : lifecycleData) {
-            if (!committed || !appliedLifecycleData.contains(data)) {
-                lifecycleRetries.add(data);
-                deferLifecycle(data);
-                addDeferredUuid(data, deferredUuids);
-            }
-        }
+        List<EntitySpawnData> lifecycleRetries = lifecycleRetries(committed, deferredUuids);
         for (Map.Entry<Integer, EntitySpawnData> transition : transitionData.entrySet()) {
             EntitySpawnData data = transition.getValue();
             if (!permanentTransitionRows.contains(transition.getKey()) && introducesTrackedUuid(data) && (!committed || !transitionRows.contains(transition.getKey()))) {
@@ -272,7 +328,7 @@ public final class EntitySpawnUpdateCoordinator {
         replace(verificationConfirmations, checkpoint.verificationConfirmations);
         replace(missingRows, checkpoint.missingRows);
         replace(lifecycleData, checkpoint.lifecycleData);
-        replace(appliedLifecycleData, checkpoint.appliedLifecycleData);
+        replace(lifecycleResults, checkpoint.lifecycleResults);
         replace(deferredLifecycleUuids, checkpoint.deferredLifecycleUuids);
         replace(transitionData, checkpoint.transitionData);
         replace(transitionRows, checkpoint.transitionRows);
@@ -284,11 +340,6 @@ public final class EntitySpawnUpdateCoordinator {
 
     public void clearDeferred() {
         deferredLifecycleUuids.clear();
-    }
-
-    public static boolean isLifecycle(EntitySpawnData data) {
-        EntitySpawnData.Operation operation = data.getOperation();
-        return operation == EntitySpawnData.Operation.VERIFY || operation == EntitySpawnData.Operation.LOCATION || operation == EntitySpawnData.Operation.REMOVED || operation == EntitySpawnData.Operation.REVIVED;
     }
 
     private static boolean isTransition(EntitySpawnData data) {
@@ -371,7 +422,7 @@ public final class EntitySpawnUpdateCoordinator {
         verificationConfirmations.clear();
         missingRows.clear();
         lifecycleData.clear();
-        appliedLifecycleData.clear();
+        lifecycleResults.clear();
         transitionData.clear();
         transitionRows.clear();
         permanentTransitionRows.clear();
@@ -421,7 +472,7 @@ public final class EntitySpawnUpdateCoordinator {
         private final Map<UUID, Long> verificationConfirmations;
         private final Map<UUID, Long> missingRows;
         private final List<EntitySpawnData> lifecycleData;
-        private final Set<EntitySpawnData> appliedLifecycleData;
+        private final Map<EntitySpawnData, Exception> lifecycleResults;
         private final Set<UUID> deferredLifecycleUuids;
         private final Map<Integer, EntitySpawnData> transitionData;
         private final Set<Integer> transitionRows;
@@ -435,7 +486,7 @@ public final class EntitySpawnUpdateCoordinator {
             verificationConfirmations = new LinkedHashMap<>(coordinator.verificationConfirmations);
             missingRows = new LinkedHashMap<>(coordinator.missingRows);
             lifecycleData = new ArrayList<>(coordinator.lifecycleData);
-            appliedLifecycleData = new HashSet<>(coordinator.appliedLifecycleData);
+            lifecycleResults = new HashMap<>(coordinator.lifecycleResults);
             deferredLifecycleUuids = new HashSet<>(coordinator.deferredLifecycleUuids);
             transitionData = new LinkedHashMap<>(coordinator.transitionData);
             transitionRows = new HashSet<>(coordinator.transitionRows);

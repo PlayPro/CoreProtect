@@ -8,7 +8,6 @@ import net.coreprotect.CoreProtect;
 import net.coreprotect.command.PurgeCommand;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
-import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.listener.entity.VehicleDestroyListener;
@@ -163,9 +162,7 @@ public class ShutdownService {
             }
             if (currentTime >= nextAlertTime) {
                 if (!ConfigHandler.converterRunning) {
-                    int consumerId = (Consumer.currentConsumer == 1) ? 1 : 0;
-                    int consumerCount = Consumer.getConsumerSize(consumerId) + Process.getCurrentConsumerSize();
-                    Chat.console(Phrase.build(Phrase.LOGGING_ITEMS, String.format("%,d", consumerCount)));
+                    Chat.console(Phrase.build(Phrase.LOGGING_ITEMS, String.format("%,d", Consumer.getPendingCount())));
                 }
                 nextAlertTime = currentTime + ALERT_INTERVAL_MS;
             }
@@ -196,9 +193,7 @@ public class ShutdownService {
                 return;
             }
             if (currentTime >= nextAlertTime) {
-                int consumerId = (Consumer.currentConsumer == 1) ? 1 : 0;
-                int consumerCount = Consumer.getConsumerSize(consumerId) + Process.getCurrentConsumerSize();
-                Chat.console(Phrase.build(Phrase.LOGGING_ITEMS, String.format("%,d", consumerCount)));
+                Chat.console(Phrase.build(Phrase.LOGGING_ITEMS, String.format("%,d", Consumer.getPendingCount())));
                 nextAlertTime = currentTime + ALERT_INTERVAL_MS;
             }
             Thread.sleep(100);

@@ -12,6 +12,7 @@ import java.util.UUID;
 import net.coreprotect.database.ConsumerWriteBatch.ReferenceKind;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.statement.BlockStatement;
+import net.coreprotect.database.statement.EntitySpawnStatement;
 import net.coreprotect.utility.serialize.BlockMetaCodec;
 import net.coreprotect.utility.serialize.EntityDataCodec;
 
@@ -139,6 +140,8 @@ public final class ClickHouseEventBatch implements AutoCloseable {
     }
 
     public long addEntitySpawn(int time, Long blockRowId, Integer killRowId, UUID uuid, int worldId, int currentWorldId, double originX, double originY, double originZ, double currentX, double currentY, double currentZ, float yaw, float pitch, byte[] data, int removed) throws SQLException {
+        EntitySpawnStatement.requireFiniteCoordinates(originX, originY, originZ);
+        EntitySpawnStatement.requireFiniteCoordinates(currentX, currentY, currentZ);
         long rowId = beginRow(ClickHouseFamily.ENTITY_SPAWN, time);
         set("block_rowid", blockRowId);
         set("kill_rowid", killRowId == null ? null : killRowId.longValue());
@@ -155,8 +158,8 @@ public final class ClickHouseEventBatch implements AutoCloseable {
         set("current_x", currentX);
         set("current_y", currentY);
         set("current_z", currentZ);
-        set("yaw", yaw);
-        set("pitch", pitch);
+        set("yaw", EntitySpawnStatement.finiteRotation(yaw));
+        set("pitch", EntitySpawnStatement.finiteRotation(pitch));
         setEntityData("entity_data", data);
         set("entity_data_present", data == null ? 0 : 1);
         set("removed", removed);

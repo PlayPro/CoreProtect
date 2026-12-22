@@ -70,8 +70,12 @@ public final class InMemoryRollbackUpdateQueue extends InMemoryBatchQueue<Rollba
     }
 
     public boolean hasOutstandingUpdates() {
+        return outstandingCount() > 0;
+    }
+
+    int outstandingCount() {
         synchronized (lock) {
-            return !outstanding.isEmpty();
+            return outstanding.size();
         }
     }
 

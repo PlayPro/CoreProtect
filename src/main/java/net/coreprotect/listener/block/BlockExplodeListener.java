@@ -143,7 +143,7 @@ public final class BlockExplodeListener extends Queue implements Listener {
                         }
                         continue;
                     }
-                    if (!tracksAttachment(scanType, scan) && !followsColumn(block.getType(), scanType, scan)) {
+                    if (!BlockUtil.tracksAttachment(scanType, scan) && !followsColumn(block.getType(), scanType, scan)) {
                         continue;
                     }
 
@@ -216,7 +216,7 @@ public final class BlockExplodeListener extends Queue implements Listener {
     }
 
     private static boolean followsColumn(Material support, Material candidate, int scan) {
-        return extendsColumn(candidate, scan) && (support == candidate || tracksAttachment(candidate, scan));
+        return extendsColumn(candidate, scan) && (support == candidate || BlockUtil.tracksAttachment(candidate, scan));
     }
 
     private static void appendColumn(Map<Long, Block> blockMap, Block support, int scan, int minHeight, int maxHeight) {
@@ -235,20 +235,6 @@ public final class BlockExplodeListener extends Queue implements Listener {
             }
             blockMap.put(key, next);
             support = next;
-        }
-    }
-
-    private static boolean tracksAttachment(Material type, int scan) {
-        if (BlockGroup.TRACK_ANY.contains(type)) {
-            return true;
-        }
-        switch (scan) {
-            case BlockUtil.TOP:
-                return BlockGroup.TRACK_TOP.contains(type) || BlockGroup.TRACK_TOP_BOTTOM.contains(type);
-            case BlockUtil.BOTTOM:
-                return BlockGroup.TRACK_BOTTOM.contains(type) || BlockGroup.TRACK_TOP_BOTTOM.contains(type);
-            default:
-                return BlockGroup.TRACK_SIDE.contains(type);
         }
     }
 

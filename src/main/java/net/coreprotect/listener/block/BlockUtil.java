@@ -21,6 +21,20 @@ public class BlockUtil {
     public static final int TOP = 5;
     public static final int BOTTOM = 6;
 
+    static boolean tracksAttachment(Material type, int scan) {
+        if (BlockGroup.TRACK_ANY.contains(type)) {
+            return true;
+        }
+        switch (scan) {
+            case BlockUtil.TOP:
+                return BlockGroup.TRACK_TOP.contains(type) || BlockGroup.TRACK_TOP_BOTTOM.contains(type);
+            case BlockUtil.BOTTOM:
+                return BlockGroup.TRACK_BOTTOM.contains(type) || BlockGroup.TRACK_TOP_BOTTOM.contains(type);
+            default:
+                return BlockGroup.TRACK_SIDE.contains(type);
+        }
+    }
+
     static boolean isFloatingScaffolding(BlockData blockData) {
         if (!(blockData instanceof Scaffolding)) {
             return false;

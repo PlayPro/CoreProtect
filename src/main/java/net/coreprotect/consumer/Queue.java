@@ -32,6 +32,7 @@ import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.logger.ContainerLogger;
 import net.coreprotect.database.logger.ItemLogger;
+import net.coreprotect.listener.block.BlockPistonListener;
 import net.coreprotect.listener.block.BlockUtil;
 import net.coreprotect.model.BlockGroup;
 import net.coreprotect.model.SignState;
@@ -201,6 +202,7 @@ public class Queue {
     }
 
     private static void queueBlockBreak(String user, BlockState block, Material type, String blockData, Material breakType, int extraData, int blockNumber, String deferredArtName) {
+        BlockPistonListener.beforeBlockChange(user, block, block);
         boolean matchingMaterial = type != null && block != null && type == block.getType();
         if (matchingMaterial && type == Material.SPAWNER && block instanceof CreatureSpawner) { // Mob spawner
             CreatureSpawner mobSpawner = (CreatureSpawner) block;
@@ -240,6 +242,7 @@ public class Queue {
     }
 
     public static void queueBlockPlace(String user, BlockState blockLocation, Material blockType, BlockState blockReplaced, Material forceType, int forceD, int forceData, String blockData, String deferredArtName) {
+        BlockPistonListener.beforeBlockChange(user, blockLocation, blockReplaced);
         // If force_data equals "1", current block data will be used in consumer.
         Material type = blockType;
         int data = 0;
@@ -308,50 +311,53 @@ public class Queue {
     }
 
     public static void queueBlockPlaceValidate(final String user, final BlockState blockLocation, final Block block, final BlockState blockReplaced, final Material forceT, final int forceD, final int forceData, final String blockData, int ticks, boolean cacheLookup) {
-        Scheduler.scheduleSyncDelayedTask(CoreProtect.getInstance(), () -> {
-            try {
-                Material blockType = block.getType();
-                BlockState replacedBlock = blockReplaced;
-                boolean placed = Objects.equals(blockType, forceT);
-                if (!placed && forceT == Material.WATER) {
-                    BlockData currentBlockData = block.getBlockData();
-                    if (currentBlockData instanceof Waterlogged) {
-                        Waterlogged waterlogged = (Waterlogged) currentBlockData;
-                        if (waterlogged.isWaterlogged()) {
-                            boolean wasWaterlogged = false;
-                            if (blockReplaced != null) {
-                                BlockData replacedBlockData = blockReplaced.getBlockData();
-                                if (replacedBlockData instanceof Waterlogged) {
-                                    wasWaterlogged = ((Waterlogged) replacedBlockData).isWaterlogged();
-                                }
-                            }
+        Scheduler.scheduleSyncDelayedTask(CoreProtect.getInstance(), () -> validateBlockPlace(user, blockLocation, block, blockReplaced, forceT, forceD, forceData, blockData, cacheLookup),
+                blockLocation.getLocation(), ticks);
+    }
 
-                            if (!wasWaterlogged) {
-                                placed = true;
-                                replacedBlock = null;
+    protected static void validateBlockPlace(String user, BlockState blockLocation, Block block, BlockState blockReplaced, Material forceT, int forceD, int forceData, String blockData, boolean cacheLookup) {
+        try {
+            Material blockType = block.getType();
+            BlockState replacedBlock = blockReplaced;
+            boolean placed = Objects.equals(blockType, forceT);
+            if (!placed && forceT == Material.WATER) {
+                BlockData currentBlockData = block.getBlockData();
+                if (currentBlockData instanceof Waterlogged) {
+                    Waterlogged waterlogged = (Waterlogged) currentBlockData;
+                    if (waterlogged.isWaterlogged()) {
+                        boolean wasWaterlogged = false;
+                        if (blockReplaced != null) {
+                            BlockData replacedBlockData = blockReplaced.getBlockData();
+                            if (replacedBlockData instanceof Waterlogged) {
+                                wasWaterlogged = ((Waterlogged) replacedBlockData).isWaterlogged();
                             }
+                        }
+
+                        if (!wasWaterlogged) {
+                            placed = true;
+                            replacedBlock = null;
                         }
                     }
                 }
+            }
 
-                if (placed) {
-                    BlockState blockStateLocation = blockLocation;
-                    if (blockType != null && Objects.equals(blockType, forceT) && Config.getConfig(blockLocation.getWorld()).BLOCK_MOVEMENT) {
-                        blockStateLocation = BlockUtil.gravityScan(blockLocation.getLocation(), blockType, user).getState();
-                    }
-
-                    if (cacheLookup) {
-                        Location cacheLocation = blockStateLocation.getLocation();
-                        CacheHandler.recordBlockSource(cacheLocation.getWorld(), cacheLocation.getBlockX(), cacheLocation.getBlockY(), cacheLocation.getBlockZ(), StringUtils.normalizeUsername(user), forceT);
-                    }
-
-                    queueBlockPlace(user, blockStateLocation, blockType, replacedBlock, forceT, forceD, forceData, blockData);
+            if (placed) {
+                BlockState blockStateLocation = blockLocation;
+                if (blockType != null && Objects.equals(blockType, forceT) && Config.getConfig(blockLocation.getWorld()).BLOCK_MOVEMENT) {
+                    blockStateLocation = BlockUtil.gravityScan(blockLocation.getLocation(), blockType, user).getState();
                 }
+
+                if (cacheLookup) {
+                    Location cacheLocation = blockStateLocation.getLocation();
+                    CacheHandler.recordBlockSource(cacheLocation.getWorld(), cacheLocation.getBlockX(), cacheLocation.getBlockY(), cacheLocation.getBlockZ(), StringUtils.normalizeUsername(user), forceT);
+                }
+
+                queueBlockPlace(user, blockStateLocation, blockType, replacedBlock, forceT, forceD, forceData, blockData);
             }
-            catch (Exception e) {
-                ErrorReporter.report(e);
-            }
-        }, blockLocation.getLocation(), ticks);
+        }
+        catch (Exception e) {
+            ErrorReporter.report(e);
+        }
     }
 
     public static void queueContainerBreak(String user, Location location, Material type, ItemStack[] oldInventory) {

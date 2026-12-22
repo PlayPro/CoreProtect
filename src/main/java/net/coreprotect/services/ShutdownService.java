@@ -10,6 +10,7 @@ import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
+import net.coreprotect.listener.block.BlockPistonListener;
 import net.coreprotect.listener.entity.VehicleDestroyListener;
 import net.coreprotect.listener.player.EntityInteractionListener;
 import net.coreprotect.listener.player.InventoryChangeListener;
@@ -81,6 +82,7 @@ public class ShutdownService {
                 }
 
                 VehicleDestroyListener.flushPendingRemovalsForShutdown();
+                BlockPistonListener.flushPending(null);
                 EntityInteractionListener.flushPendingInteractions();
                 InventoryChangeListener.flushPendingTransactionsForShutdown();
 

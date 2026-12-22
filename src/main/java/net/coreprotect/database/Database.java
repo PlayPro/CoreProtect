@@ -85,7 +85,7 @@ public class Database extends Queue {
     }
 
     private static final int ROLLED_BACK_UPDATE_BATCH_SIZE = 1000;
-    private static final int DUCKDB_ROLLED_BACK_UPDATE_BATCH_SIZE = 5000;
+    static final int DUCKDB_ROLLED_BACK_UPDATE_BATCH_SIZE = 5000;
     private static final long CLICKHOUSE_CONNECTION_ERROR_INTERVAL_NANOS = 30_000_000_000L;
 
     private static final Map<Integer, String> SQL_QUERIES = new HashMap<>();
@@ -1141,7 +1141,7 @@ public class Database extends Queue {
         return ConfigHandler.databaseType.isDuckDB() ? DUCKDB_ROLLED_BACK_UPDATE_BATCH_SIZE : ROLLED_BACK_UPDATE_BATCH_SIZE;
     }
 
-    private static String getRolledBackTableName(int table) {
+    static String getRolledBackTableName(int table) {
         if (table == RollbackUpdateTargets.SIGN) {
             return "sign";
         }

@@ -267,6 +267,7 @@ public final class EntitySpawnStatement {
             CHANGED
         }
 
+        private final Connection connection;
         private final ConsumerWriteBatch batch;
         private final List<Statement> statements = new ArrayList<>();
         private final PreparedStatement location;
@@ -289,7 +290,20 @@ public final class EntitySpawnStatement {
         private final Statement transitionStatement;
         private final EntitySpawnUpdateCoordinator coordinator = new EntitySpawnUpdateCoordinator();
         private final Set<UUID> processedRemovals = new HashSet<>();
+        private final Set<UUID> activeRemovals = new HashSet<>();
+        private final Map<UUID, PendingRemoval> pendingRemovals = new LinkedHashMap<>();
+        private SQLException removalFailure;
         private final DatabaseType databaseType;
+
+        private static final class PendingRemoval {
+            private final int worldId;
+            private final Location location;
+
+            private PendingRemoval(Location location) {
+                this.worldId = WorldUtils.getWorldId(location.getWorld().getName());
+                this.location = location;
+            }
+        }
 
         public Updates(Connection connection) throws Exception {
             this(connection, null, ConfigHandler.databaseType);
@@ -300,6 +314,7 @@ public final class EntitySpawnStatement {
         }
 
         public Updates(Connection connection, ConsumerWriteBatch batch, DatabaseType databaseType) throws Exception {
+            this.connection = connection;
             this.batch = batch;
             this.databaseType = databaseType;
             try {
@@ -333,15 +348,50 @@ public final class EntitySpawnStatement {
             return statement;
         }
 
+        @Override
+        public void prefetch(List<EntitySpawnData> updates) throws SQLException {
+            if (batch == null || !databaseType.isDuckDB() || updates.size() < 2 || connection.getAutoCommit()) {
+                return;
+            }
+            Set<UUID> candidates = new HashSet<>();
+            for (EntitySpawnData update : updates) {
+                if (update.getOperation() == EntitySpawnData.Operation.REMOVED) {
+                    candidates.add(update.getUuid());
+                }
+                else if (update.getOperation() != EntitySpawnData.Operation.VERIFY && update.getOperation() != EntitySpawnData.Operation.LOCATION) {
+                    break;
+                }
+            }
+            if (candidates.size() < 2) {
+                return;
+            }
+            String sql = "SELECT uuid FROM " + ConfigHandler.prefix + "entity_spawn WHERE removed=0 AND uuid IN (SELECT UNNEST(?::VARCHAR[]))";
+            try (PreparedStatement statement = connection.prepareStatement(sql); DuckDBArrays arrays = new DuckDBArrays(connection)) {
+                statement.setArray(1, arrays.create("VARCHAR", candidates.stream().map(UUID::toString).toArray()));
+                Set<UUID> ambiguous = new HashSet<>();
+                StatementBatches.readRows(statement, row -> {
+                    UUID uuid = UUID.fromString(row.getString(1));
+                    if (!activeRemovals.add(uuid)) {
+                        ambiguous.add(uuid);
+                    }
+                });
+                activeRemovals.removeAll(ambiguous);
+            }
+        }
+
         public EntitySpawnIdentity apply(EntitySpawnData data) {
             if (!coordinator.begin(data)) {
                 return null;
             }
-            if (data.getOperation() != EntitySpawnData.Operation.REMOVED) {
-                clearProcessedRemovals();
-            }
             EntitySpawnIdentity createdIdentity = null;
             try {
+                if (data.getOperation() != EntitySpawnData.Operation.REMOVED) {
+                    flushRemovals();
+                    processedRemovals.clear();
+                    if (data.getOperation() != EntitySpawnData.Operation.LOCATION && data.getOperation() != EntitySpawnData.Operation.VERIFY) {
+                        activeRemovals.clear();
+                    }
+                }
                 switch (data.getOperation()) {
                     case VERIFY:
                         if (exists(data.getUuid())) {
@@ -410,18 +460,19 @@ public final class EntitySpawnStatement {
             }
             catch (Exception e) {
                 coordinator.failed(data);
-                clearProcessedRemovals();
+                processedRemovals.clear();
                 Database.handleWriteFailure(e);
             }
             return createdIdentity;
         }
 
         public void applyCombined(EntityContainerRollbackUpdate update, Database.SavepointOperation rowUpdate) {
-            clearProcessedRemovals();
             EntitySpawnData data = update.getTransition();
             int trackingRowId = data.getTrackingRowId();
             coordinator.beginCombined(update);
             try {
+                flushRemovals();
+                clearProcessedRemovals();
                 Database.executeSavepoint(transitionStatement, "entity_container_transition", () -> {
                     applyTransition(data);
                     rowUpdate.execute();
@@ -441,7 +492,8 @@ public final class EntitySpawnStatement {
         }
 
         public void identityFound(UUID uuid) {
-            clearProcessedRemovals();
+            processedRemovals.clear();
+            activeRemovals.remove(uuid);
             coordinator.entityFound(uuid);
         }
 
@@ -550,12 +602,19 @@ public final class EntitySpawnStatement {
         }
 
         private EntitySpawnIdentity remove(EntitySpawnData data) throws Exception {
-            setLocation(removed, data.getLocation(), 1);
-            removed.setString(7, data.getUuid().toString());
-            boolean cacheRemoval = batch != null && databaseType.isDuckDB() && !identity.getConnection().getAutoCommit();
-            if (cacheRemoval && processedRemovals.contains(data.getUuid())) {
+            UUID uuid = data.getUuid();
+            Location finalLocation = data.getLocation();
+            boolean cacheRemoval = batch != null && databaseType.isDuckDB() && !connection.getAutoCommit();
+            if (cacheRemoval && (processedRemovals.contains(uuid) || pendingRemovals.containsKey(uuid))) {
                 return null;
             }
+            if (cacheRemoval && activeRemovals.remove(uuid)) {
+                pendingRemovals.put(uuid, new PendingRemoval(finalLocation));
+                processedRemovals.add(uuid);
+                return null;
+            }
+            setLocation(removed, finalLocation, 1);
+            removed.setString(7, uuid.toString());
             int updated = removed.executeUpdate();
             if (updated > 1) {
                 throw new SQLException("Entity removal matched multiple active tracking rows: " + data.getUuid());
@@ -571,6 +630,49 @@ public final class EntitySpawnStatement {
                 processedRemovals.add(data.getUuid());
             }
             return createdIdentity;
+        }
+
+        public SQLException getRemovalFailure() {
+            return removalFailure;
+        }
+
+        public void flushRemovals() throws SQLException {
+            if (removalFailure != null) {
+                throw removalFailure;
+            }
+            if (pendingRemovals.isEmpty()) {
+                return;
+            }
+            String sql = "UPDATE " + ConfigHandler.prefix + "entity_spawn AS e"
+                    + " SET current_wid=v.wid,x=v.xx,y=v.yy,z=v.zz,yaw=v.ang,pitch=v.p,data=NULL,removed=1"
+                    + " FROM (SELECT UNNEST(?::VARCHAR[]) AS entity_uuid, UNNEST(?::INTEGER[]) AS wid,"
+                    + " UNNEST(?::DOUBLE[]) AS xx, UNNEST(?::DOUBLE[]) AS yy, UNNEST(?::DOUBLE[]) AS zz,"
+                    + " UNNEST(?::FLOAT[]) AS ang, UNNEST(?::FLOAT[]) AS p) AS v"
+                    + " WHERE e.uuid=v.entity_uuid AND e.removed=0 RETURNING uuid";
+            try (PreparedStatement statement = connection.prepareStatement(sql); DuckDBArrays arrays = new DuckDBArrays(connection)) {
+                Collection<PendingRemoval> removals = pendingRemovals.values();
+                statement.setArray(1, arrays.create("VARCHAR", pendingRemovals.keySet().stream().map(UUID::toString).toArray()));
+                statement.setArray(2, arrays.create("INTEGER", removals.stream().map(r -> r.worldId).toArray()));
+                statement.setArray(3, arrays.create("DOUBLE", removals.stream().map(r -> r.location.getX()).toArray()));
+                statement.setArray(4, arrays.create("DOUBLE", removals.stream().map(r -> r.location.getY()).toArray()));
+                statement.setArray(5, arrays.create("DOUBLE", removals.stream().map(r -> r.location.getZ()).toArray()));
+                statement.setArray(6, arrays.create("FLOAT", removals.stream().map(r -> r.location.getYaw()).toArray()));
+                statement.setArray(7, arrays.create("FLOAT", removals.stream().map(r -> r.location.getPitch()).toArray()));
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        if (pendingRemovals.remove(UUID.fromString(rows.getString(1))) == null) {
+                            throw new SQLException("Unexpected or duplicate active entity removal");
+                        }
+                    }
+                    if (!pendingRemovals.isEmpty()) {
+                        throw new SQLException("Missing active tracking rows for " + pendingRemovals.size() + " entity removals");
+                    }
+                }
+            }
+            catch (SQLException exception) {
+                removalFailure = exception;
+                throw exception;
+            }
         }
 
         private void updateBlockState(long blockRowId, int rolledBack, int action) throws Exception {
@@ -600,7 +702,7 @@ public final class EntitySpawnStatement {
             setLocation(statement, WorldUtils.getWorldId(value.getWorld().getName()), value, offset);
         }
 
-        private void setLocation(PreparedStatement statement, int worldId, Location value, int offset) throws Exception {
+        private void setLocation(PreparedStatement statement, int worldId, Location value, int offset) throws SQLException {
             statement.setInt(offset, worldId);
             statement.setDouble(offset + 1, value.getX());
             statement.setDouble(offset + 2, value.getY());
@@ -708,7 +810,10 @@ public final class EntitySpawnStatement {
         }
 
         public void clearProcessedRemovals() {
+            removalFailure = null;
             processedRemovals.clear();
+            activeRemovals.clear();
+            pendingRemovals.clear();
         }
 
         @Override

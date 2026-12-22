@@ -742,13 +742,15 @@ public class Process {
                 bindPendingEntitySpawnIdentities(batchData, consumerObject, entitySpawnIdentities, identitiesByRowId);
             }
             entitySpawnUpdates = hasEntitySpawnUpdates ? writeBatch.entitySpawnUpdates() : null;
-            if (entitySpawnUpdates != null) {
+            if (entitySpawnUpdates != null && !coalesceDuckDBPreflight) {
                 entitySpawnUpdates.prefetch(entitySpawnUpdateData);
             }
             processingStarted = true;
             int subbatchLimit = retrySubbatchLimits.getOrDefault(processId, 0);
             int subbatchEventCount = 0;
             int rollbackPrefetchedUntil = 0;
+            int firstSpawnUpdate = 0;
+            int removalPrefetchStart = -1;
             for (int i = 0; i < consumerDataSize; i++) {
                 Object[] data = batchData.get(i);
                 if (data != null) {
@@ -825,8 +827,25 @@ public class Process {
                         throw new EventPreparationException(preparationEntry(data), e);
                     }
 
+                    if (coalesceDuckDBPreflight && !isolatedTransaction && removalPrefetchStart != processedThrough
+                            && action == ENTITY_SPAWN_UPDATE && object instanceof EntitySpawnData
+                            && ((EntitySpawnData) object).getOperation() == EntitySpawnData.Operation.REMOVED) {
+                        while (firstSpawnUpdate < entitySpawnUpdateIndexes.size() && entitySpawnUpdateIndexes.get(firstSpawnUpdate) < i) {
+                            firstSpawnUpdate++;
+                        }
+                        int end = firstSpawnUpdate;
+                        int limit = subbatchLimit > 0 ? Math.min(subbatchLimit, DUCKDB_ENTITY_BATCH_SIZE) : DUCKDB_ENTITY_BATCH_SIZE;
+                        while (end < entitySpawnUpdateIndexes.size() && entitySpawnUpdateIndexes.get(end) - processedThrough < limit) {
+                            end++;
+                        }
+                        entitySpawnUpdates.prefetch(entitySpawnUpdateData.subList(firstSpawnUpdate, end));
+                        removalPrefetchStart = processedThrough;
+                    }
                     if (processEntry) {
                         try {
+                            if (coalesceDuckDBPreflight) {
+                                writeBatch.setRollbackBatching(isRollbackUpdate(action) && action != ENTITY_CONTAINER_ROLLBACK_UPDATE);
+                            }
                             switch (action) {
                                 case Process.BLOCK_BREAK:
                                     BlockBreakProcess.process(writeBatch, writeBatch, i, processId, id, blockType, blockData, replaceType, forceData, user, object, (String) data[7]);
@@ -1111,7 +1130,7 @@ public class Process {
                                 clickHouseBatch.prefetchEntityIdentities(lastIdentityUse.keySet(), Collections.emptySet());
                             }
                         }
-                        if (entitySpawnUpdates != null) {
+                        if (entitySpawnUpdates != null && !coalesceDuckDBPreflight) {
                             int firstRemaining = 0;
                             while (firstRemaining < entitySpawnUpdateIndexes.size() && entitySpawnUpdateIndexes.get(firstRemaining) <= i) {
                                 firstRemaining++;

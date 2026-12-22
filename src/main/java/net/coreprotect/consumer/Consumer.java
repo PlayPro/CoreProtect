@@ -288,6 +288,9 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                         if (!rollbackUpdateQueue.enqueueIfAbsent(entry)) {
                             releaseTypedRollbackEntryLocked(entry);
                         }
+                        else if (ConfigHandler.databaseType != DatabaseType.CLICKHOUSE) {
+                            wakeConsumer();
+                        }
                     }
                     catch (RuntimeException | Error failure) {
                         releaseTypedRollbackEntryLocked(entry);
@@ -631,6 +634,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 return OperationStartResult.PURGE_RUNNING;
             }
             if (!allowActiveRollbacks && ConfigHandler.activeRollbacks.isEmpty() && pendingRollbackPublications > 0 && isRunning()) {
+                wakeConsumer();
                 long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
                 while (pendingRollbackPublications > 0 && ConfigHandler.activeRollbacks.isEmpty()
                         && !databaseReloadBlockedForShutdown && !persistenceHalted && !databaseReloadRunning
@@ -757,6 +761,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 }
                 if (ConfigHandler.activeRollbacks.isEmpty() && pendingRollbackPublications > 0 && isRunning()
                         && !ConfigHandler.pauseConsumer && !isShutdownDrainStopped()) {
+                    wakeConsumer();
                     while (pendingRollbackPublications > 0 && ConfigHandler.activeRollbacks.isEmpty()
                             && !databaseReloadBlockedForShutdown && !isPersistenceHalted() && !databaseReloadPaused
                             && !ConfigHandler.purgeRunning && !backgroundPurgeRunning
@@ -1005,6 +1010,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             activeRollbackTokens.remove(user);
             ConfigHandler.activeRollbacks.remove(user);
             CoreProtectRuntime.active().endLegacyRollback(user);
+            wakeForPendingRollbacks();
         }
     }
 
@@ -1036,7 +1042,14 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                 else {
                     CoreProtectRuntime.active().endLegacyRollback(user);
                 }
+                wakeForPendingRollbacks();
             }
+        }
+    }
+
+    private static void wakeForPendingRollbacks() {
+        if (pendingRollbackPublications > 0) {
+            wakeConsumer();
         }
     }
 
@@ -1072,6 +1085,9 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
     public static boolean awaitPendingRollbackPublications(long timeoutMs, BooleanSupplier abortCheck) {
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
         synchronized (rollbackPurgeGate) {
+            if (timeoutMs > 0L) {
+                wakeForPendingRollbacks();
+            }
             while (pendingRollbackPublications > 0) {
                 if (isPersistenceHalted() || databaseReloadPaused || ConfigHandler.pauseConsumer || isShutdownDrainStopped()
                         || !isRunning() || (abortCheck != null && abortCheck.getAsBoolean())) {
@@ -1219,6 +1235,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             Process.maybeCheckpointSqliteWal(statement, !ConfigHandler.serverRunning && !ConfigHandler.converterRunning);
             writeBatch = Database.openConsumerWriteBatch(connection);
             writeBatch.begin();
+            writeBatch.setRollbackBatching(true);
             int prefetchedUntil = 0;
             for (int index = 0; index < entries.size(); index++) {
                 RollbackUpdateEntry entry = entries.get(index);
@@ -1233,6 +1250,9 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
                     writeBatch.updateRolledBack(target, entry.rolledBack(), entry.rowIds());
                 }
                 catch (Exception e) {
+                    if (writeBatch.getDeferredFlushFailure() != null) {
+                        throw e;
+                    }
                     throw new EventPreparationException(entry, e);
                 }
             }

@@ -1,5 +1,6 @@
 package net.coreprotect.database;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -81,6 +82,9 @@ public interface ConsumerWriteBatch extends AutoCloseable {
     boolean checkpointEntitySpawn(int trackingRowId, int worldId, double x, double y, double z, float yaw, float pitch) throws Exception;
 
     void addEntityInteraction(int time, int userId, int entitySpawnRowId, int worldId, int x, int y, int z, int type, int action, byte[] metadata, int rolledBack) throws Exception;
+
+    default void setRollbackBatching(boolean enabled) throws SQLException {
+    }
 
     void updateRolledBack(int target, int rolledBack, List<Long> rowIds) throws Exception;
 

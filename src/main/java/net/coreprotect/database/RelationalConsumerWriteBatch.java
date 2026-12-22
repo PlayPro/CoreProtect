@@ -7,12 +7,16 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -23,6 +27,7 @@ import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.config.ConfigHandler.ActiveMappingTransaction;
 import net.coreprotect.config.ConfigHandler.StagedMappingEntry;
 import net.coreprotect.consumer.process.Process;
+import net.coreprotect.database.statement.DuckDBArrays;
 import net.coreprotect.database.statement.EntitySpawnStatement;
 import net.coreprotect.database.statement.UserStatement;
 import net.coreprotect.database.statement.UserStatement.Identity;
@@ -60,6 +65,10 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     private final Statement transactionStatement;
     private final PreparedStatement[] batchStatements = new PreparedStatement[16];
     private final int[] pendingBatchCounts = new int[batchStatements.length];
+    private final Map<UUID, Integer> duckDBKillLinks;
+    private Set<Long> rollbackRows;
+    private int rollbackTarget;
+    private int rollbackValue;
     private final List<PreparedStatement> statements = new ArrayList<>();
     private final Map<String, Identity> pendingUsersByName = new HashMap<>();
     private final List<UserCacheUpdate> userCacheUpdates = new ArrayList<>();
@@ -101,6 +110,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     RelationalConsumerWriteBatch(Connection connection, DatabaseType databaseType, RelationalDatabaseLock relationalLock, DatabaseMappingCache mappingCache) throws SQLException {
         this.connection = Objects.requireNonNull(connection, "connection");
         this.databaseType = Objects.requireNonNull(databaseType, "databaseType");
+        this.duckDBKillLinks = databaseType.isDuckDB() ? new LinkedHashMap<>() : null;
         this.relationalLock = relationalLock;
         this.mappingCache = Objects.requireNonNull(mappingCache, "mappingCache");
         this.managesConfigHandlerCache = this.mappingCache == ConfigHandler.mappingCache();
@@ -140,7 +150,6 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
 
     @Override
     public boolean commit() throws Exception {
-        clearProcessedEntityRemovals();
         commitAttempted = false;
         commitDefinitelyRejected = false;
         commitFailure = null;
@@ -154,6 +163,8 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             }
             boolean acknowledgedRollback = Database.isRollbackOnlyTransactionAcknowledged();
             if (!Database.isTransactionRollbackOnly()) {
+                flushRollbackUpdates();
+                flushEntityRemovals();
                 for (int index = 0; index < batchStatements.length; index++) {
                     flushPendingBatch(index);
                 }
@@ -236,6 +247,8 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         }
         finally {
             deferredFlushFailure = null;
+            rollbackRows = null;
+            clearProcessedEntityRemovals();
             clearMappingTransactionState(writesCommitted);
             clearUserCacheUpdates();
             if (!writesCommitted) {
@@ -262,15 +275,14 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
 
     @Override
     public Throwable getDeferredFlushFailure() {
-        return deferredFlushFailure;
+        return deferredFlushFailure != null || entitySpawnUpdates == null ? deferredFlushFailure : entitySpawnUpdates.getRemovalFailure();
     }
 
     @Override
     public void rollback() {
-        clearProcessedEntityRemovals();
         boolean rolledBack = false;
         try {
-            if (deferredFlushFailure != null) {
+            if (getDeferredFlushFailure() != null) {
                 closeDuckDBBlockAppenderQuietly();
             }
             else {
@@ -291,6 +303,8 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         }
         finally {
             deferredFlushFailure = null;
+            rollbackRows = null;
+            clearProcessedEntityRemovals();
             clearMappingTransactionState(false);
             clearUserCacheUpdates();
             clearPendingBatches();
@@ -747,6 +761,9 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
 
     @Override
     public int addEntitySpawn(int time, Long blockRowId, Integer killRowId, UUID uuid, int originWorldId, int currentWorldId, double originX, double originY, double originZ, double currentX, double currentY, double currentZ, float yaw, float pitch, byte[] data, int removed) throws Exception {
+        if (removed == 0) {
+            flushEntityRemovals();
+        }
         PreparedStatement statement = entitySpawnStatement();
         statement.setInt(1, time);
         setNullableLong(statement, 2, blockRowId);
@@ -789,6 +806,16 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
 
     @Override
     public void linkEntitySpawnKill(UUID uuid, int killRowId) throws Exception {
+        if (duckDBKillLinks != null) {
+            if (batchFailure != null) {
+                throw batchFailure;
+            }
+            duckDBKillLinks.put(Objects.requireNonNull(uuid, "uuid"), killRowId);
+            if (++pendingBatchCounts[ENTITY_KILL_LINK_BATCH] == BATCH_SIZE) {
+                flushPendingBatch(ENTITY_KILL_LINK_BATCH);
+            }
+            return;
+        }
         PreparedStatement statement = batchStatements[ENTITY_KILL_LINK_BATCH];
         if (statement == null) {
             statement = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "entity_spawn SET kill_rowid=? WHERE uuid=?"));
@@ -799,8 +826,31 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         addBatch(ENTITY_KILL_LINK_BATCH);
     }
 
+    private void flushDuckDBKillLinks() throws SQLException {
+        String update = "UPDATE " + ConfigHandler.prefix + "entity_spawn SET kill_rowid=";
+        if (duckDBKillLinks.size() == 1) {
+            Map.Entry<UUID, Integer> link = duckDBKillLinks.entrySet().iterator().next();
+            try (PreparedStatement statement = connection.prepareStatement(update + "? WHERE uuid=?")) {
+                statement.setInt(1, link.getValue());
+                statement.setString(2, link.getKey().toString());
+                statement.executeUpdate();
+            }
+        }
+        else {
+            String sql = update + "links.kill_id FROM (SELECT UNNEST(?::INTEGER[]) AS kill_id, UNNEST(?::VARCHAR[]) AS entity_uuid)"
+                    + " AS links WHERE uuid=links.entity_uuid";
+            try (PreparedStatement statement = connection.prepareStatement(sql); DuckDBArrays arrays = new DuckDBArrays(connection)) {
+                statement.setArray(1, arrays.create("INTEGER", duckDBKillLinks.values().toArray()));
+                statement.setArray(2, arrays.create("VARCHAR", duckDBKillLinks.keySet().stream().map(UUID::toString).toArray()));
+                statement.executeUpdate();
+            }
+        }
+        duckDBKillLinks.clear();
+    }
+
     @Override
     public boolean checkpointEntitySpawn(int trackingRowId, int worldId, double x, double y, double z, float yaw, float pitch) throws Exception {
+        flushEntityRemovals();
         if (entitySpawnCheckpointStatement == null) {
             entitySpawnCheckpointStatement = own(connection.prepareStatement("UPDATE " + ConfigHandler.prefix + "entity_spawn SET current_wid=?,x=?,y=?,z=?,yaw=?,pitch=? WHERE rowid=? AND removed=0"));
         }
@@ -866,8 +916,67 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     }
 
     @Override
-    public void updateRolledBack(int target, int rolledBack, List<Long> rowIds) throws Exception {
-        Database.performRolledBackUpdateChecked(transactionStatement, rolledBack, rowIds, target);
+    public void setRollbackBatching(boolean enabled) throws SQLException {
+        if (enabled && databaseType.isDuckDB() && rollbackRows == null) {
+            rollbackRows = new LinkedHashSet<>();
+        }
+        else if (!enabled && rollbackRows != null) {
+            flushRollbackUpdates();
+            rollbackRows = null;
+        }
+    }
+
+    @Override
+    public void updateRolledBack(int target, int rolledBack, List<Long> rowIds) throws SQLException {
+        if (rollbackRows == null) {
+            Database.performRolledBackUpdateChecked(transactionStatement, rolledBack, rowIds, target);
+            return;
+        }
+        if (target != rollbackTarget || rolledBack != rollbackValue
+                || rowIds.size() > Database.DUCKDB_ROLLED_BACK_UPDATE_BATCH_SIZE - rollbackRows.size()
+                || !Collections.disjoint(rollbackRows, rowIds)) {
+            flushRollbackUpdates();
+        }
+        rollbackTarget = target;
+        rollbackValue = rolledBack;
+        for (Long id : rowIds) {
+            if (rollbackRows.size() == Database.DUCKDB_ROLLED_BACK_UPDATE_BATCH_SIZE) {
+                flushRollbackUpdates();
+            }
+            if (!rollbackRows.add(id)) {
+                batchFailure = new SQLException("Duplicate row ID in rollback update: " + id);
+                throw batchFailure;
+            }
+        }
+    }
+
+    private void flushRollbackUpdates() throws SQLException {
+        if (rollbackRows == null || rollbackRows.isEmpty()) {
+            return;
+        }
+        String table = ConfigHandler.prefix + Database.getRolledBackTableName(rollbackTarget);
+        String sql = "UPDATE " + table + " SET rolled_back=? FROM (SELECT UNNEST(?::BIGINT[]) AS event_id) AS targets"
+                + " WHERE rowid=targets.event_id RETURNING rowid";
+        try (PreparedStatement statement = connection.prepareStatement(sql); DuckDBArrays arrays = new DuckDBArrays(connection)) {
+            statement.setInt(1, rollbackValue);
+            statement.setArray(2, arrays.create("BIGINT", rollbackRows.toArray()));
+            try (ResultSet updated = statement.executeQuery()) {
+                while (updated.next()) {
+                    long id = updated.getLong(1);
+                    if (!rollbackRows.remove(id)) {
+                        throw new SQLException("Unexpected or duplicate rollback row " + id + " in " + table);
+                    }
+                }
+                if (!rollbackRows.isEmpty()) {
+                    throw new SQLException("Missing rollback row " + rollbackRows.iterator().next() + " in " + table);
+                }
+            }
+        }
+        catch (SQLException exception) {
+            batchFailure = exception;
+            deferredFlushFailure = exception;
+            throw exception;
+        }
     }
 
     @Override
@@ -876,6 +985,12 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             entitySpawnUpdates = new EntitySpawnStatement.Updates(connection, this, databaseType);
         }
         return entitySpawnUpdates;
+    }
+
+    private void flushEntityRemovals() throws SQLException {
+        if (entitySpawnUpdates != null) {
+            entitySpawnUpdates.flushRemovals();
+        }
     }
 
     private void clearProcessedEntityRemovals() {
@@ -1168,10 +1283,16 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     private void flushPendingBatch(int index) throws SQLException {
         if (pendingBatchCounts[index] > 0) {
             try {
-                batchStatements[index].executeBatch();
+                if (index == ENTITY_KILL_LINK_BATCH && duckDBKillLinks != null) {
+                    flushDuckDBKillLinks();
+                }
+                else {
+                    batchStatements[index].executeBatch();
+                }
                 pendingBatchCounts[index] = 0;
             }
             catch (SQLException exception) {
+                batchFailure = exception;
                 deferredFlushFailure = exception;
                 throw exception;
             }
@@ -1180,6 +1301,9 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
 
     private void clearPendingBatches() {
         batchFailure = null;
+        if (duckDBKillLinks != null) {
+            duckDBKillLinks.clear();
+        }
         for (int index = 0; index < batchStatements.length; index++) {
             pendingBatchCounts[index] = 0;
             PreparedStatement statement = batchStatements[index];

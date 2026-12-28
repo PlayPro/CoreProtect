@@ -8,6 +8,7 @@ import net.coreprotect.CoreProtect;
 import net.coreprotect.command.PurgeCommand;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
+import net.coreprotect.consumer.QueueMetrics;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.listener.block.BlockPistonListener;
@@ -141,6 +142,12 @@ public class ShutdownService {
         }
     }
 
+    private static void logQueueStatus() {
+        QueueMetrics.Snapshot queue = Consumer.queueStatus(false);
+        Chat.console(Phrase.build(Phrase.LOGGING_ITEMS, String.format("%,d", queue.total())));
+        Chat.console(queue.counts() + " · " + queue.timing());
+    }
+
     /**
      * Waits for pending operations (consumer tasks or conversions) to complete
      *
@@ -164,7 +171,7 @@ public class ShutdownService {
             }
             if (currentTime >= nextAlertTime) {
                 if (!ConfigHandler.converterRunning) {
-                    Chat.console(Phrase.build(Phrase.LOGGING_ITEMS, String.format("%,d", Consumer.getPendingCount())));
+                    logQueueStatus();
                 }
                 nextAlertTime = currentTime + ALERT_INTERVAL_MS;
             }
@@ -195,7 +202,7 @@ public class ShutdownService {
                 return;
             }
             if (currentTime >= nextAlertTime) {
-                Chat.console(Phrase.build(Phrase.LOGGING_ITEMS, String.format("%,d", Consumer.getPendingCount())));
+                logQueueStatus();
                 nextAlertTime = currentTime + ALERT_INTERVAL_MS;
             }
             Thread.sleep(100);

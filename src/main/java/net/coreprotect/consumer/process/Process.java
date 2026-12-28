@@ -2120,6 +2120,9 @@ public class Process {
 
     private static CommitResult commitSubbatch(int processId, ConsumerWriteBatch batch, List<Object[]> data, int fromIndex, int toIndex) {
         CommitResult result = commitChecked(batch);
+        if (result.outcome == TransactionOutcome.COMMITTED && toIndex > fromIndex) {
+            Consumer.recordCommit();
+        }
         return applySubbatchBisection(processId, data, fromIndex, toIndex, result);
     }
 

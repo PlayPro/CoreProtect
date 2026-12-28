@@ -35,6 +35,7 @@ import net.coreprotect.command.ui.PurgeUi;
 import net.coreprotect.command.ui.UiContext;
 import net.coreprotect.command.ui.UiDeliveryMode;
 import net.coreprotect.command.ui.UiFlag;
+import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
@@ -46,6 +47,7 @@ import net.coreprotect.database.RelationalDatabaseLock;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.model.action.LookupActions;
+import net.coreprotect.model.rollback.SavedOrigin;
 import net.coreprotect.patch.Patch;
 import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.thread.Scheduler;
@@ -338,6 +340,10 @@ public class PurgeCommand {
     }
 
     public static PreparedPurge validateAndPrepare(CommandSender player, String label, boolean permission, String[] args, java.util.function.Consumer<String> errorSink) {
+        return validateAndPrepare(player, label, permission, args, errorSink, null);
+    }
+
+    private static PreparedPurge validateAndPrepare(CommandSender player, String label, boolean permission, String[] args, java.util.function.Consumer<String> errorSink, PreparedPurge reviewed) {
         boolean useDefaultChat = errorSink == null;
         java.util.function.Consumer<String> sink = useDefaultChat ? (msg -> Chat.sendMessage(player, msg)) : errorSink;
         String safeLabel = (label == null || label.trim().isEmpty()) ? "co" : label.trim();
@@ -373,7 +379,7 @@ public class PurgeCommand {
             return null;
         }
 
-        Location location = CommandParser.parseLocation(player, args);
+        Location location = reviewed == null ? CommandParser.parseLocation(player, args) : reviewed.location;
         final Integer[] argRadius = LocationParser.parseRadius(args, player, location != null ? location : new Location(null, 0, 0, 0));
         final List<Integer> argAction = CommandParser.parseAction(args);
         final List<Object> argBlocks = useDefaultChat
@@ -567,12 +573,25 @@ public class PurgeCommand {
 
         String worldName = argWid > 0 ? CommandParser.parseWorldName(args, false)
                 : argRadius != null ? location.getWorld().getName() : "#global";
-        String timeDescription = TimeParser.parseTimeString(args);
 
+        if (reviewed != null) {
+            if (reviewed.purgeWorldId != purgeWorldId || !java.util.Arrays.equals(reviewed.radius, argRadius)
+                    || !reviewed.includeBlockIds.equals(includeBlockIds) || !reviewed.includeEntityIds.equals(includeEntityIds)
+                    || !reviewed.excludeEntityIds.equals(excludeEntityIds) || reviewed.killsOnly != killsOnly
+                    || !reviewed.origin.isCurrent(player, ConfigHandler.savedRollbackStore())) {
+                sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PURGE_FAILED));
+                return null;
+            }
+            return reviewed;
+        }
+
+        long now = System.currentTimeMillis() / 1000L;
         return new PreparedPurge(
                 args.clone(),
-                startTime,
-                endTime,
+                SavedOrigin.capture(player, ConfigHandler.savedRollbackStore().generation()),
+                location,
+                startTime > 0 ? now - startTime : 0,
+                now - endTime,
                 purgeWorldId,
                 argRadius,
                 List.copyOf(includeBlockIds),
@@ -584,18 +603,16 @@ public class PurgeCommand {
                 restrictCount,
                 restrict.toString(),
                 restrictSelector,
-                exclude.toString(),
-                timeDescription);
+                exclude.toString());
     }
 
     public static void executePreparedPurge(CommandSender player, PreparedPurge prepared, UiFlag flag) {
         if (prepared == null) {
             return;
         }
-        long now = System.currentTimeMillis() / 1000L;
         PurgeFilter filter = new PurgeFilter(
-                prepared.startTime > 0 ? now - prepared.startTime : 0,
-                now - prepared.endTime,
+                prepared.startTime,
+                prepared.endTime,
                 prepared.purgeWorldId,
                 prepared.radius,
                 prepared.includeBlockIds,
@@ -607,6 +624,7 @@ public class PurgeCommand {
         UiFlag capturedFlag = flag != null ? flag : UiContext.current();
         boolean deliverUiCompletion = player instanceof Player && UiDeliveryMode.resolve(player, capturedFlag, false) == UiDeliveryMode.DIALOG;
         Util.SenderConnection senderConnection = deliverUiCompletion ? Util.captureSenderConnection((Player) player) : null;
+        long requestSeq = deliverUiCompletion ? UiTokenStore.nextRequestSeq((Player) player) : 0;
         new Thread(() -> {
             try (UiContext.Scope ignored = UiContext.push(capturedFlag)) {
                 PurgeOutcome outcome = runPurgeWithOutcome(player, filter, prepared.optimize, announce);
@@ -615,7 +633,7 @@ public class PurgeCommand {
                     if (plugin != null && plugin.isEnabled()) {
                         Player targetPlayer = (Player) player;
                         Scheduler.executeEntityTask(plugin, targetPlayer, () -> {
-                            if (!senderConnection.isConnected()) {
+                            if (!senderConnection.isConnected() || !UiTokenStore.isLatestRequest(targetPlayer, requestSeq)) {
                                 return;
                             }
                             try (UiContext.Scope uiScope = UiContext.push(capturedFlag)) {
@@ -630,6 +648,8 @@ public class PurgeCommand {
 
     public static final class PreparedPurge {
         private final String[] args;
+        private final SavedOrigin origin;
+        private final Location location;
         private final long startTime;
         private final long endTime;
         private final int purgeWorldId;
@@ -644,13 +664,14 @@ public class PurgeCommand {
         private final String restrictTargets;
         private final String restrictKind;
         private final String excludeTargets;
-        private final String timeDescription;
 
-        private PreparedPurge(String[] args, long startTime, long endTime, int purgeWorldId, Integer[] radius,
+        private PreparedPurge(String[] args, SavedOrigin origin, Location location, long startTime, long endTime, int purgeWorldId, Integer[] radius,
                 List<Integer> includeBlockIds, List<Integer> includeEntityIds, List<Integer> excludeEntityIds,
                 boolean killsOnly, boolean optimize, String worldName, int restrictCount, String restrictTargets,
-                String restrictKind, String excludeTargets, String timeDescription) {
+                String restrictKind, String excludeTargets) {
             this.args = args;
+            this.origin = origin;
+            this.location = location == null ? null : location.clone();
             this.startTime = startTime;
             this.endTime = endTime;
             this.purgeWorldId = purgeWorldId;
@@ -665,11 +686,22 @@ public class PurgeCommand {
             this.restrictTargets = restrictTargets == null ? "" : restrictTargets;
             this.restrictKind = restrictKind;
             this.excludeTargets = excludeTargets == null ? "" : excludeTargets;
-            this.timeDescription = timeDescription == null ? "" : timeDescription;
         }
 
         public String[] args() {
             return args.clone();
+        }
+
+        public boolean revalidate(Player player, String label, java.util.function.Consumer<String> errors) {
+            return validateAndPrepare(player, label, player.hasPermission("coreprotect.purge"), args, errors, this) != null;
+        }
+
+        public long startTime() {
+            return startTime;
+        }
+
+        public long endTime() {
+            return endTime;
         }
 
         public Integer[] radius() {
@@ -698,10 +730,6 @@ public class PurgeCommand {
 
         public String excludeTargets() {
             return excludeTargets;
-        }
-
-        public String timeDescription() {
-            return timeDescription;
         }
     }
 

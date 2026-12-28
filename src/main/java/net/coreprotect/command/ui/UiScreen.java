@@ -20,7 +20,10 @@ public final class UiScreen {
         this.inputs = builder.inputs.isEmpty() ? Collections.emptyList() : List.copyOf(builder.inputs);
         this.buttons = builder.buttons.isEmpty() ? Collections.emptyList() : List.copyOf(builder.buttons);
         this.columns = Math.max(1, Math.min(4, builder.columns));
-        this.exitButton = builder.exitButton;
+        UiButton exit = builder.exitButton;
+        this.exitButton = exit != null && exit.action() == null
+                ? UiButton.of(exit.label(), exit.tooltip(), exit.width(), UiAction.callback((player, response) -> UiNavigation.close(player)))
+                : exit;
         this.closeOnAction = builder.closeOnAction;
     }
 

@@ -5,6 +5,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.bukkit.entity.Player;
 
+import net.coreprotect.paper.PaperAdapter;
+
 public final class UiNavigation {
 
     public interface Registrar {
@@ -50,6 +52,23 @@ public final class UiNavigation {
     private static volatile PurgeBuilderOpener purgeBuilderOpener;
 
     private UiNavigation() {
+    }
+
+    public static boolean show(Player player, UiScreen screen) {
+        UiTokenStore.nextRequestSeq(player);
+        return PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.showUiScreen(player, screen);
+    }
+
+    public static boolean show(Player player, UiForm form) {
+        UiTokenStore.nextRequestSeq(player);
+        return PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.showUiForm(player, form);
+    }
+
+    public static void close(Player player) {
+        UiTokenStore.nextRequestSeq(player);
+        if (PaperAdapter.ADAPTER != null) {
+            PaperAdapter.ADAPTER.closeUi(player);
+        }
     }
 
     public static void ensureRegistered() {

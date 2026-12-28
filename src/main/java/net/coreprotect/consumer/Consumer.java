@@ -26,6 +26,7 @@ import java.util.function.BooleanSupplier;
 import org.bukkit.Bukkit;
 
 import net.coreprotect.CoreProtect;
+import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.process.Process;
 import net.coreprotect.database.ConsumerWriteBatch;
@@ -54,6 +55,8 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
 
     private static Thread consumerThread = null;
     private static final Object pauseMonitor = new Object();
+    private static final QueueMetrics queueMetrics = new QueueMetrics();
+    private static boolean lookupPaused;
     private static boolean operationPaused = false;
     private static boolean maintenancePaused = false;
     private static final ReentrantReadWriteLock databaseLifecycle = new ReentrantReadWriteLock(true);
@@ -130,6 +133,53 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         synchronized (Queue.class) {
             return (long) getConsumerSize(0) + getConsumerSize(1) + rollbackUpdateQueue.outstandingCount();
         }
+    }
+
+    public static void recordCommit() {
+        queueMetrics.committed();
+    }
+
+    public static QueueMetrics.Snapshot queueStatus(boolean includesSenderCommand) {
+        long events;
+        long updates;
+        synchronized (Queue.class) {
+            events = (long) getConsumerSize(0) + getConsumerSize(1);
+            updates = rollbackUpdateQueue.outstandingCount();
+        }
+        if (includesSenderCommand && events > 0) {
+            events--;
+        }
+        return queueMetrics.sample(events, updates, queueState(events + updates));
+    }
+
+    private static Phrase queueState(long pending) {
+        if (isPersistenceHalted() || DuckDBRecovery.isHalted()) {
+            return Phrase.STATUS_QUEUE_HALTED;
+        }
+        if (databaseReloadPaused || ConfigHandler.migrationRunning || ConfigHandler.converterRunning || backgroundPurgePausesPersistence) {
+            return Phrase.STATUS_QUEUE_MAINTENANCE;
+        }
+        if (ConfigHandler.pauseConsumer) {
+            return Phrase.STATUS_QUEUE_PAUSED;
+        }
+        if (!ConfigHandler.databaseReachable) {
+            return Phrase.STATUS_QUEUE_OFFLINE;
+        }
+        if (!isRunning()) {
+            return Phrase.STATUS_NOT_RUNNING;
+        }
+        synchronized (pauseMonitor) {
+            if (maintenancePaused) {
+                return Phrase.STATUS_QUEUE_MAINTENANCE;
+            }
+            if (lookupPaused) {
+                return Phrase.STATUS_QUEUE_READING;
+            }
+            if (operationPaused || transacting) {
+                return Phrase.STATUS_QUEUE_WRITING;
+            }
+        }
+        return pending == 0 ? Phrase.STATUS_QUEUE_IDLE : Phrase.STATUS_QUEUE_WAITING;
     }
 
     public static int getConsumerSize(int id) {
@@ -408,6 +458,8 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             rollbackPurgeGate.notifyAll();
         }
         synchronized (pauseMonitor) {
+            queueMetrics.reset();
+            lookupPaused = false;
             operationPaused = false;
             maintenancePaused = false;
             isPaused = false;
@@ -484,14 +536,30 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         }
     }
 
+    public static boolean claimAggregatePause() throws InterruptedException {
+        DatabaseType type = ConfigHandler.databaseType;
+        Config global = Config.getGlobal();
+        if (type == null || (type.isSQLite() && (global == null || global.DISABLE_WAL))) {
+            return claimLookupPause();
+        }
+        synchronized (pauseMonitor) {
+            while (maintenancePaused && !persistenceHalted) {
+                pauseMonitor.wait();
+            }
+        }
+        return false;
+    }
+
     public static boolean claimLookupPause() throws InterruptedException {
         synchronized (pauseMonitor) {
             while (isPaused && !persistenceHalted) {
-                pauseMonitor.wait(1L);
+                pauseMonitor.wait(50L);
             }
             if (persistenceHalted) {
                 return false;
             }
+            lookupPaused = true;
+            queueMetrics.beginLookup();
             operationPaused = true;
             isPaused = true;
             return true;
@@ -511,6 +579,10 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
 
     public static void releaseOperationPause() {
         synchronized (pauseMonitor) {
+            if (lookupPaused) {
+                queueMetrics.endLookup();
+                lookupPaused = false;
+            }
             operationPaused = false;
             isPaused = maintenancePaused;
             pauseMonitor.notifyAll();
@@ -740,6 +812,9 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             persistenceHalted = true;
             CoreProtectRuntime.active().haltPersistence();
             rollbackPurgeGate.notifyAll();
+        }
+        synchronized (pauseMonitor) {
+            pauseMonitor.notifyAll();
         }
         failPendingPublications(new RollbackUpdateQueue.PersistencePendingException(
                 new IllegalStateException("Database persistence halted before confirming rollback persistence")));
@@ -1264,6 +1339,7 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
             }
             boolean batchCommitted = writeBatch.commit();
             if (batchCommitted) {
+                recordCommit();
                 committed = true;
                 completeRollbackUpdateEntries(queue, entries);
                 if (!hasPendingConsumerData() && !DuckDBRecovery.isPending() && !DuckDBRecovery.isHalted() && !DuckDBRecovery.hasPendingWork()) {

@@ -14,15 +14,15 @@ import net.coreprotect.command.parser.WorldParser;
 import net.coreprotect.config.Config;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
+import net.coreprotect.model.lookup.StandardLookupRequest;
 import net.coreprotect.paper.PaperAdapter;
-import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.ChatUtils;
 import net.coreprotect.utility.Color;
 
 public final class RollbackBuilderUi {
 
-    private static final List<String> ROLLBACK_ACTIONS = List.of(
+    static final List<String> ROLLBACK_ACTIONS = List.of(
             "block",
             "+block",
             "-block",
@@ -82,14 +82,15 @@ public final class RollbackBuilderUi {
         }
 
         LookupFilterEditors.Host editorHost = LookupFilterEditors.Host.rollback(safeLabel, restore, onBack);
+        UiScope.addDraft(screen, effectiveDraft, editorHost);
         int defaultRadius = Config.getGlobal() != null ? Config.getGlobal().DEFAULT_RADIUS : 0;
         String radiusFallback = defaultRadius > 0
                 ? ("r:" + defaultRadius)
                 : "-";
 
         screen.addButton(UiButton.of(
-                LookupBuilderUi.formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_USERS), LookupBuilderUi.compactCsvBadge(effectiveDraft.users())),
-                LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FIELD_USERS), effectiveDraft.users(), Phrase.build(Phrase.UI_MODE_ALL)),
+                LookupBuilderUi.formatCsvButtonLabel(Phrase.UI_FILTER_USERS, effectiveDraft.users()),
+                LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FIELD_PLAYERS_OR_CAUSES) + " (u:)", effectiveDraft.users(), Phrase.build(Phrase.UI_MODE_ALL)),
                 UiAction.callback((p, r) -> LookupFilterEditors.openUsersEditor(p, editorHost, effectiveDraft, null, null))));
 
         screen.addButton(UiButton.of(
@@ -103,30 +104,36 @@ public final class RollbackBuilderUi {
                 UiAction.callback((p, r) -> LookupFilterEditors.openRadiusEditor(p, editorHost, effectiveDraft, null, null, null))));
 
         screen.addButton(UiButton.of(
-                LookupBuilderUi.formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_ACTION), effectiveDraft.action()),
+                LookupBuilderUi.formatCsvButtonLabel(Phrase.UI_FILTER_ACTION, effectiveDraft.action()),
                 LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FIELD_ACTION), effectiveDraft.action(), Phrase.build(Phrase.UI_MODE_ALL)),
                 UiAction.callback((p, r) -> LookupFilterEditors.openActionEditor(p, editorHost, effectiveDraft))));
 
         screen.addButton(UiButton.of(
-                LookupBuilderUi.formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_INCLUDE), LookupBuilderUi.compactCsvBadge(effectiveDraft.include())),
+                LookupBuilderUi.formatCsvButtonLabel(Phrase.UI_FILTER_INCLUDE, effectiveDraft.include()),
                 LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FIELD_INCLUDE), effectiveDraft.include(), Phrase.build(Phrase.UI_MODE_ALL)),
                 UiAction.callback((p, r) -> LookupFilterEditors.openIncludeEditor(p, editorHost, effectiveDraft, null, null))));
 
         screen.addButton(UiButton.of(
-                LookupBuilderUi.formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_EXCLUDE), LookupBuilderUi.compactCsvBadge(effectiveDraft.exclude())),
+                LookupBuilderUi.formatCsvButtonLabel(Phrase.UI_FILTER_EXCLUDE, effectiveDraft.exclude()),
                 LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FIELD_EXCLUDE), effectiveDraft.exclude(), "-"),
                 UiAction.callback((p, r) -> LookupFilterEditors.openExcludeEditor(p, editorHost, effectiveDraft, null, null))));
 
         screen.addButton(UiButton.of(
-                LookupBuilderUi.formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_COORDINATES), effectiveDraft.coordinates()),
+                LookupBuilderUi.formatCoordinatesButtonLabel(effectiveDraft.coordinates()),
                 LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FIELD_COORDINATES), effectiveDraft.coordinates(), Phrase.build(Phrase.UI_ACTION_USE_CURRENT_POS)),
                 UiAction.callback((p, r) -> LookupFilterEditors.openCoordinatesEditor(p, editorHost, effectiveDraft, null, null))));
 
-        String previewStateText = Phrase.build(Phrase.UI_STATE_TOGGLE, effectiveDraft.preview() ? Selector.FIRST : Selector.SECOND);
-        screen.addButton(UiButton.of(
-                LookupBuilderUi.formatToggleButtonLabel(Phrase.build(Phrase.UI_FILTER_PREVIEW), effectiveDraft.preview()),
-                LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FIELD_PREVIEW), previewStateText, previewStateText),
-                UiAction.callback((p, r) -> open(p, safeLabel, restore, effectiveDraft.toBuilder().preview(!effectiveDraft.preview()).build(), null, onBack))));
+        boolean visual = supportsPreview(effectiveDraft);
+        if (visual) {
+            String previewStateText = Phrase.build(Phrase.UI_STATE_TOGGLE, effectiveDraft.preview() ? Selector.FIRST : Selector.SECOND);
+            screen.addButton(UiButton.of(
+                    LookupBuilderUi.formatToggleButtonLabel(Phrase.build(Phrase.UI_FILTER_PREVIEW), effectiveDraft.preview()),
+                    LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FIELD_PREVIEW), previewStateText, previewStateText),
+                    UiAction.callback((p, r) -> open(p, safeLabel, restore, effectiveDraft.toBuilder().preview(!effectiveDraft.preview()).build(), null, onBack))));
+        }
+        else {
+            screen.addBody(Color.GOLD + Phrase.build(Phrase.UI_NOTE_NO_PREVIEW));
+        }
 
         String verboseStateText = Phrase.build(Phrase.UI_STATE_TOGGLE, effectiveDraft.verbose() ? Selector.FIRST : Selector.SECOND);
         screen.addButton(UiButton.of(
@@ -134,8 +141,11 @@ public final class RollbackBuilderUi {
                 LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FIELD_VERBOSE), verboseStateText, verboseStateText),
                 UiAction.callback((p, r) -> open(p, safeLabel, restore, effectiveDraft.toBuilder().verbose(!effectiveDraft.verbose()).build(), null, onBack))));
 
+        Phrase submit = visual && effectiveDraft.preview()
+                ? (restore ? Phrase.UI_ACTION_PREVIEW_RESTORE : Phrase.UI_ACTION_PREVIEW_ROLLBACK)
+                : Phrase.UI_ACTION_REVIEW_CHANGES;
         screen.addButton(UiButton.of(
-                Color.GREEN + title,
+                Color.GREEN + Phrase.build(submit),
                 Color.GREY + commandPreview,
                 UiAction.callback((p, r) -> submitDraft(p, safeLabel, restore, effectiveDraft, onBack))));
 
@@ -155,10 +165,15 @@ public final class RollbackBuilderUi {
 
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
-    private static void submitDraft(Player player, String label, boolean restore, UiFilterDraft submittedDraft, Runnable onBack) {
+    static boolean supportsPreview(UiFilterDraft draft) {
+        String[] args = { "rollback", "a:" + normalizeActionId(draft.action()), "u:" + draft.users() };
+        return RollbackRestoreCommand.supportsVisualPreview(ActionParser.parseAction(args), UserParser.parseUsers(args));
+    }
+
+    static void submitDraft(Player player, String label, boolean restore, UiFilterDraft submittedDraft, Runnable onBack) {
         String permission = restore ? "coreprotect.restore" : "coreprotect.rollback";
         if (!player.hasPermission(permission)) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
@@ -168,23 +183,56 @@ public final class RollbackBuilderUi {
 
         String[] args = buildArgs(restore, submittedDraft);
         List<String> errors = new ArrayList<>();
-        boolean valid = RollbackRestoreCommand.validateForUi(player, true, args, errors::add);
-        if (!valid) {
+        RollbackRestoreCommand.PreparedRollback prepared = RollbackRestoreCommand.prepareForUi(player, args, submittedDraft, errors::add);
+        if (prepared == null) {
             String errorText = errors.isEmpty() ? Phrase.build(Phrase.INVALID_PARAMETER, "") : String.join("\n", errors);
             open(player, label, restore, submittedDraft, errorText, onBack);
             return;
         }
 
-        if (submittedDraft.preview()) {
-            PaperAdapter.ADAPTER.closeUi(player);
-            RollbackRestoreCommand.runCommand(player, null, true, args, null, 0, 0);
+        if (!preservesRecoveryFilters(submittedDraft, prepared.target().filters)) {
+            open(player, label, restore, submittedDraft, Phrase.build(Phrase.UI_NOTE_NARROW), onBack);
             return;
         }
 
-        openConfirmation(player, label, restore, submittedDraft, args, onBack);
+        if (ActionParser.parsePreview(args) == 1) {
+            PaperAdapter.ADAPTER.closeUi(player);
+            RollbackRestoreCommand.executePreparedRollback(player, null, prepared, UiContext.current());
+            return;
+        }
+
+        openConfirmation(player, label, restore, submittedDraft, args, prepared, onBack);
     }
 
-    private static void openConfirmation(Player player, String label, boolean restore, UiFilterDraft draft, String[] args, Runnable onBack) {
+    static boolean preservesRecoveryFilters(UiFilterDraft draft, StandardLookupRequest.Filters actual) {
+        StandardLookupRequest source = draft.recoverySource();
+        if (source == null) {
+            return true;
+        }
+        StandardLookupRequest.Filters expected = source.filters;
+        UiFilterDraft original = LookupBuilderUi.draftFromRequest(source);
+        if (original.action().equals(draft.action()) && (!expected.actions.equals(actual.actions) || expected.entityActions != actual.entityActions)) {
+            return false;
+        }
+        if (original.users().equalsIgnoreCase(draft.users())) {
+            if (actual.users.size() != expected.users.size()) {
+                return false;
+            }
+            for (int index = 0; index < expected.users.size(); index++) {
+                if (!expected.users.get(index).equalsIgnoreCase(actual.users.get(index))) {
+                    return false;
+                }
+            }
+        }
+        if (original.include().equals(draft.include()) && (!actual.includedBlocks.containsAll(expected.includedBlocks)
+                || !expected.includedBlocks.containsAll(actual.includedBlocks))) {
+            return false;
+        }
+        return !original.exclude().equals(draft.exclude()) || (actual.excludedBlocks.keySet().containsAll(expected.excludedBlocks.keySet())
+                && actual.excludedUsers.containsAll(expected.excludedUsers));
+    }
+
+    private static void openConfirmation(Player player, String label, boolean restore, UiFilterDraft draft, String[] args, RollbackRestoreCommand.PreparedRollback prepared, Runnable onBack) {
         String scope = (restore ? "restore:" : "rollback:") + String.join(" ", args);
         String token = UiTokenStore.issueToken(player, scope);
         if (token == null) {
@@ -201,15 +249,7 @@ public final class RollbackBuilderUi {
         if (!draft.users().isEmpty()) {
             screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_USERS) + ":", Color.WHITE + Chat.escapeComponentTags(draft.users()));
         }
-        if (!draft.time().isEmpty()) {
-            screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_TIME) + ":", Color.WHITE + Chat.escapeComponentTags(draft.time()));
-        }
-        if (!draft.radius().isEmpty() && !"default".equalsIgnoreCase(draft.radius())) {
-            screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_RADIUS) + ":", Color.WHITE + Chat.escapeComponentTags(draft.radius()));
-        }
-        if (!draft.coordinates().isEmpty()) {
-            screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_COORDINATES) + ":", Color.WHITE + Chat.escapeComponentTags(draft.coordinates()));
-        }
+        UiScope.addTarget(screen, prepared.target(), false);
         if (!draft.action().isEmpty()) {
             screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_ACTION) + ":", Color.WHITE + Chat.escapeComponentTags(draft.action()));
         }
@@ -233,19 +273,18 @@ public final class RollbackBuilderUi {
                 return;
             }
             List<String> errors = new ArrayList<>();
-            if (!CoreProtectRuntime.checkCommandReadiness(confirmedPlayer, true, errors::add)
-                    || !RollbackRestoreCommand.validateForUi(confirmedPlayer, true, args, errors::add)) {
+            if (!prepared.revalidate(confirmedPlayer, errors::add)) {
                 String errorText = errors.isEmpty() ? Phrase.build(Phrase.ROLLBACK_ABORTED) : String.join("\n", errors);
                 open(confirmedPlayer, label, restore, draft, errorText, onBack);
                 return;
             }
             PaperAdapter.ADAPTER.closeUi(confirmedPlayer);
-            RollbackRestoreCommand.runCommand(confirmedPlayer, null, true, args, null, 0, 0);
+            RollbackRestoreCommand.executePreparedRollback(confirmedPlayer, null, prepared, UiContext.current());
         })));
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_BACK), UiAction.callback((backPlayer, ignored) -> open(backPlayer, label, restore, draft, null, onBack))));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CANCEL), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        if (!PaperAdapter.ADAPTER.showUiScreen(player, screen.build())) {
+        if (!UiNavigation.show(player, screen.build())) {
             Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.ROLLBACK_ABORTED));
         }
     }
@@ -290,7 +329,7 @@ public final class RollbackBuilderUi {
             args.add("e:" + exclude);
         }
 
-        if (safeDraft.preview()) {
+        if (safeDraft.preview() && supportsPreview(safeDraft)) {
             args.add("#preview");
         }
 
@@ -356,13 +395,7 @@ public final class RollbackBuilderUi {
         if (stripped.startsWith("#")) {
             stripped = stripped.substring(1);
         }
-        String lower = stripped.toLowerCase(Locale.ROOT);
-        for (String candidate : ROLLBACK_ACTIONS) {
-            if (candidate.equals(lower)) {
-                return candidate;
-            }
-        }
-        return "";
+        return stripped.toLowerCase(Locale.ROOT);
     }
 
     private static String extractRadiusValue(String[] args) {

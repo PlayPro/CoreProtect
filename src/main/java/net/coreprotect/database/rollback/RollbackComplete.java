@@ -20,6 +20,9 @@ import net.coreprotect.command.ui.UiBodyLine;
 import net.coreprotect.command.ui.UiContext;
 import net.coreprotect.command.ui.UiDeliveryMode;
 import net.coreprotect.command.ui.UiFlag;
+import net.coreprotect.command.ui.UiScope;
+import net.coreprotect.command.ui.UiTokenStore;
+import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
@@ -37,7 +40,13 @@ import net.coreprotect.utility.Util;
 public class RollbackComplete {
 
     public static void output(CommandSender user, Location location, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, String timeString, Integer chunkCount, Double seconds, Integer itemCount, Integer blockCount, Integer entityCount, int rollbackType, Integer[] radius, boolean verbose, boolean restrictWorld, int preview) {
+        output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, chunkCount, seconds, itemCount,
+                blockCount, entityCount, rollbackType, radius, verbose, restrictWorld, preview, null);
+    }
+
+    public static void output(CommandSender user, Location location, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, String timeString, Integer chunkCount, Double seconds, Integer itemCount, Integer blockCount, Integer entityCount, int rollbackType, Integer[] radius, boolean verbose, boolean restrictWorld, int preview, SavedRollbackEntry expectedEntry) {
         try {
+            long requestSeq = UiContext.requestSeq();
             if (preview == 2) {
                 if (user instanceof Player && UiDeliveryMode.resolve(user, false) == UiDeliveryMode.DIALOG) {
                     Player player = (Player) user;
@@ -64,7 +73,7 @@ public class RollbackComplete {
                                 return;
                             }
                             try (UiContext.Scope ignored = UiContext.push(capturedFlag)) {
-                                if (!RollbackReviewUi.show(player, cancelledSummary, null, 0L)) {
+                                if ((requestSeq > 0 && !UiTokenStore.isLatestRequest(player, requestSeq)) || !RollbackReviewUi.show(player, cancelledSummary, null, 0L)) {
                                     Chat.sendMessage(user, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PREVIEW_CANCELLED));
                                 }
                             }
@@ -76,7 +85,9 @@ public class RollbackComplete {
                 return;
             }
 
-            List<String> summaryLines = buildSummaryLines(location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, chunkCount, seconds, itemCount, blockCount, entityCount, rollbackType, radius, verbose, restrictWorld, preview);
+            boolean rollbackItems = preview == 1 && (expectedEntry != null && expectedEntry.target() != null
+                    ? expectedEntry.target().rollbackItems : Config.getGlobal() != null && Config.getGlobal().ROLLBACK_ITEMS);
+            List<String> summaryLines = buildSummaryLines(location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, chunkCount, seconds, itemCount, blockCount, entityCount, rollbackType, radius, verbose, restrictWorld, preview, rollbackItems);
             String users = formatUsersLabel(location, checkUsers, restrictWorld);
 
             if ((preview == 0 || preview == 1) && user instanceof Player && UiDeliveryMode.resolve(user, false) == UiDeliveryMode.DIALOG) {
@@ -85,10 +96,7 @@ public class RollbackComplete {
                 if (plugin != null && plugin.isEnabled()) {
                     UiFlag capturedFlag = UiContext.current();
                     Util.SenderConnection senderConnection = Util.captureSenderConnection(player);
-                    SavedRollbackStore store = ConfigHandler.savedRollbackStore();
-                    List<Object> compatList = store.resolveForCommand(player, ConfigHandler.lastRollback);
-                    SavedRollbackEntry expectedEntry = compatList != null ? store.entryFor(player, compatList) : null;
-                    long expectedGeneration = store.generation();
+                    long expectedGeneration = ConfigHandler.savedRollbackStore().generation();
 
                     String title = preview > 0
                             ? Phrase.build(Phrase.UI_PENDING_PREVIEW, rollbackType == 0 ? Selector.FIRST : Selector.SECOND)
@@ -119,16 +127,18 @@ public class RollbackComplete {
                             return;
                         }
                         try (UiContext.Scope ignored = UiContext.push(capturedFlag)) {
-                            if (!RollbackReviewUi.show(player, summaryData, expectedEntry, expectedGeneration)) {
-                                sendChatSummary(user, summaryLines, preview);
+                            if ((requestSeq > 0 && !UiTokenStore.isLatestRequest(player, requestSeq))
+                                    || !isCurrent(player, expectedEntry)
+                                    || !RollbackReviewUi.show(player, summaryData, expectedEntry, expectedGeneration)) {
+                                sendChatSummary(user, summaryLines, preview, expectedEntry);
                             }
                         }
-                    }, () -> sendChatSummary(user, summaryLines, preview));
+                    }, () -> sendChatSummary(user, summaryLines, preview, expectedEntry));
                     return;
                 }
             }
 
-            sendChatSummary(user, summaryLines, preview);
+            sendChatSummary(user, summaryLines, preview, expectedEntry);
         }
         catch (Exception e) {
             ErrorReporter.report(e);
@@ -154,14 +164,30 @@ public class RollbackComplete {
         return UiBodyLine.of(Color.WHITE + Chat.escapeComponentTags(line));
     }
 
-    private static void sendChatSummary(CommandSender user, List<String> summaryLines, int preview) {
+    private static boolean isCurrent(CommandSender sender, SavedRollbackEntry entry) {
+        if (entry == null) {
+            return false;
+        }
+        SavedRollbackStore store = ConfigHandler.savedRollbackStore();
+        return store.resolveForCommand(sender, ConfigHandler.lastRollback) == entry.compatList()
+                && store.entryFor(sender, entry.compatList()) == entry;
+    }
+
+    private static void sendChatSummary(CommandSender user, List<String> summaryLines, int preview, SavedRollbackEntry entry) {
         Chat.sendMessage(user, "-----");
         for (String line : summaryLines) {
             Chat.sendMessage(user, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + line);
         }
         Chat.sendMessage(user, "-----");
-        if (preview > 0) {
-            Chat.sendMessage(user, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PLEASE_SELECT, "/co apply", "/co cancel"));
+        if (preview == 1 && entry != null && entry.isPreview()) {
+            if (entry.target() != null) {
+                var target = entry.target();
+                Chat.sendMessage(user, Color.DARK_AQUA + UiScope.area(UiScope.targetWorld(target), target.scope.radius()));
+                Chat.sendMessage(user, Color.GREY + UiScope.window(target.scope.startTime, target.scope.endTime, false));
+            }
+            if (isCurrent(user, entry)) {
+                Chat.sendMessage(user, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PLEASE_SELECT, "/co apply", "/co cancel"));
+            }
         }
     }
 
@@ -182,7 +208,7 @@ public class RollbackComplete {
         return users;
     }
 
-    private static List<String> buildSummaryLines(Location location, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, String timeString, Integer chunkCount, Double seconds, Integer itemCount, Integer blockCount, Integer entityCount, int rollbackType, Integer[] radius, boolean verbose, boolean restrictWorld, int preview) {
+    private static List<String> buildSummaryLines(Location location, List<String> checkUsers, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, String timeString, Integer chunkCount, Double seconds, Integer itemCount, Integer blockCount, Integer entityCount, int rollbackType, Integer[] radius, boolean verbose, boolean restrictWorld, int preview, boolean rollbackItems) {
         List<String> lines = new ArrayList<>();
         String users = formatUsersLabel(location, checkUsers, restrictWorld);
 
@@ -445,6 +471,9 @@ public class RollbackComplete {
         }
 
         lines.add(Phrase.build(Phrase.ROLLBACK_MODIFIED, modifiedData.toString(), (preview == 0 ? Selector.FIRST : Selector.SECOND)));
+        if (preview == 1 && Rollback.includesItems(checkUsers, actionList, restrictList, excludeList, rollbackItems)) {
+            lines.add(Color.GOLD + Phrase.build(Phrase.UI_NOTE_ITEMS));
+        }
         if (modifiedDataVerbose.length() > 0) {
             lines.add(Phrase.build(Phrase.ROLLBACK_MODIFIED, modifiedDataVerbose.toString(), (preview == 0 ? Selector.FIRST : Selector.SECOND)));
         }

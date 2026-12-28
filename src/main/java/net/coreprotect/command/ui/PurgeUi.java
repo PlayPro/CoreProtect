@@ -141,7 +141,7 @@ public final class PurgeUi {
                 })));
         form.submitHandler((submittedPlayer, response) -> handleSubmit(submittedPlayer, safeLabel, safeDraft, response));
 
-        return PaperAdapter.ADAPTER.showUiForm(player, form.build());
+        return UiNavigation.show(player, form.build());
     }
 
     private static void handleSubmit(Player player, String label, PurgeDraft previousDraft, UiResponse response) {
@@ -200,15 +200,12 @@ public final class PurgeUi {
         screen.addBody(Color.RED + Phrase.build(Phrase.PURGE_NOTICE_2));
         screen.addBody(Color.GREY + Phrase.build(Phrase.PURGE_NOTICE_1));
         screen.addBody(UiBodyLine.of(Color.DARK_AQUA + "/" + safeLabel + " ", String.join(" ", prepared.args())));
-        screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_WORLD) + ":", Color.WHITE + Chat.escapeComponentTags(prepared.worldName()));
+        UiScope.add(screen, prepared.worldName(), prepared.radius(), prepared.startTime(), prepared.endTime(), true);
         if (prepared.radius() != null && prepared.radius().length > 0 && prepared.radius()[0] != null) {
             screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_RADIUS) + ":", Color.WHITE + prepared.radius()[0]);
         }
         if (backDraft != null && !backDraft.coordinates().isEmpty()) {
             screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_COORDINATES) + ":", Color.WHITE + Chat.escapeComponentTags(backDraft.coordinates()));
-        }
-        if (!prepared.timeDescription().isEmpty()) {
-            screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_TIME) + ":", Color.WHITE + Chat.escapeComponentTags(prepared.timeDescription()));
         }
         if (prepared.restrictCount() > 0 && !prepared.restrictTargets().isEmpty()) {
             screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_INCLUDE) + ":", Color.WHITE + Chat.escapeComponentTags(prepared.restrictTargets()));
@@ -236,8 +233,7 @@ public final class PurgeUi {
                 return;
             }
             List<String> errors = new ArrayList<>();
-            PurgeCommand.PreparedPurge revalidated = PurgeCommand.validateAndPrepare(confirmedPlayer, safeLabel, true, prepared.args(), errors::add);
-            if (revalidated == null) {
+            if (!prepared.revalidate(confirmedPlayer, safeLabel, errors::add)) {
                 if (backDraft != null) {
                     String errorText = errors.isEmpty() ? Phrase.build(Phrase.PURGE_FAILED) : String.join("\n", errors);
                     open(confirmedPlayer, safeLabel, backDraft, errorText);
@@ -251,7 +247,7 @@ public final class PurgeUi {
                 return;
             }
             PaperAdapter.ADAPTER.closeUi(confirmedPlayer);
-            PurgeCommand.executePreparedPurge(confirmedPlayer, revalidated, UiContext.current());
+            PurgeCommand.executePreparedPurge(confirmedPlayer, prepared, UiContext.current());
         })));
 
         if (backDraft != null) {
@@ -262,7 +258,7 @@ public final class PurgeUi {
         }
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CANCEL), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     public static String[] buildArgs(PurgeDraft draft) {
@@ -333,7 +329,7 @@ public final class PurgeUi {
                     }
                 })));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static String describeDatabaseEngineNote(DatabaseType databaseType) {

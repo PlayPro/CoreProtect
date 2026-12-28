@@ -1,5 +1,8 @@
 package net.coreprotect.command.ui;
 
+import net.coreprotect.model.lookup.InspectSessionStore;
+import net.coreprotect.model.lookup.StandardLookupRequest;
+
 public final class UiFilterDraft {
 
     public static final UiFilterDraft EMPTY = builder().build();
@@ -18,6 +21,12 @@ public final class UiFilterDraft {
     private final boolean preview;
     private final boolean verbose;
     private final boolean nearMode;
+    private final StandardLookupRequest recoverySource;
+    private final InspectSessionStore.InspectSession inspection;
+    private final StandardLookupRequest.Scope area;
+    private final long startTime;
+    private final long endTime;
+    private final boolean suggestedTime;
 
     private UiFilterDraft(Builder builder) {
         this.users = nonNull(builder.users);
@@ -34,6 +43,12 @@ public final class UiFilterDraft {
         this.preview = builder.preview;
         this.verbose = builder.verbose;
         this.nearMode = builder.nearMode;
+        this.recoverySource = builder.recoverySource;
+        this.inspection = builder.inspection;
+        this.area = builder.area;
+        this.startTime = builder.startTime;
+        this.endTime = builder.endTime;
+        this.suggestedTime = builder.suggestedTime;
     }
 
     private static String nonNull(String value) {
@@ -59,7 +74,12 @@ public final class UiFilterDraft {
                 .rows(rows)
                 .preview(preview)
                 .verbose(verbose)
-                .nearMode(nearMode);
+                .nearMode(nearMode)
+                .recoverySource(recoverySource)
+                .inspection(inspection)
+                .area(area)
+                .window(startTime, endTime)
+                .suggestedTime(suggestedTime);
     }
 
     public String users() {
@@ -118,6 +138,30 @@ public final class UiFilterDraft {
         return nearMode;
     }
 
+    StandardLookupRequest recoverySource() {
+        return recoverySource;
+    }
+
+    public InspectSessionStore.InspectSession inspection() {
+        return inspection;
+    }
+
+    public StandardLookupRequest.Scope area() {
+        return area;
+    }
+
+    public long startTime() {
+        return startTime;
+    }
+
+    public long endTime() {
+        return endTime;
+    }
+
+    public boolean suggestedTime() {
+        return suggestedTime;
+    }
+
     public static final class Builder {
 
         private String users = "";
@@ -134,6 +178,12 @@ public final class UiFilterDraft {
         private boolean preview = true;
         private boolean verbose;
         private boolean nearMode;
+        private StandardLookupRequest recoverySource;
+        private InspectSessionStore.InspectSession inspection;
+        private StandardLookupRequest.Scope area;
+        private long startTime;
+        private long endTime;
+        private boolean suggestedTime;
 
         private Builder() {
         }
@@ -144,16 +194,26 @@ public final class UiFilterDraft {
         }
 
         public Builder time(String time) {
+            if (!this.time.equals(nonNull(time))) {
+                window(0, 0);
+                suggestedTime = false;
+            }
             this.time = nonNull(time);
             return this;
         }
 
         public Builder radius(String radius) {
+            if (!this.radius.equals(nonNull(radius))) {
+                area = null;
+            }
             this.radius = nonNull(radius);
             return this;
         }
 
         public Builder coordinates(String coordinates) {
+            if (!this.coordinates.equals(nonNull(coordinates))) {
+                area = null;
+            }
             this.coordinates = nonNull(coordinates);
             return this;
         }
@@ -205,6 +265,32 @@ public final class UiFilterDraft {
 
         public Builder nearMode(boolean nearMode) {
             this.nearMode = nearMode;
+            return this;
+        }
+
+        Builder recoverySource(StandardLookupRequest recoverySource) {
+            this.recoverySource = recoverySource;
+            return this;
+        }
+
+        Builder inspection(InspectSessionStore.InspectSession inspection) {
+            this.inspection = inspection;
+            return this;
+        }
+
+        public Builder area(StandardLookupRequest.Scope area) {
+            this.area = area;
+            return this;
+        }
+
+        public Builder window(long startTime, long endTime) {
+            this.startTime = startTime;
+            this.endTime = endTime;
+            return this;
+        }
+
+        public Builder suggestedTime(boolean suggestedTime) {
+            this.suggestedTime = suggestedTime;
             return this;
         }
 

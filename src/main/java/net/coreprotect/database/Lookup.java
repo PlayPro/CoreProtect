@@ -70,7 +70,7 @@ public class Lookup extends Queue {
         boolean paused = false;
 
         try {
-            paused = Consumer.claimLookupPause();
+            paused = lookup ? Consumer.claimAggregatePause() : Consumer.claimLookupPause();
 
             try (ResultSet results = LookupRaw.rawLookupResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, messageFilters, entityContext, location, radius, null, startTime, endTime, -1, -1, restrictWorld, lookup, true, entityContainerId, rollbackState, explicitWorldId)) {
                 if (!hasQueryResult(results, failOnError)) {
@@ -140,7 +140,7 @@ public class Lookup extends Queue {
 
         boolean paused = false;
         try {
-            paused = Consumer.claimLookupPause();
+            paused = Consumer.claimAggregatePause();
             try (ResultSet results = LookupRaw.rawSummaryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, entityContext, location, radius, startTime, endTime, -1, -1, restrictWorld, entityContainerId, true, rollbackState, explicitWorldId)) {
                 return hasQueryResult(results, failOnError) && results.next() ? results.getLong("count") : 0L;
             }
@@ -181,7 +181,7 @@ public class Lookup extends Queue {
         List<LookupSummaryRow> rows = new ArrayList<>();
         boolean paused = false;
         try {
-            paused = Consumer.claimLookupPause();
+            paused = Consumer.claimAggregatePause();
             try (ResultSet results = LookupRaw.rawSummaryResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, entityContext, location, radius, startTime, endTime, limitOffset, limitCount, restrictWorld, entityContainerId, false, rollbackState, explicitWorldId)) {
                 if (!hasQueryResult(results, failOnError)) {
                     return rows;
@@ -228,7 +228,7 @@ public class Lookup extends Queue {
         long totalRows = 0L;
         boolean paused = false;
         try {
-            paused = Consumer.claimLookupPause();
+            paused = Consumer.claimAggregatePause();
             try (ResultSet results = LookupRaw.rawSummaryPageResultSet(statement, user, checkUuids, checkUsers, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, entityContext, location, radius, startTime, endTime, limitOffset, limitCount, restrictWorld, entityContainerId, rollbackState, explicitWorldId)) {
                 if (!hasQueryResult(results, failOnError)) {
                     return new LookupSummaryPage(0L, rows);

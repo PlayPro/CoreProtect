@@ -9,6 +9,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -25,6 +26,7 @@ import net.coreprotect.database.rollback.WorldBatch;
 import net.coreprotect.model.action.EntityActionFilter;
 import net.coreprotect.model.lookup.EntityLookupContext;
 import net.coreprotect.model.rollback.RollbackRowSnapshot;
+import net.coreprotect.model.rollback.SavedRollbackEntry;
 import net.coreprotect.thread.Scheduler;
 
 public class ContainerRollback extends Rollback {
@@ -41,7 +43,7 @@ public class ContainerRollback extends Rollback {
         return performContainerRollbackRestore(statement, user, checkUuids, checkUsers, timeString, restrictList, excludeList, excludeUserList, actionList, location, radius, startTime, endTime, restrictWorld, lookup, verbose, rollbackType, admission, replaySnapshot, captureBuilder, null);
     }
 
-    public static boolean performContainerRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, final Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, BooleanSupplier admission, RollbackRowSnapshot replaySnapshot, RollbackRowSnapshot.Builder captureBuilder, Runnable beforeCompletionOutput) {
+    public static boolean performContainerRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, final Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, BooleanSupplier admission, RollbackRowSnapshot replaySnapshot, RollbackRowSnapshot.Builder captureBuilder, Supplier<SavedRollbackEntry> beforeCompletionOutput) {
         String userString = user == null ? "#server" : user.getName();
         RollbackDiagnostics diagnostics = new RollbackDiagnostics(userString, rollbackType, 0);
         try {
@@ -56,11 +58,9 @@ public class ContainerRollback extends Rollback {
                 }
                 long timeFinish = System.currentTimeMillis();
                 double totalSeconds = (timeFinish - timeStart) / 1000.0;
-                if (beforeCompletionOutput != null) {
-                    beforeCompletionOutput.run();
-                }
+                SavedRollbackEntry completed = beforeCompletionOutput != null ? beforeCompletionOutput.get() : null;
                 if (user != null) {
-                    RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, -1, totalSeconds, 0, 0, 0, rollbackType, radius, verbose, restrictWorld, 0);
+                    RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, -1, totalSeconds, 0, 0, 0, rollbackType, radius, verbose, restrictWorld, 0, completed);
                 }
                 return true;
             }
@@ -140,9 +140,7 @@ public class ContainerRollback extends Rollback {
             long timeFinish = System.currentTimeMillis();
             double totalSeconds = (timeFinish - timeStart) / 1000.0;
 
-            if (beforeCompletionOutput != null) {
-                beforeCompletionOutput.run();
-            }
+            SavedRollbackEntry completed = beforeCompletionOutput != null ? beforeCompletionOutput.get() : null;
             if (user != null) {
                 int file = -1;
                 if (itemCount > 0) {
@@ -151,7 +149,7 @@ public class ContainerRollback extends Rollback {
                 int blockCount = 0;
                 int entityCount = 0;
 
-                RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, file, totalSeconds, itemCount, blockCount, entityCount, rollbackType, radius, verbose, restrictWorld, 0);
+                RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, file, totalSeconds, itemCount, blockCount, entityCount, rollbackType, radius, verbose, restrictWorld, 0, completed);
             }
             return true;
         }

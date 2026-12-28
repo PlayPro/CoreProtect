@@ -4,17 +4,20 @@ import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.function.ObjIntConsumer;
 
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import net.coreprotect.CoreProtect;
 import net.coreprotect.command.GiveCommand;
 import net.coreprotect.command.LookupCommand;
+import net.coreprotect.command.parser.ActionParser;
+import net.coreprotect.command.parser.LocationParser;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
@@ -23,6 +26,7 @@ import net.coreprotect.listener.player.inspector.InspectorUiSupport;
 import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.model.lookup.InspectSessionStore;
 import net.coreprotect.model.lookup.LookupOutputMode;
+import net.coreprotect.model.lookup.LookupRollbackState;
 import net.coreprotect.model.lookup.LookupSessionStore;
 import net.coreprotect.model.lookup.StandardLookupRequest;
 import net.coreprotect.paper.PaperAdapter;
@@ -31,6 +35,7 @@ import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
 import net.coreprotect.utility.Color;
 import net.coreprotect.utility.Util;
+import net.coreprotect.utility.WorldUtils;
 
 public final class LookupResultUi {
 
@@ -38,13 +43,6 @@ public final class LookupResultUi {
     private static final String KEY_ROWS = "rows";
     private static final long ROLLBACK_TIME_BUFFER_SECONDS = 3600L;
     private static final long SECONDS_PER_DAY = 86400L;
-
-    private static final Set<String> ROLLBACK_BUILDER_ACTIONS = Set.of(
-            "",
-            "block", "+block", "-block",
-            "container", "+container", "-container",
-            "inventory", "+inventory", "-inventory",
-            "kill", "spawn", "sign");
 
     private LookupResultUi() {
     }
@@ -343,6 +341,10 @@ public final class LookupResultUi {
     }
 
     public static void deliverToEntityThread(Player player, long requestSeq, UiFlag capturedFlag, Runnable uiTask, Runnable fallbackTask) {
+        deliverToEntityThread(player, requestSeq, capturedFlag, uiTask, fallbackTask, null);
+    }
+
+    public static void deliverToEntityThread(Player player, long requestSeq, UiFlag capturedFlag, Runnable uiTask, Runnable fallbackTask, Runnable superseded) {
         if (player == null || uiTask == null) {
             return;
         }
@@ -359,12 +361,19 @@ public final class LookupResultUi {
                 return;
             }
             if (requestSeq > 0L && !UiTokenStore.isLatestRequest(player, requestSeq)) {
+                if (superseded != null) {
+                    superseded.run();
+                }
                 return;
             }
             try (UiContext.Scope ignored = UiContext.push(capturedFlag)) {
                 uiTask.run();
             }
-        }, fallbackTask);
+        }, fallbackTask == null ? null : () -> {
+            if (connection.isConnected() && (requestSeq <= 0 || UiTokenStore.isLatestRequest(player, requestSeq))) {
+                fallbackTask.run();
+            }
+        });
     }
 
     public static boolean showStandardResults(
@@ -418,6 +427,7 @@ public final class LookupResultUi {
         }
         String safeLabel = safeLabel(label);
         UiFilterDraft editDraft = buildEditDraft(request, sourceDraft);
+        long screenSeq = UiTokenStore.nextRequestSeq(player);
         boolean canGive = player.hasPermission("coreprotect.give");
 
         Function<GiveItemSpec, UiInlineAction> giveActionFactory = spec -> {
@@ -426,7 +436,7 @@ public final class LookupResultUi {
             }
             String tooltip = Color.GREY + "/" + safeLabel + " give #" + spec.itemId();
             return UiInlineAction.of(" " + Color.GREY + "(↓)", tooltip, UiAction.callback((clicker, resp) -> {
-                if (!UiTokenStore.isLatestRequest(clicker, requestSeq)) {
+                if (!UiTokenStore.isLatestRequest(clicker, screenSeq)) {
                     return;
                 }
                 Util.SenderConnection connection = Util.captureSenderConnection(clicker);
@@ -435,7 +445,7 @@ public final class LookupResultUi {
                     if (error != null || giveResult == null || !connection.isConnected()) {
                         return;
                     }
-                    deliverToEntityThread(clicker, requestSeq, callbackFlag, () -> {
+                    deliverToEntityThread(clicker, screenSeq, callbackFlag, () -> {
                         UiBodyLine banner = giveResultBanner(giveResult, spec.displayName());
                         renderStandardResults(
                                 clicker,
@@ -493,44 +503,47 @@ public final class LookupResultUi {
                         () -> renderStandardResults(p, safeLabel, request, sessionEntry, sessionGeneration, requestSeq,
                                 headerLine, currentPage, rowsPerPage, totalPages, rowSpecs, chatLines, sourceDraft, null)))));
 
-        if (isRollbackEligible(request)) {
-            long oldestResultTime = resolveOldestResultTime(sessionEntry);
-            if (player.hasPermission("coreprotect.rollback")) {
-                screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_PREVIEW_ROLLBACK), UiAction.callback((p, r) -> {
-                    if (!p.hasPermission("coreprotect.rollback")) {
-                        closeUiWithNoPermission(p);
-                        return;
+        if (player.hasPermission("coreprotect.rollback") || player.hasPermission("coreprotect.restore")) {
+            UiFilterDraft recovery = rollbackDraftFor(request, editDraft, resolveOldestResultTime(sessionEntry));
+            if (recovery != null) {
+                Runnable back = () -> renderStandardResults(player, safeLabel, request, sessionEntry, sessionGeneration, UiTokenStore.currentRequestSeq(player),
+                        headerLine, currentPage, rowsPerPage, totalPages, rowSpecs, chatLines, sourceDraft, null);
+                for (boolean restore : new boolean[] { false, true }) {
+                    String permission = restore ? "coreprotect.restore" : "coreprotect.rollback";
+                    if (!player.hasPermission(permission)) {
+                        continue;
                     }
-                    UiFilterDraft rollbackDraft = rollbackDraftFor(request, editDraft, oldestResultTime);
-                    if (!RollbackBuilderUi.open(p, safeLabel, false, rollbackDraft, null, () ->
-                            renderStandardResults(p, safeLabel, request, sessionEntry, sessionGeneration, requestSeq,
-                                    headerLine, currentPage, rowsPerPage, totalPages, rowSpecs, chatLines, sourceDraft, null))) {
-                        closeUi(p);
-                    }
-                })));
+                    String action = recovery.preview()
+                            ? Phrase.build(restore ? Phrase.UI_ACTION_PREVIEW_RESTORE : Phrase.UI_ACTION_PREVIEW_ROLLBACK)
+                            : Phrase.build(Phrase.UI_ACTION_REVIEW, restore ? Selector.SECOND : Selector.FIRST);
+                    screen.addButton(UiButton.of(action, UiAction.callback((p, r) -> {
+                        if (!p.hasPermission(permission)) {
+                            closeUiWithNoPermission(p);
+                            return;
+                        }
+                        if (!canUseResults(p, safeLabel, request, sessionEntry, sessionGeneration)) {
+                            return;
+                        }
+                        if (!RollbackBuilderUi.open(p, safeLabel, restore, recovery, null, back)) {
+                            closeUi(p);
+                        }
+                    })));
+                }
             }
-            if (player.hasPermission("coreprotect.restore")) {
-                screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_PREVIEW_RESTORE), UiAction.callback((p, r) -> {
-                    if (!p.hasPermission("coreprotect.restore")) {
-                        closeUiWithNoPermission(p);
-                        return;
-                    }
-                    UiFilterDraft rollbackDraft = rollbackDraftFor(request, editDraft, oldestResultTime);
-                    if (!RollbackBuilderUi.open(p, safeLabel, true, rollbackDraft, null, () ->
-                            renderStandardResults(p, safeLabel, request, sessionEntry, sessionGeneration, requestSeq,
-                                    headerLine, currentPage, rowsPerPage, totalPages, rowSpecs, chatLines, sourceDraft, null))) {
-                        closeUi(p);
-                    }
-                })));
+            else if (hasRecoveryActions(request)) {
+                screen.addBody(Color.GOLD + Phrase.build(Phrase.UI_NOTE_NARROW));
             }
         }
 
         if (chatLines != null && !chatLines.isEmpty()) {
             screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_PRINT_CHAT), UiAction.callback((p, r) -> {
+                if (!canUseResults(p, safeLabel, request, sessionEntry, sessionGeneration)) {
+                    return;
+                }
                 for (ChatLine line : chatLines) {
                     line.send(p);
                 }
-                PaperAdapter.ADAPTER.closeUi(p);
+                UiNavigation.close(p);
             })));
         }
 
@@ -568,7 +581,7 @@ public final class LookupResultUi {
                         () -> showCount(p, safeLabel, request, sessionEntry, sessionGeneration, requestSeq, rows, sourceDraft)))));
         screen.addButton(menuButton(safeLabel));
         screen.exitButton(closeButton());
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     public static boolean showNoResults(
@@ -605,7 +618,7 @@ public final class LookupResultUi {
                         () -> showNoResults(p, safeLabel, request, sessionEntry, sessionGeneration, pageOverflow, sourceDraft)))));
         screen.addButton(menuButton(safeLabel));
         screen.exitButton(closeButton());
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     public static boolean showErrorCard(Player player, String label, String errorMessage, UiFilterDraft fallbackDraft) {
@@ -623,7 +636,7 @@ public final class LookupResultUi {
         }
         screen.addButton(menuButton(safeLabel));
         screen.exitButton(closeButton());
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     public static boolean showInspectResults(
@@ -720,6 +733,7 @@ public final class LookupResultUi {
             if (player.hasPermission("coreprotect.lookup") && player.hasPermission("coreprotect.lookup.container")) {
                 UiFilterDraft containerLookupDraft = UiFilterDraft.builder()
                         .users("#container")
+                        .inspection(session)
                         .time("7d")
                         .build();
                 screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_LOOKUP_CONTAINER), UiAction.callback((p, r) -> {
@@ -734,11 +748,12 @@ public final class LookupResultUi {
             }
             UiFilterDraft containerRollbackDraft = UiFilterDraft.builder()
                     .users("#container")
+                    .inspection(session)
                     .time("1h")
-                    .preview(true)
+                    .preview(false)
                     .build();
             if (player.hasPermission("coreprotect.rollback")) {
-                screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_PREVIEW_ROLLBACK), UiAction.callback((p, r) -> {
+                screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_REVIEW, Selector.FIRST), UiAction.callback((p, r) -> {
                     if (!p.hasPermission("coreprotect.rollback")) {
                         closeUiWithNoPermission(p);
                         return;
@@ -749,7 +764,7 @@ public final class LookupResultUi {
                 })));
             }
             if (player.hasPermission("coreprotect.restore")) {
-                screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_PREVIEW_RESTORE), UiAction.callback((p, r) -> {
+                screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_REVIEW, Selector.SECOND), UiAction.callback((p, r) -> {
                     if (!p.hasPermission("coreprotect.restore")) {
                         closeUiWithNoPermission(p);
                         return;
@@ -762,16 +777,25 @@ public final class LookupResultUi {
         }
 
         if (session != null && session.worldId() > 0 && player.hasPermission("coreprotect.lookup")) {
-            String coordSpec = session.x() + "," + session.y() + "," + session.z();
-            UiFilterDraft areaDraft = UiFilterDraft.builder()
-                    .radius("5")
-                    .coordinates(coordSpec)
-                    .build();
             screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_LOOKUP_AREA), UiAction.callback((p, r) -> {
                 if (!p.hasPermission("coreprotect.lookup")) {
                     closeUiWithNoPermission(p);
                     return;
                 }
+                String name = WorldUtils.getWorldName(session.worldId());
+                World world = name == null || name.isEmpty() ? null : Bukkit.getWorld(name);
+                if (world == null) {
+                    closeUi(p);
+                    Chat.sendMessage(p, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_WORLD));
+                    return;
+                }
+                Location center = new Location(world, session.x(), session.y(), session.z());
+                Integer[] bounds = LocationParser.parseRadius(new String[] { "lookup", "r:5" }, p, center);
+                UiFilterDraft areaDraft = UiFilterDraft.builder()
+                        .radius("5")
+                        .coordinates(session.x() + "," + session.y() + "," + session.z())
+                        .area(new StandardLookupRequest.Scope(center, session.x(), session.y(), session.z(), session.worldId(), 0, null, 0, 0, bounds))
+                        .build();
                 if (!LookupBuilderUi.open(p, safeLabel, areaDraft, null, backToInspect)) {
                     closeUi(p);
                 }
@@ -783,13 +807,13 @@ public final class LookupResultUi {
                 for (ChatLine line : chatLines) {
                     line.send(p);
                 }
-                PaperAdapter.ADAPTER.closeUi(p);
+                UiNavigation.close(p);
             })));
         }
 
         screen.addButton(menuButton(safeLabel));
         screen.exitButton(closeButton());
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static void resumeStandardPage(
@@ -838,6 +862,13 @@ public final class LookupResultUi {
             long sessionGeneration,
             UiFilterDraft editDraft,
             Runnable backToResults) {
+        if (canUseResults(player, label, request, sessionEntry, sessionGeneration)
+                && !LookupBuilderUi.open(player, label, editDraft, null, backToResults)) {
+            closeUi(player);
+        }
+    }
+
+    static boolean canUseResults(Player player, String label, StandardLookupRequest request, LookupSessionStore.Session sessionEntry, long sessionGeneration) {
         String identity = ConfigHandler.sessionIdentity(player);
         LookupSessionStore.Session currentStore = ConfigHandler.resolveLookupSession(identity);
         if (sessionEntry != null) {
@@ -847,20 +878,18 @@ public final class LookupResultUi {
                 if (!showErrorCard(player, label, Phrase.build(Phrase.LOOKUP_PREVIOUS_MISSING), null)) {
                     closeUi(player);
                 }
-                return;
+                return false;
             }
             if (!LookupCommand.canResumeStandardLookup(player, currentStore.request())) {
                 closeUiWithNoPermission(player);
-                return;
+                return false;
             }
         }
         else if (request != null && !LookupCommand.canResumeStandardLookup(player, request)) {
             closeUiWithNoPermission(player);
-            return;
+            return false;
         }
-        if (!LookupBuilderUi.open(player, label, editDraft, null, backToResults)) {
-            closeUi(player);
-        }
+        return true;
     }
 
     private static void closeUi(Player player) {
@@ -941,7 +970,7 @@ public final class LookupResultUi {
                         cancelReopen.run();
                     }
                     else {
-                        PaperAdapter.ADAPTER.closeUi(p);
+                        UiNavigation.close(p);
                     }
                 })))
                 .submitHandler((p, response) -> {
@@ -962,7 +991,7 @@ public final class LookupResultUi {
             form.addIntro(UiBodyLine.of(Color.RED, LookupBuilderUi.stripCoreProtectPrefix(errorMessage)));
         }
 
-        PaperAdapter.ADAPTER.showUiForm(player, form.build());
+        UiNavigation.show(player, form.build());
     }
 
     private static void openPageRowsFormWithValues(
@@ -985,7 +1014,7 @@ public final class LookupResultUi {
                         cancelReopen.run();
                     }
                     else {
-                        PaperAdapter.ADAPTER.closeUi(p);
+                        UiNavigation.close(p);
                     }
                 })))
                 .submitHandler((p, response) -> {
@@ -1000,7 +1029,7 @@ public final class LookupResultUi {
                     }
                     onSubmit.submit(parsedPage, parsedRows);
                 });
-        PaperAdapter.ADAPTER.showUiForm(player, form.build());
+        UiNavigation.show(player, form.build());
     }
 
     private static int parsePositiveBoundedInt(String raw, int min, int max) {
@@ -1048,6 +1077,9 @@ public final class LookupResultUi {
             UiFilterDraft reconstructed = LookupBuilderUi.draftFromRequest(request);
             UiFilterDraft.Builder merged = reconstructed.toBuilder();
             if (sourceDraft != null) {
+                if (request.filters != null && request.filters.users.contains("#container")) {
+                    merged.inspection(sourceDraft.inspection());
+                }
                 if (!sourceDraft.coordinates().isEmpty() && reconstructed.coordinates().isEmpty()) {
                     merged.coordinates(sourceDraft.coordinates());
                 }
@@ -1058,36 +1090,41 @@ public final class LookupResultUi {
                     merged.rows(sourceDraft.rows());
                 }
             }
-            return merged.build();
+            return merged.area(reconstructed.area()).window(reconstructed.startTime(), reconstructed.endTime()).build();
         }
         return sourceDraft != null ? sourceDraft : UiFilterDraft.EMPTY;
     }
 
+    private static boolean hasRecoveryActions(StandardLookupRequest request) {
+        if (request == null || request.filters == null || request.origin == StandardLookupRequest.Origin.INSPECT) {
+            return false;
+        }
+        List<Integer> actions = request.filters.actions;
+        return actions.isEmpty() || actions.contains(LookupActions.BLOCK_BREAK) || actions.contains(LookupActions.BLOCK_PLACE)
+                || actions.contains(LookupActions.CONTAINER) || actions.contains(LookupActions.ENTITY_KILL)
+                || actions.contains(LookupActions.ENTITY_SPAWN) || actions.contains(LookupActions.SIGN);
+    }
+
     public static boolean isRollbackEligible(StandardLookupRequest request) {
-        if (request == null || request.origin == StandardLookupRequest.Origin.INSPECT) {
+        if (!hasRecoveryActions(request) || request.scope == null || !request.filters.messages.isEmpty()
+                || request.filters.implicitNearBlocks || request.filters.users.contains("#container")
+                || (request.rollbackState != null && request.rollbackState != LookupRollbackState.ANY)
+                || (request.scope.radius() == null && request.filters.users.contains("#global"))) {
             return false;
         }
-        if (request.filters != null && request.filters.users != null && request.filters.users.contains("#container")) {
+        if (request.filters.includedBlocks.stream().anyMatch(target -> LookupBuilderUi.formatTargetToken(target) == null)
+                || request.filters.excludedBlocks.keySet().stream().anyMatch(target -> LookupBuilderUi.formatTargetToken(target) == null)) {
             return false;
         }
-        List<Integer> actions = request.filters != null ? request.filters.actions : Collections.emptyList();
-        if (actions.isEmpty()) {
+        if (request.filters.actions.isEmpty()) {
             return true;
         }
-        for (Integer action : actions) {
-            if (action == null) {
-                continue;
-            }
-            if (action == LookupActions.BLOCK_BREAK
-                    || action == LookupActions.BLOCK_PLACE
-                    || action == LookupActions.CONTAINER
-                    || action == LookupActions.ENTITY_KILL
-                    || action == LookupActions.ENTITY_SPAWN
-                    || action == LookupActions.SIGN) {
-                return true;
-            }
+        String action = LookupBuilderUi.formatActionString(request.filters.actions);
+        if (!RollbackBuilderUi.ROLLBACK_ACTIONS.contains(action)) {
+            return false;
         }
-        return false;
+        ActionParser.ParseResult converted = ActionParser.parseActions(new String[] { "rollback", "a:" + action }, false);
+        return converted.getActions().equals(request.filters.actions) && converted.getEntityActionFilter() == request.filters.entityActions;
     }
 
     static long resolveOldestResultTime(LookupSessionStore.Session sessionEntry) {
@@ -1098,13 +1135,13 @@ public final class LookupResultUi {
     }
 
     public static String suggestedRollbackTime(long oldestResultTimeSeconds, long nowSeconds) {
-        if (oldestResultTimeSeconds <= 0L) {
-            return "";
-        }
+        return oldestResultTimeSeconds <= 0 ? "" : suggestedRollbackDays(oldestResultTimeSeconds, nowSeconds) + "d";
+    }
+
+    private static long suggestedRollbackDays(long oldestResultTimeSeconds, long nowSeconds) {
         long elapsedSeconds = Math.max(0L, nowSeconds - oldestResultTimeSeconds);
         long bufferedSeconds = elapsedSeconds + ROLLBACK_TIME_BUFFER_SECONDS;
-        long days = Math.max(1L, (bufferedSeconds + SECONDS_PER_DAY - 1L) / SECONDS_PER_DAY);
-        return days + "d";
+        return Math.max(1L, (bufferedSeconds + SECONDS_PER_DAY - 1L) / SECONDS_PER_DAY);
     }
 
     public static UiFilterDraft rollbackDraftFor(StandardLookupRequest request, UiFilterDraft editDraft) {
@@ -1112,30 +1149,28 @@ public final class LookupResultUi {
     }
 
     public static UiFilterDraft rollbackDraftFor(StandardLookupRequest request, UiFilterDraft editDraft, long oldestResultTimeSeconds) {
-        UiFilterDraft base = editDraft != null ? editDraft : LookupBuilderUi.draftFromRequest(request);
-        String action = base.action().trim().toLowerCase(Locale.ROOT);
-        if (!ROLLBACK_BUILDER_ACTIONS.contains(action)) {
-            action = "";
+        if (!isRollbackEligible(request)) {
+            return null;
         }
-        String time = base.time();
-        if (time.isEmpty() && oldestResultTimeSeconds > 0L) {
-            time = suggestedRollbackTime(oldestResultTimeSeconds, System.currentTimeMillis() / 1000L);
-        }
-        return base.toBuilder()
-                .time(time)
-                .action(action)
-                .filter("")
+        UiFilterDraft base = buildEditDraft(request, editDraft);
+        UiFilterDraft.Builder recovery = base.toBuilder()
+                .nearMode(false)
+                .recoverySource(request)
                 .viewMode("")
-                .rollbackState("")
                 .rows(0)
-                .preview(true)
-                .build();
+                .preview(RollbackBuilderUi.supportsPreview(base));
+        if (request.scope.startTime <= 0L && oldestResultTimeSeconds > 0L) {
+            long now = request.scope.capturedAt;
+            long days = suggestedRollbackDays(oldestResultTimeSeconds, now);
+            recovery.time(days + "d").window(now - days * SECONDS_PER_DAY, now).suggestedTime(true);
+        }
+        return recovery.build();
     }
 
     private static UiButton menuButton(String label) {
         return UiButton.of(Phrase.build(Phrase.UI_ACTION_MENU), UiAction.callback((p, r) -> {
             if (!UiNavigation.openMenu(p, label) && PaperAdapter.ADAPTER != null) {
-                PaperAdapter.ADAPTER.closeUi(p);
+                UiNavigation.close(p);
             }
         }));
     }

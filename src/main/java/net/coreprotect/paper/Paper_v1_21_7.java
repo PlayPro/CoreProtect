@@ -34,6 +34,7 @@ import net.coreprotect.command.ui.UiFormHandler;
 import net.coreprotect.command.ui.UiInput;
 import net.coreprotect.command.ui.UiResponse;
 import net.coreprotect.command.ui.UiScreen;
+import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.ChatComponentParser;
@@ -158,6 +159,7 @@ public class Paper_v1_21_7 extends Paper_v1_20 {
                     ? null
                     : PaperComponentChat.toLegacyComponent(form.submitTooltip());
 
+            long formSeq = UiTokenStore.currentRequestSeq(player);
             UiFormHandler submitHandler = form.submitHandler();
             List<UiInput> formInputs = form.inputs();
             ClickCallback.Options options = ClickCallback.Options.builder()
@@ -170,7 +172,7 @@ public class Paper_v1_21_7 extends Paper_v1_20 {
                 }
                 UiResponse response = extractResponse(view, formInputs);
                 Scheduler.executeEntityTask(CoreProtect.getInstance(), player, () -> {
-                    if (!connection.isConnected()) {
+                    if (!connection.isConnected() || UiTokenStore.currentRequestSeq(player) != formSeq) {
                         return;
                     }
                     try (UiContext.Scope ignored = UiContext.push(capturedFlag)) {
@@ -297,12 +299,14 @@ public class Paper_v1_21_7 extends Paper_v1_20 {
                 .uses(ClickCallback.UNLIMITED_USES)
                 .lifetime(Duration.ofMinutes(15))
                 .build();
+        long screenSeq = UiTokenStore.currentRequestSeq(player);
         DialogAction closeAction = DialogAction.customClick((view, audience) -> {
             if (audience != player || !connection.isConnected()) {
                 return;
             }
             Scheduler.executeEntityTask(CoreProtect.getInstance(), player, () -> {
-                if (connection.isConnected()) {
+                if (connection.isConnected() && UiTokenStore.currentRequestSeq(player) == screenSeq) {
+                    UiTokenStore.nextRequestSeq(player);
                     closeUi(player);
                 }
             }, null);
@@ -348,6 +352,7 @@ public class Paper_v1_21_7 extends Paper_v1_20 {
                 return uri != null ? DialogAction.staticAction(ClickEvent.openUrl(uri.toString())) : null;
             }
             case BOUND_CALLBACK: {
+                long screenSeq = UiTokenStore.currentRequestSeq(player);
                 UiCallback callback = action.callback();
                 if (callback == null) {
                     return null;
@@ -362,7 +367,7 @@ public class Paper_v1_21_7 extends Paper_v1_20 {
                     }
                     UiResponse response = extractResponse(view, formInputs);
                     Scheduler.executeEntityTask(CoreProtect.getInstance(), player, () -> {
-                        if (!connection.isConnected()) {
+                        if (!connection.isConnected() || UiTokenStore.currentRequestSeq(player) != screenSeq) {
                             return;
                         }
                         try (UiContext.Scope ignored = UiContext.push(capturedFlag)) {

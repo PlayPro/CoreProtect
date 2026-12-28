@@ -78,6 +78,11 @@ public class LookupRaw extends Queue {
         };
     }
 
+    private static boolean needsOldestTime() {
+        long[] sink = COUNT_OLDEST_TIME_SINK.get();
+        return sink != null && sink.length > 0;
+    }
+
     static long[] currentCountOldestTimeTarget() {
         return COUNT_OLDEST_TIME_SINK.get();
     }
@@ -165,7 +170,7 @@ public class LookupRaw extends Queue {
                         if (ConfigHandler.databaseType.isDuckDB()) {
                             totalRows = results.getLong("total_count");
                             if (knownTotalRows < 0L) {
-                                if (totalRows > 0L) {
+                                if (totalRows > 0L && needsOldestTime()) {
                                     oldestRowTime = Math.max(0L, results.getLong("min_time"));
                                 }
                                 if (rowData != null) {
@@ -1291,7 +1296,7 @@ public class LookupRaw extends Queue {
                 unionLimit = "";
             }
             if (count) {
-                rows = "COUNT(*) as count,MIN(time) as min_time";
+                rows = needsOldestTime() ? "COUNT(*) as count,MIN(time) as min_time" : "COUNT(*) as count";
                 queryLimit = " LIMIT 5 OFFSET 0";
                 queryOrder = "";
                 unionLimit = "";
@@ -1641,7 +1646,8 @@ public class LookupRaw extends Queue {
         String originalQuery = select + index + "WHERE" + predicate.replace(entityLocation, originalLocation);
         String currentIndex = ConfigHandler.databaseType.isMySQL() ? "USE INDEX(PRIMARY) " : "NOT INDEXED ";
         String currentQuery = select + currentIndex + "WHERE" + predicate.replace(entityLocation, currentLocation);
-        return (count ? "SELECT 0 as tbl,SUM(count) as count,MIN(min_time) as min_time" : "SELECT *")
+        String projection = count ? "SELECT 0 as tbl,SUM(count) as count" : "SELECT *";
+        return projection + (count && needsOldestTime() ? ",MIN(min_time) as min_time" : "")
                 + " FROM (" + originalQuery + " UNION ALL " + currentQuery + ") AS coreprotect_block";
     }
 
@@ -1806,7 +1812,10 @@ public class LookupRaw extends Queue {
         String aggregateSource = cursor == null ? "candidate_rows" : "page_candidates";
         query.append("page_aggregate AS (SELECT ");
         if (countRows) {
-            query.append("COUNT(*) AS total_count,MIN(time) AS min_time");
+            query.append("COUNT(*) AS total_count");
+            if (needsOldestTime()) {
+                query.append(",MIN(time) AS min_time");
+            }
             for (int source = 0; source <= InventorySources.ENTITY_INTERACTION; source++) {
                 query.append(",COUNT_IF(tbl=").append(source).append(") AS count_").append(source);
             }
@@ -1824,8 +1833,10 @@ public class LookupRaw extends Queue {
             throw new IllegalArgumentException("DuckDB lookup page is too deep");
         }
         query.append(',').append(requestedRows).append(") AS newest FROM ").append(aggregateSource).append(") ")
-                .append("SELECT ").append(countRows ? "total_count" : Long.toString(knownTotalRows)).append(" AS total_count,")
-                .append(countRows ? "min_time" : "0").append(" AS min_time");
+                .append("SELECT ").append(countRows ? "total_count" : Long.toString(knownTotalRows)).append(" AS total_count");
+        if (countRows && needsOldestTime()) {
+            query.append(",min_time");
+        }
         for (int source = 0; source <= InventorySources.ENTITY_INTERACTION; source++) {
             query.append(',').append(countRows ? "count_" + source : "0").append(" AS count_").append(source);
         }

@@ -16,6 +16,7 @@ import net.coreprotect.command.ui.UiContext;
 import net.coreprotect.command.ui.UiFlag;
 import net.coreprotect.command.ui.UiInlineAction;
 import net.coreprotect.command.ui.UiResponse;
+import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.config.Config;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.utility.Chat;
@@ -157,6 +158,7 @@ final class PaperComponentChat {
 
         TextComponent.Builder builder = Component.text().append(safeBase);
         UiFlag flagToBind = capturedFlag == null ? UiFlag.DEFAULT : capturedFlag;
+        long screenSeq = UiTokenStore.currentRequestSeq(expectedPlayer);
         for (UiInlineAction inlineAction : actions) {
             if (inlineAction == null) {
                 continue;
@@ -197,7 +199,7 @@ final class PaperComponentChat {
                                     return;
                                 }
                                 Scheduler.executeEntityTask(CoreProtect.getInstance(), expectedPlayer, () -> {
-                                    if (!connection.isConnected()) {
+                                    if (!connection.isConnected() || UiTokenStore.currentRequestSeq(expectedPlayer) != screenSeq) {
                                         return;
                                     }
                                     try (UiContext.Scope ignored = UiContext.push(flagToBind)) {

@@ -62,27 +62,6 @@ public final class MenuUi {
         List<Object> savedRollback = rollbackStore.resolveForCommand(player, ConfigHandler.lastRollback);
         SavedRollbackEntry savedEntry = savedRollback != null ? rollbackStore.entryFor(player, savedRollback) : null;
 
-        if (canRollbackOrRestore && savedRollback != null && savedEntry != null && savedEntry.isPreview()) {
-            String[] savedArgs = savedRollback.size() >= 3 && savedRollback.get(2) instanceof String[]
-                    ? (String[]) savedRollback.get(2)
-                    : new String[0];
-            boolean wasRestore = isRestoreSubcommand(savedArgs);
-            screen.addBody(Color.RED + Phrase.build(Phrase.UI_PENDING_PREVIEW, wasRestore ? Selector.SECOND : Selector.FIRST));
-            String previewSummary = formatPreviewSummary(savedArgs);
-            if (!previewSummary.isEmpty()) {
-                screen.addBody(Color.GREY + previewSummary);
-            }
-            screen.addButton(UiButton.of(
-                    Phrase.build(Phrase.UI_ACTION_APPLY_PREVIEW),
-                    UiAction.callback((p, r) -> handlePreviewAction(p, savedEntry, rollbackGeneration, true))));
-            screen.addButton(UiButton.of(
-                    Phrase.build(Phrase.UI_ACTION_CANCEL_PREVIEW),
-                    UiAction.callback((p, r) -> handlePreviewAction(p, savedEntry, rollbackGeneration, false))));
-            screen.addButton(UiButton.of(
-                    Phrase.build(Phrase.UI_ACTION_ADJUST_FILTERS),
-                    UiAction.callback((p, r) -> adjustPreviewFilters(p, safeLabel, wasRestore, savedArgs, savedEntry, rollbackGeneration))));
-        }
-
         boolean canInspect = player.hasPermission("coreprotect.inspect");
         if (canInspect) {
             boolean inspecting = isInspecting(player);
@@ -90,24 +69,6 @@ public final class MenuUi {
             screen.addButton(UiButton.of(
                     Phrase.build(Phrase.UI_ACTION_TOGGLE_INSPECTOR),
                     UiAction.callback((p, r) -> toggleInspector(p, safeLabel))));
-        }
-
-        String identity = ConfigHandler.sessionIdentity(player);
-        long lookupGeneration = ConfigHandler.lookupSessionStore().generation();
-        LookupSessionStore.Session lookupSession = ConfigHandler.resolveLookupSession(identity);
-        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
-        InspectSessionStore.InspectSession inspectSession = ConfigHandler.resolveInspectSession(identity);
-
-        boolean canResumeLookup = lookupSession != null && LookupCommand.canResumeStandardLookup(player, lookupSession.request());
-        boolean canResumeInspect = canInspect && inspectSession != null && isSupportedInspectType(inspectSession.type());
-        boolean preferInspect = canResumeInspect && (!canResumeLookup
-                || (inspectSession.updatedAt() >= lookupSession.updatedAt()
-                        && !Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(identity))));
-
-        if (preferInspect || canResumeLookup) {
-            screen.addButton(UiButton.of(
-                    Phrase.build(Phrase.UI_ACTION_REOPEN_LOOKUP),
-                    UiAction.callback((p, r) -> reopenLastLookup(p, safeLabel, preferInspect, lookupSession, lookupGeneration, inspectSession, inspectGeneration))));
         }
 
         if (player.hasPermission("coreprotect.lookup")) {
@@ -138,17 +99,6 @@ public final class MenuUi {
                     Phrase.build(Phrase.HELP_RESTORE_COMMAND),
                     UiAction.callback((p, r) -> {
                         if (!UiNavigation.openRollbackBuilder(p, safeLabel, true, null)) {
-                            closeUi(p);
-                        }
-                    })));
-        }
-
-        if (canRollbackOrRestore && savedRollback != null && !isPreviewSavedRollback(savedRollback, savedEntry)) {
-            screen.addButton(UiButton.of(
-                    Phrase.build(Phrase.UI_ACTION_UNDO),
-                    Phrase.build(Phrase.HELP_UNDO_COMMAND),
-                    UiAction.callback((p, r) -> {
-                        if (!UiNavigation.openUndoConfirmation(p, safeLabel)) {
                             closeUi(p);
                         }
                     })));
@@ -200,6 +150,57 @@ public final class MenuUi {
                     })));
         }
 
+        String identity = ConfigHandler.sessionIdentity(player);
+        long lookupGeneration = ConfigHandler.lookupSessionStore().generation();
+        LookupSessionStore.Session lookupSession = ConfigHandler.resolveLookupSession(identity);
+        long inspectGeneration = ConfigHandler.inspectSessionStore().generation();
+        InspectSessionStore.InspectSession inspectSession = ConfigHandler.resolveInspectSession(identity);
+
+        boolean canResumeLookup = lookupSession != null && LookupCommand.canResumeStandardLookup(player, lookupSession.request());
+        boolean canResumeInspect = canInspect && inspectSession != null && isSupportedInspectType(inspectSession.type());
+        boolean preferInspect = canResumeInspect && (!canResumeLookup
+                || (inspectSession.updatedAt() >= lookupSession.updatedAt()
+                        && !Integer.valueOf(LookupSession.STANDARD_LOOKUP).equals(ConfigHandler.lookupType.get(identity))));
+
+        if (preferInspect || canResumeLookup) {
+            screen.addButton(UiButton.of(
+                    Phrase.build(Phrase.UI_ACTION_REOPEN_LOOKUP),
+                    UiAction.callback((p, r) -> reopenLastLookup(p, safeLabel, preferInspect, lookupSession, lookupGeneration, inspectSession, inspectGeneration))));
+        }
+
+        if (canRollbackOrRestore && savedRollback != null && !isPreviewSavedRollback(savedRollback, savedEntry)) {
+            screen.addButton(UiButton.of(
+                    Phrase.build(Phrase.UI_ACTION_UNDO),
+                    Phrase.build(Phrase.HELP_UNDO_COMMAND),
+                    UiAction.callback((p, r) -> {
+                        if (!UiNavigation.openUndoConfirmation(p, safeLabel)) {
+                            closeUi(p);
+                        }
+                    })));
+        }
+
+        if (canRollbackOrRestore && savedRollback != null && savedEntry != null && savedEntry.isPreview()) {
+            String[] savedArgs = savedRollback.size() >= 3 && savedRollback.get(2) instanceof String[]
+                    ? (String[]) savedRollback.get(2)
+                    : new String[0];
+            boolean wasRestore = isRestoreSubcommand(savedArgs);
+            screen.addBody(Color.RED + Phrase.build(Phrase.UI_PENDING_PREVIEW, wasRestore ? Selector.SECOND : Selector.FIRST));
+            UiScope.addTarget(screen, savedEntry.target(), true);
+            String previewSummary = formatPreviewSummary(savedArgs);
+            if (!previewSummary.isEmpty()) {
+                screen.addBody(Color.GREY + previewSummary);
+            }
+            screen.addButton(UiButton.of(
+                    Phrase.build(Phrase.UI_ACTION_APPLY_PREVIEW),
+                    UiAction.callback((p, r) -> handlePreviewAction(p, savedEntry, rollbackGeneration, true))));
+            screen.addButton(UiButton.of(
+                    Phrase.build(Phrase.UI_ACTION_CANCEL_PREVIEW),
+                    UiAction.callback((p, r) -> handlePreviewAction(p, savedEntry, rollbackGeneration, false))));
+            screen.addButton(UiButton.of(
+                    Phrase.build(Phrase.UI_ACTION_ADJUST_FILTERS),
+                    UiAction.callback((p, r) -> adjustPreviewFilters(p, safeLabel, wasRestore, savedArgs, savedEntry, rollbackGeneration))));
+        }
+
         UiScreen built = screen
                 .exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null))
                 .build();
@@ -207,7 +208,7 @@ public final class MenuUi {
         if (built.buttons().isEmpty()) {
             return false;
         }
-        return PaperAdapter.ADAPTER.showUiScreen(player, built);
+        return UiNavigation.show(player, built);
     }
 
     public static boolean showAdminTools(Player player, String label) {
@@ -275,7 +276,7 @@ public final class MenuUi {
                 UiAction.callback((p, r) -> showLauncher(p, safeLabel))));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     public static boolean showMigrateDatabaseGuide(Player player, String label) {
@@ -322,7 +323,7 @@ public final class MenuUi {
                 UiAction.callback((p, r) -> showLauncher(p, safeLabel))));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     public static boolean showReferenceIndex(Player player, String label) {
@@ -372,7 +373,7 @@ public final class MenuUi {
                 UiAction.callback((p, r) -> showLauncher(p, safeLabel))));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     public static boolean showHelpTopic(Player player, String label, String rawTopic) {
@@ -599,7 +600,7 @@ public final class MenuUi {
                 UiAction.callback((p, r) -> showLauncher(p, safeLabel))));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static void appendParamsLines(UiScreen.Builder screen, String root, String command, String selector, boolean includeFilter) {
@@ -680,7 +681,11 @@ public final class MenuUi {
             PaperAdapter.ADAPTER.closeUi(player);
             return;
         }
-        UiFilterDraft draft = RollbackBuilderUi.draftFromArgs(savedArgs).toBuilder().preview(true).build();
+        UiFilterDraft.Builder builder = RollbackBuilderUi.draftFromArgs(savedArgs).toBuilder().preview(true);
+        if (expectedEntry != null && expectedEntry.target() != null) {
+            builder.area(expectedEntry.target().scope).window(expectedEntry.target().scope.startTime, expectedEntry.target().scope.endTime);
+        }
+        UiFilterDraft draft = builder.build();
         SavedRollbackStore store = ConfigHandler.savedRollbackStore();
         List<Object> currentCompat = store.resolveForCommand(player, ConfigHandler.lastRollback);
         SavedRollbackEntry currentEntry = currentCompat != null ? store.entryFor(player, currentCompat) : null;

@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -48,6 +49,7 @@ import net.coreprotect.model.entity.EntitySpawnRecord;
 import net.coreprotect.model.item.InventorySources;
 import net.coreprotect.model.lookup.EntityLookupContext;
 import net.coreprotect.model.rollback.RollbackRowSnapshot;
+import net.coreprotect.model.rollback.SavedRollbackEntry;
 import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.thread.Scheduler;
 import net.coreprotect.thread.TickTimeMonitor;
@@ -67,6 +69,25 @@ public class Rollback extends RollbackUtil {
     private static final long ROLLBACK_BATCH_TICK_YIELD_NANOS = 50_000_000L;
     private static final int CHUNK_PREFETCH_DISTANCE = 8;
 
+    public static boolean includesItems(List<String> users, List<Integer> actions, List<Object> include, Map<Object, Boolean> exclude, boolean enabled) {
+        return includesItems(users, actions, includesContainerPlacement(actions, include, exclude), enabled);
+    }
+
+    private static boolean includesItems(List<String> users, List<Integer> actions, boolean containerPlacement, boolean enabled) {
+        return enabled && !users.contains("#container") && (actions.isEmpty() || actions.contains(LookupActions.CONTAINER) || containerPlacement);
+    }
+
+    private static boolean includesContainerPlacement(List<Integer> actions, List<Object> include, Map<Object, Boolean> exclude) {
+        if (actions.contains(LookupActions.BLOCK_PLACE)) {
+            for (Object target : include) {
+                if (target instanceof Material && !exclude.containsKey(target) && BlockGroup.CONTAINERS.contains(target)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public static List<String[]> performRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, final int preview) {
         return performRollbackRestore(statement, user, checkUuids, checkUsers, timeString, restrictList, excludeList, excludeUserList, actionList, EntityActionFilter.DEFAULT, location, radius, startTime, endTime, restrictWorld, lookup, verbose, rollbackType, preview);
     }
@@ -83,7 +104,13 @@ public class Rollback extends RollbackUtil {
         return performRollbackRestore(statement, user, checkUuids, checkUsers, timeString, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, location, radius, startTime, endTime, restrictWorld, lookup, verbose, rollbackType, preview, admission, replaySnapshot, captureBuilder, null);
     }
 
-    public static List<String[]> performRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, final int preview, BooleanSupplier admission, RollbackRowSnapshot replaySnapshot, RollbackRowSnapshot.Builder captureBuilder, Runnable beforeCompletionOutput) {
+    public static List<String[]> performRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, final int preview, BooleanSupplier admission, RollbackRowSnapshot replaySnapshot, RollbackRowSnapshot.Builder captureBuilder, Supplier<SavedRollbackEntry> beforeCompletionOutput) {
+        Integer containerEntityId = user != null && actionList.contains(LookupActions.INSPECT_CONTAINER) && replaySnapshot == null
+                ? LookupCommand.resolveContainerEntityId(user.getName()) : null;
+        return performRollbackRestore(statement, user, checkUuids, checkUsers, timeString, restrictList, excludeList, excludeUserList, actionList, entityActionFilter, location, radius, startTime, endTime, restrictWorld, lookup, verbose, rollbackType, preview, admission, replaySnapshot, captureBuilder, beforeCompletionOutput, containerEntityId);
+    }
+
+    public static List<String[]> performRollbackRestore(Statement statement, CommandSender user, List<String> checkUuids, List<String> checkUsers, String timeString, List<Object> restrictList, Map<Object, Boolean> excludeList, List<String> excludeUserList, List<Integer> actionList, EntityActionFilter entityActionFilter, Location location, Integer[] radius, long startTime, long endTime, boolean restrictWorld, boolean lookup, boolean verbose, final int rollbackType, final int preview, BooleanSupplier admission, RollbackRowSnapshot replaySnapshot, RollbackRowSnapshot.Builder captureBuilder, Supplier<SavedRollbackEntry> beforeCompletionOutput, Integer containerEntityId) {
         List<String[]> list = new ArrayList<>();
         EntitySpawnRollbackHandler.Context entitySpawnContext = null;
         String userString = user == null ? "#server" : user.getName();
@@ -102,11 +129,9 @@ public class Rollback extends RollbackUtil {
                 }
                 long timeFinish = System.currentTimeMillis();
                 double totalSeconds = (timeFinish - timeStart) / 1000.0;
-                if (beforeCompletionOutput != null) {
-                    beforeCompletionOutput.run();
-                }
+                SavedRollbackEntry completed = beforeCompletionOutput != null ? beforeCompletionOutput.get() : null;
                 if (user != null) {
-                    RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, 0, totalSeconds, 0, 0, 0, rollbackType, radius, verbose, restrictWorld, preview);
+                    RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, 0, totalSeconds, 0, 0, 0, rollbackType, radius, verbose, restrictWorld, preview, completed);
                 }
                 return list;
             }
@@ -115,22 +140,12 @@ public class Rollback extends RollbackUtil {
             EntityLookupContext entityContext = EntityLookupContext.legacy(Collections.emptySet(), Collections.emptySet());
             Integer exactEntityContainerId = replaySnapshot != null
                     ? (actionList.contains(5) && replaySnapshot.entityContainerRowIds().length > 0 && replaySnapshot.containerRowIds().length == 0 ? 0 : null)
-                    : (user == null || !actionList.contains(5) ? null : LookupCommand.resolveContainerEntityId(user.getName()));
-            boolean rollbackContainerItems = false;
-            List<Object> itemRestrictList = new ArrayList<>(restrictList);
-            Map<Object, Boolean> itemExcludeList = new HashMap<>(excludeList);
-            if (actionList.contains(LookupActions.BLOCK_PLACE)) {
-                for (Object target : restrictList) {
-                    if (target instanceof Material && !excludeList.containsKey(target) && BlockGroup.CONTAINERS.contains(target)) {
-                        rollbackContainerItems = true;
-                        itemRestrictList.clear();
-                        itemExcludeList.clear();
-                        break;
-                    }
-                }
-            }
-            boolean includeItemLookup = exactEntityContainerId == null && Config.getGlobal().ROLLBACK_ITEMS && !checkUsers.contains("#container")
-                    && (actionList.isEmpty() || actionList.contains(LookupActions.CONTAINER) || rollbackContainerItems) && preview == 0;
+                    : containerEntityId;
+            boolean rollbackContainerItems = includesContainerPlacement(actionList, restrictList, excludeList);
+            List<Object> itemRestrictList = rollbackContainerItems ? new ArrayList<>() : new ArrayList<>(restrictList);
+            Map<Object, Boolean> itemExcludeList = rollbackContainerItems ? new HashMap<>() : new HashMap<>(excludeList);
+            boolean includeItemLookup = preview == 0 && exactEntityContainerId == null
+                    && includesItems(checkUsers, actionList, rollbackContainerItems, Config.getGlobal().ROLLBACK_ITEMS);
             boolean entityLocationsReconciled = false;
 
             if ((!actionList.contains(LookupActions.CONTAINER) && !actionList.contains(5) && !checkUsers.contains("#container")) || exactEntityContainerId != null) {
@@ -408,11 +423,9 @@ public class Rollback extends RollbackUtil {
             long timeFinish = System.currentTimeMillis();
             double totalSeconds = (timeFinish - timeStart) / 1000.0;
 
-            if (beforeCompletionOutput != null) {
-                beforeCompletionOutput.run();
-            }
+            SavedRollbackEntry completed = beforeCompletionOutput != null ? beforeCompletionOutput.get() : null;
             if (user != null) {
-                RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, chunkCount, totalSeconds, itemCount, blockCount, entityCount, rollbackType, radius, verbose, restrictWorld, preview);
+                RollbackComplete.output(user, location, checkUsers, restrictList, excludeList, excludeUserList, actionList, timeString, chunkCount, totalSeconds, itemCount, blockCount, entityCount, rollbackType, radius, verbose, restrictWorld, preview, completed);
             }
 
             list = LookupConverter.convertRawLookup(statement, lookupList);

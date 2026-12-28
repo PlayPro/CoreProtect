@@ -91,6 +91,9 @@ public final class RollbackReviewUi {
         UiScreen.Builder screen = UiScreen.builder(summary.title);
         screen.columns(2);
         screen.body(summary.bodyLines);
+        if (expectedEntry != null && summary.preview != 2) {
+            UiScope.addTarget(screen, expectedEntry.target());
+        }
 
         if (summary.preview == 1) {
             screen.addButton(UiButton.of(
@@ -149,7 +152,7 @@ public final class RollbackReviewUi {
         }
 
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     public static boolean showError(Player player, String title, String errorMessage, String label) {
@@ -171,7 +174,7 @@ public final class RollbackReviewUi {
                 Phrase.build(Phrase.UI_ACTION_MENU),
                 UiAction.callback((clickedPlayer, ignored) -> UiNavigation.openMenu(clickedPlayer, safeLabel))));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static void handlePreviewAction(Player player, SavedRollbackEntry expectedEntry, long expectedGeneration, boolean apply) {
@@ -313,6 +316,9 @@ public final class RollbackReviewUi {
             draft.coordinates(summary.location.getBlockX() + "," + summary.location.getBlockY() + "," + summary.location.getBlockZ());
         }
 
+        if (expectedEntry != null && expectedEntry.target() != null) {
+            draft.area(expectedEntry.target().scope).window(expectedEntry.target().scope.startTime, expectedEntry.target().scope.endTime);
+        }
         return draft.build();
     }
 

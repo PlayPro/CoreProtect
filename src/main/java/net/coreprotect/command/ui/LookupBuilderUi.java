@@ -30,6 +30,7 @@ import net.coreprotect.utility.WorldUtils;
 
 public final class LookupBuilderUi {
 
+    private static final int BUTTON_CONTENT_LENGTH = 16 - ": ".length();
     private static final Map<Integer, String> PERMISSION_ACTION_KEYS = orderedPermissionActions();
 
     private LookupBuilderUi() {
@@ -113,10 +114,11 @@ public final class LookupBuilderUi {
 
         boolean allowSpatialScope = hasLookup;
         LookupFilterEditors.Host editorHost = LookupFilterEditors.Host.lookup(safeLabel, onBack);
+        UiScope.addDraft(screen, effectiveDraft, editorHost);
 
         screen.addButton(UiButton.of(
-                formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_USERS), compactCsvBadge(effectiveDraft.users())),
-                filterTooltip(Phrase.build(Phrase.UI_FIELD_USERS), effectiveDraft.users(), Phrase.build(Phrase.UI_MODE_ALL)),
+                formatCsvButtonLabel(Phrase.UI_FILTER_USERS, effectiveDraft.users()),
+                filterTooltip(Phrase.build(Phrase.UI_FIELD_PLAYERS_OR_CAUSES) + " (u:)", effectiveDraft.users(), Phrase.build(Phrase.UI_MODE_ALL)),
                 UiAction.callback((p, r) -> LookupFilterEditors.openUsersEditor(p, editorHost, effectiveDraft, null, null))));
 
         screen.addButton(UiButton.of(
@@ -132,23 +134,23 @@ public final class LookupBuilderUi {
         }
 
         screen.addButton(UiButton.of(
-                formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_ACTION), effectiveDraft.action()),
+                formatCsvButtonLabel(Phrase.UI_FILTER_ACTION, effectiveDraft.action()),
                 filterTooltip(Phrase.build(Phrase.UI_FIELD_ACTION), effectiveDraft.action(), Phrase.build(Phrase.UI_MODE_ALL)),
                 UiAction.callback((p, r) -> LookupFilterEditors.openActionEditor(p, editorHost, effectiveDraft))));
 
         screen.addButton(UiButton.of(
-                formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_INCLUDE), compactCsvBadge(effectiveDraft.include())),
+                formatCsvButtonLabel(Phrase.UI_FILTER_INCLUDE, effectiveDraft.include()),
                 filterTooltip(Phrase.build(Phrase.UI_FIELD_INCLUDE), effectiveDraft.include(), Phrase.build(Phrase.UI_MODE_ALL)),
                 UiAction.callback((p, r) -> LookupFilterEditors.openIncludeEditor(p, editorHost, effectiveDraft, null, null))));
 
         screen.addButton(UiButton.of(
-                formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_EXCLUDE), compactCsvBadge(effectiveDraft.exclude())),
+                formatCsvButtonLabel(Phrase.UI_FILTER_EXCLUDE, effectiveDraft.exclude()),
                 filterTooltip(Phrase.build(Phrase.UI_FIELD_EXCLUDE), effectiveDraft.exclude(), "-"),
                 UiAction.callback((p, r) -> LookupFilterEditors.openExcludeEditor(p, editorHost, effectiveDraft, null, null))));
 
         if (allowSpatialScope) {
             screen.addButton(UiButton.of(
-                    formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_COORDINATES), effectiveDraft.coordinates()),
+                    formatCoordinatesButtonLabel(effectiveDraft.coordinates()),
                     filterTooltip(Phrase.build(Phrase.UI_FIELD_COORDINATES), effectiveDraft.coordinates(), Phrase.build(Phrase.UI_ACTION_USE_CURRENT_POS)),
                     UiAction.callback((p, r) -> LookupFilterEditors.openCoordinatesEditor(p, editorHost, effectiveDraft, null, null))));
         }
@@ -160,7 +162,7 @@ public final class LookupBuilderUi {
 
         String outputSummary = describeOutputSummary(effectiveDraft);
         screen.addButton(UiButton.of(
-                formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_OUTPUT), compactOutputBadge(effectiveDraft)),
+                formatOutputButtonLabel(effectiveDraft),
                 filterTooltip(Phrase.build(Phrase.UI_FILTER_OUTPUT), outputSummary, Phrase.build(Phrase.UI_MODE_DETAIL)),
                 UiAction.callback((p, r) -> LookupFilterEditors.openOutputEditor(p, editorHost, effectiveDraft, null, null))));
 
@@ -190,7 +192,7 @@ public final class LookupBuilderUi {
 
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static UiBodyLine buildPreviewLine(String commandPreview) {
@@ -202,59 +204,63 @@ public final class LookupBuilderUi {
         String prefix = split >= 0 ? template.substring(0, split) : (template + " ");
         String suffix = (split >= 0 && split + 1 < template.length()) ? template.substring(split + 1) : null;
         UiInlineAction copySpan = UiInlineAction.of(
-                Color.WHITE + commandPreview,
+                Color.DARK_AQUA + commandPreview,
                 Color.GREY + Phrase.build(Phrase.UI_ACTION_COPY_COMMAND),
                 UiAction.suggestOrCopy(commandPreview));
         return UiBodyLine.of(
-                Color.DARK_AQUA + prefix,
+                Color.GREY + prefix,
                 null,
                 List.of(copySpan),
-                suffix == null || suffix.isEmpty() ? null : Color.DARK_AQUA + suffix);
+                suffix == null || suffix.isEmpty() ? null : Color.GREY + suffix);
     }
 
     static String formatToggleButtonLabel(String baseLabel, boolean enabled) {
         String state = Phrase.build(Phrase.UI_STATE_TOGGLE, enabled ? Selector.FIRST : Selector.SECOND);
-        String color = enabled ? Color.DARK_AQUA : Color.GREY;
-        int remaining = 16 - baseLabel.length() - 2;
-        if (remaining >= state.length()) {
-            return baseLabel + ": " + color + state;
-        }
-        return color + baseLabel + (enabled ? " •" : "");
+        String caption = LookupFilterEditors.truncateButton(baseLabel, Math.max(4, BUTTON_CONTENT_LENGTH - state.length()));
+        return formatValue(caption, state, 0, enabled ? Color.DARK_AQUA : Color.GREY);
     }
 
-    static String formatFilterButtonLabel(String baseLabel, String compactValue) {
-        if (compactValue == null || compactValue.isEmpty()) {
-            return baseLabel;
-        }
-        int remaining = 16 - baseLabel.length() - 2;
-        if (remaining >= 4) {
-            String shown = compactValue.length() <= remaining
-                    ? compactValue
-                    : compactValue.substring(0, remaining - 1) + "…";
-            return baseLabel + ": " + Color.DARK_AQUA + shown;
-        }
-        return Color.DARK_AQUA + baseLabel + " •";
+    static String formatCoordinatesButtonLabel(String coordinates) {
+        return coordinates == null || coordinates.isEmpty() ? Phrase.build(Phrase.UI_FILTER_COORDINATES)
+                : formatFilterButtonLabel("XYZ", coordinates);
     }
 
-    static String compactCsvBadge(String csv) {
-        if (csv == null || csv.trim().isEmpty()) {
-            return "";
+    static String formatFilterButtonLabel(String baseLabel, String value) {
+        return formatValue(baseLabel, value, 0, Color.DARK_AQUA);
+    }
+
+    static String formatCsvButtonLabel(Phrase field, String csv) {
+        String label = Phrase.build(field);
+        if (csv == null || csv.isEmpty()) {
+            return label;
         }
-        String[] parts = csv.split(",");
-        List<String> items = new ArrayList<>(parts.length);
-        for (String part : parts) {
-            String trimmed = part.trim();
-            if (!trimmed.isEmpty()) {
-                items.add(trimmed);
+        String first = "";
+        int count = 0;
+        for (String part : csv.split(",")) {
+            String value = part.trim();
+            if (value.isEmpty()) {
+                continue;
             }
+            if (count == 0) {
+                first = value;
+            }
+            count++;
         }
-        if (items.isEmpty()) {
-            return "";
-        }
-        return items.size() == 1 ? items.get(0) : "(" + items.size() + ")";
+        return count == 0 ? label : formatValue(label, first, count - 1, Color.DARK_AQUA);
     }
 
-    private static String compactOutputBadge(UiFilterDraft draft) {
+    private static String formatValue(String label, String value, int additional, String color) {
+        if (value == null || value.isEmpty()) {
+            return label;
+        }
+        String suffix = additional > 0 ? " +" + additional : "";
+        int available = BUTTON_CONTENT_LENGTH - suffix.length();
+        String caption = LookupFilterEditors.truncateButton(label, available - Math.min(4, value.length()));
+        String shown = LookupFilterEditors.truncateButton(value, available - caption.length());
+        return caption + ": " + color + shown + suffix;
+    }
+
+    private static String formatOutputButtonLabel(UiFilterDraft draft) {
         List<String> parts = new ArrayList<>(3);
         String mode = draft.viewMode().trim().toUpperCase(Locale.ROOT);
         if (LookupOutputMode.SUMMARY.name().equals(mode)) {
@@ -269,10 +275,8 @@ public final class LookupBuilderUi {
         if (draft.rows() > 0) {
             parts.add("rows:" + draft.rows());
         }
-        if (parts.isEmpty()) {
-            return "";
-        }
-        return parts.size() == 1 ? parts.get(0) : "(" + parts.size() + ")";
+        String label = Phrase.build(Phrase.UI_FILTER_OUTPUT);
+        return parts.isEmpty() ? label : formatValue(label, parts.get(0), parts.size() - 1, Color.DARK_AQUA);
     }
 
     private static String describeOutputSummary(UiFilterDraft draft) {
@@ -298,7 +302,12 @@ public final class LookupBuilderUi {
 
     static String filterTooltip(String fieldLabel, String currentValue, String emptyFallback) {
         String shown = (currentValue == null || currentValue.isEmpty()) ? emptyFallback : currentValue;
-        return Color.DARK_AQUA + fieldLabel + "\n" + Color.GREY + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + shown);
+        return Color.WHITE + fieldLabel + "\n" + currentValue(shown);
+    }
+
+    static String currentValue(String value) {
+        String color = "-".equals(value) ? Color.GREY : Color.DARK_AQUA;
+        return Color.GREY + Phrase.build(Phrase.UI_LABEL_CURRENT, color + value);
     }
 
     private static void submitDraft(Player player, String label, UiFilterDraft submitted, Runnable onBack) {
@@ -307,7 +316,7 @@ public final class LookupBuilderUi {
         boolean hasLookupPerm = player.hasPermission("coreprotect.lookup")
                 || (submitted.nearMode() && player.hasPermission("coreprotect.lookup.near"));
         try (UiContext.Scope ignored = UiContext.push(UiFlag.FORCE_UI)) {
-            StandardLookupRequest request = LookupCommand.prepareStandardLookup(player, label, hasLookupPerm, args, errors::add);
+            StandardLookupRequest request = LookupCommand.prepareStandardLookup(player, label, hasLookupPerm, args, errors::add, submitted);
             if (request == null) {
                 String errorBanner = errors.isEmpty()
                         ? Phrase.build(Phrase.INVALID_PARAMETER, "")
@@ -514,7 +523,7 @@ public final class LookupBuilderUi {
         StandardLookupRequest.Filters filters = request.filters;
 
         Integer[] radiusArr = scope != null ? scope.radius() : null;
-        String radius = formatRadius(scope, filters);
+        String radius = filters != null && filters.users.contains("#container") ? "" : formatRadius(scope);
 
         String users = "";
         if (filters != null && filters.users != null && !filters.users.isEmpty()) {
@@ -565,10 +574,12 @@ public final class LookupBuilderUi {
                 .viewMode(viewMode)
                 .rows(explicitRows >= LookupCommand.MIN_UI_ROWS && explicitRows <= LookupCommand.MAX_UI_ROWS ? explicitRows : 0)
                 .nearMode(request.origin == StandardLookupRequest.Origin.NEAR)
+                .area(scope)
+                .window(scope == null ? 0 : scope.startTime, scope == null ? 0 : scope.endTime > 0 ? scope.endTime : scope.capturedAt)
                 .build();
     }
 
-    private static String formatRadius(StandardLookupRequest.Scope scope, StandardLookupRequest.Filters filters) {
+    private static String formatRadius(StandardLookupRequest.Scope scope) {
         if (scope == null) {
             return "";
         }
@@ -577,20 +588,7 @@ public final class LookupBuilderUi {
             if (r.length >= 8 && r[7] != null && r[7] != 0) {
                 return "#worldedit";
             }
-            int rx = (int) Math.max(0L, ((long) r[2] - r[1]) / 2L);
-            int rz = (int) Math.max(0L, ((long) r[6] - r[5]) / 2L);
-            if (r[3] != null && r[4] != null) {
-                int ry = (int) Math.max(0L, ((long) r[4] - r[3]) / 2L);
-                if (rx == rz) {
-                    return rx + "x" + ry;
-                }
-                return rx + "x" + ry + "x" + rz;
-            }
-            if (rx == rz) {
-                return Integer.toString(rx);
-            }
-            int max = (r[0] != null && r[0] > 0) ? r[0] : Math.max(rx, rz);
-            return Integer.toString(max);
+            return formatDimensions(r);
         }
         if (scope.pendingWorldName != null && !scope.pendingWorldName.isEmpty()) {
             return "#" + scope.pendingWorldName;
@@ -602,10 +600,24 @@ public final class LookupBuilderUi {
             }
             return "#global";
         }
-        if (filters != null && filters.users != null && filters.users.contains("#global")) {
-            return "#global";
+        return "#global";
+    }
+
+    static String formatDimensions(Integer[] r) {
+        int rx = (int) Math.max(0L, ((long) r[2] - r[1]) / 2L);
+        int rz = (int) Math.max(0L, ((long) r[6] - r[5]) / 2L);
+        if (r[3] != null && r[4] != null) {
+            int ry = (int) Math.max(0L, ((long) r[4] - r[3]) / 2L);
+            if (rx == rz) {
+                return rx + "x" + ry;
+            }
+            return rx + "x" + ry + "x" + rz;
         }
-        return "";
+        if (rx == rz) {
+            return Integer.toString(rx);
+        }
+        int max = (r[0] != null && r[0] > 0) ? r[0] : Math.max(rx, rz);
+        return Integer.toString(max);
     }
 
     private static String formatTimeRange(long startTime, long endTime) {
@@ -642,7 +654,7 @@ public final class LookupBuilderUi {
         return out.length() == 0 ? "1s" : out.toString();
     }
 
-    private static String formatActionString(List<Integer> actions) {
+    static String formatActionString(List<Integer> actions) {
         if (actions == null || actions.isEmpty()) {
             return "";
         }
@@ -770,7 +782,7 @@ public final class LookupBuilderUi {
         return String.join(",", parts);
     }
 
-    private static String formatTargetToken(Object target) {
+    static String formatTargetToken(Object target) {
         if (target instanceof Material) {
             return ((Material) target).name().toLowerCase(Locale.ROOT);
         }

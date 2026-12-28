@@ -19,6 +19,7 @@ import net.coreprotect.command.ui.UiFilterDraft;
 import net.coreprotect.command.ui.UiFlag;
 import net.coreprotect.command.ui.UiNavigation;
 import net.coreprotect.command.ui.UiScreen;
+import net.coreprotect.command.ui.UiScope;
 import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.language.Phrase;
@@ -161,7 +162,10 @@ public class UndoCommand {
             screen.addBody(Color.WHITE + undoDescription);
         }
         screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_USERS) + ":", Color.WHITE + Chat.escapeComponentTags(users));
-        if (!timeRange.isEmpty()) {
+        if (expectedEntry != null && expectedEntry.target() != null) {
+            UiScope.addTarget(screen, expectedEntry.target(), false);
+        }
+        else if (!timeRange.isEmpty()) {
             screen.addRow(Color.GREY + Phrase.build(Phrase.UI_FIELD_TIME) + ":", Color.WHITE + Chat.escapeComponentTags(timeRange));
         }
         if (!draft.radius().isEmpty()) {
@@ -217,7 +221,7 @@ public class UndoCommand {
         })));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CANCEL), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static boolean isPreview(String[] savedArgs, SavedRollbackEntry entry) {

@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -30,6 +31,7 @@ import net.coreprotect.command.ui.UiContext;
 import net.coreprotect.command.ui.UiDeliveryMode;
 import net.coreprotect.command.ui.UiFilterDraft;
 import net.coreprotect.command.ui.UiFlag;
+import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.database.ContainerRollback;
@@ -42,6 +44,7 @@ import net.coreprotect.model.action.EntityActionFilter;
 import net.coreprotect.model.action.LookupActions;
 import net.coreprotect.model.lookup.StandardLookupRequest;
 import net.coreprotect.model.rollback.RollbackRowSnapshot;
+import net.coreprotect.model.rollback.RollbackTarget;
 import net.coreprotect.model.rollback.SavedOrigin;
 import net.coreprotect.model.rollback.SavedRollbackEntry;
 import net.coreprotect.services.CoreProtectRuntime;
@@ -93,11 +96,51 @@ public class RollbackRestoreCommand {
         }
     }
 
+    public static boolean supportsVisualPreview(List<Integer> actions, List<String> users) {
+        return !actions.contains(LookupActions.SIGN) && !actions.contains(LookupActions.CONTAINER)
+                && !actions.contains(LookupActions.INSPECT_CONTAINER) && !users.contains("#container");
+    }
+
     public static boolean validateForUi(CommandSender player, boolean permission, String[] args, Consumer<String> errorSink) {
         return validateAndPrepare(player, permission, args, null, 0, 0, null, errorSink) != null;
     }
 
     public static PreparedRollback validateAndPrepare(CommandSender player, boolean permission, String[] args, Location argLocation, long forceStart, long forceEnd, List<Object> savedRollback, Consumer<String> errorSink) {
+        SavedRollbackEntry savedEntry = savedRollback == null ? null : ConfigHandler.savedRollbackStore().entryFor(player, savedRollback);
+        RollbackTarget savedTarget = savedEntry == null ? null : savedEntry.target();
+        if (savedTarget == null && savedRollback != null && args != null && CommandParser.parseWorldEdit(args)) {
+            String message = Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.UI_NOTE_SCOPE_CHANGED);
+            if (errorSink == null) {
+                Chat.sendMessage(player, message);
+            }
+            else {
+                errorSink.accept(message);
+            }
+            return null;
+        }
+        if (savedTarget != null) {
+            if (savedEntry.isPreview() && args != null && args.length > 0 && CommandParser.parsePreview(args) == 0) {
+                permission &= player.hasPermission(isRestoreCommand(args[0]) ? "coreprotect.restore" : "coreprotect.rollback");
+            }
+            forceStart = savedTarget.scope.startTime;
+            forceEnd = savedTarget.scope.endTime;
+        }
+        return prepare(player, permission, args, argLocation, forceStart, forceEnd, savedRollback, savedEntry,
+                savedTarget == null ? null : savedTarget.scope, false, errorSink);
+    }
+
+    public static PreparedRollback prepareForUi(Player player, String[] args, UiFilterDraft draft, Consumer<String> errors) {
+        if (draft.inspection() != null && !LookupCommand.matchesInspection(player, draft, CommandParser.parseUsers(args))) {
+            errors.accept(Phrase.build(Phrase.UI_NOTE_SCOPE_CHANGED));
+            return null;
+        }
+        boolean restore = isRestoreCommand(args[0]);
+        return prepare(player, player.hasPermission(restore ? "coreprotect.restore" : "coreprotect.rollback"),
+                args, null, draft.startTime(), draft.endTime(), null, null, draft.area(), true, errors);
+    }
+
+    private static PreparedRollback prepare(CommandSender player, boolean permission, String[] args, Location argLocation, long forceStart,
+            long forceEnd, List<Object> savedRollback, SavedRollbackEntry savedEntry, StandardLookupRequest.Scope area, boolean ui, Consumer<String> errorSink) {
         boolean useDefaultChat = errorSink == null;
         Consumer<String> sink = useDefaultChat ? (msg -> Chat.sendMessage(player, msg)) : errorSink;
         if (args == null) {
@@ -130,10 +173,9 @@ public class RollbackRestoreCommand {
             return null;
         }
 
-        Location lo = (argLocation != null ? argLocation : CommandParser.parseLocation(player, args));
-        List<String> argUuids = new ArrayList<>();
+        Location lo = area != null ? area.location() : argLocation != null ? argLocation.clone() : CommandParser.parseLocation(player, args);
         List<String> argUsers = CommandParser.parseUsers(args);
-        Integer[] argRadius = CommandParser.parseRadius(args, player, lo);
+        Integer[] argRadius = area == null ? CommandParser.parseRadius(args, player, lo) : area.radius();
         int argNoisy = CommandParser.parseNoisy(args);
         ActionParser.ParseResult actionResult = CommandParser.parseActions(args, false);
         List<Integer> argAction = actionResult.getActions();
@@ -189,12 +231,18 @@ public class RollbackRestoreCommand {
             sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PREVIEW_IN_GAME));
             return null;
         }
-        if (preview > 0 && argAction.contains(LookupActions.SIGN)) {
-            sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.ACTION_NOT_SUPPORTED));
+        if (preview > 0 && !supportsVisualPreview(argAction, argUsers)) {
+            String message = argAction.contains(LookupActions.SIGN) ? Phrase.build(Phrase.ACTION_NOT_SUPPORTED)
+                    : Phrase.build(Phrase.PREVIEW_TRANSACTION, argAction.contains(LookupActions.ITEM) ? Selector.SECOND : Selector.FIRST);
+            sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + message);
             return null;
         }
         if (argAction.contains(-1)) {
             sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_ACTION));
+            return null;
+        }
+        if (area != null && (area.explicitWorldId != argWid || (argRadius != null && (lo == null || lo.getWorld() == null)))) {
+            sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_WORLD));
             return null;
         }
         if (worldedit && argRadius == null) {
@@ -224,7 +272,7 @@ public class RollbackRestoreCommand {
         int DEFAULT_RADIUS = Config.getGlobal().DEFAULT_RADIUS;
         boolean exactEntityContainer = argUsers.contains("#container")
                 && (savedRollback != null || LookupCommand.resolveContainerEntityId(player.getName()) != null);
-        if ((player instanceof Player || player instanceof BlockCommandSender) && argRadius == null && DEFAULT_RADIUS > 0 && !forceglobal && !argAction.contains(LookupActions.ITEM) && !argAction.contains(LookupActions.INSPECT_CONTAINER) && !exactEntityContainer) {
+        if (area == null && (player instanceof Player || player instanceof BlockCommandSender) && argRadius == null && DEFAULT_RADIUS > 0 && !forceglobal && !argAction.contains(LookupActions.ITEM) && !argAction.contains(LookupActions.INSPECT_CONTAINER) && !exactEntityContainer) {
             Location location = lo;
             int xmin = Util.clampCoordinate((long) location.getBlockX() - DEFAULT_RADIUS);
             int xmax = Util.clampCoordinate((long) location.getBlockX() + DEFAULT_RADIUS);
@@ -290,10 +338,6 @@ public class RollbackRestoreCommand {
                     sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.MISSING_ACTION_USER));
                     return null;
                 }
-                else if (preview > 0) {
-                    sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PREVIEW_TRANSACTION, !argAction.contains(LookupActions.ITEM) ? Selector.FIRST : Selector.SECOND));
-                    return null;
-                }
             }
             if (argAction.contains(LookupActions.SESSION) || (argAction.contains(LookupActions.ITEM) && !argAction.contains(LookupActions.CONTAINER)) || (!argAction.contains(LookupActions.BLOCK_BREAK) && !argAction.contains(LookupActions.BLOCK_PLACE) && !argAction.contains(LookupActions.ENTITY_KILL) && !argAction.contains(LookupActions.ENTITY_SPAWN) && !argAction.contains(LookupActions.CONTAINER) && !argAction.contains(LookupActions.SIGN))) {
                 sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.ACTION_NOT_SUPPORTED));
@@ -326,7 +370,6 @@ public class RollbackRestoreCommand {
             }
         }
 
-        SavedRollbackEntry savedEntry = savedRollback != null ? ConfigHandler.savedRollbackStore().entryFor(player, savedRollback) : null;
         RollbackRowSnapshot preResolvedSnapshot = savedEntry != null ? savedEntry.snapshot() : null;
         Integer resolvedContainerEntityId = savedEntry != null ? savedEntry.containerEntityId() : null;
         if (rollbackusers.contains("#container")) {
@@ -336,10 +379,6 @@ public class RollbackRestoreCommand {
             }
 
             if (savedRollback != null) {
-                if (preview > 0) {
-                    sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PREVIEW_TRANSACTION, Selector.FIRST));
-                    return null;
-                }
                 if (preResolvedSnapshot != null) {
                     if (preResolvedSnapshot.entityContainerRowIds().length > 0 && preResolvedSnapshot.containerRowIds().length == 0) {
                         if (resolvedContainerEntityId == null) {
@@ -364,29 +403,23 @@ public class RollbackRestoreCommand {
             else {
                 StandardLookupRequest.Scope container = LookupCommand.containerScope(player.getName());
                 if (container != null) {
-                    if (preview > 0) {
-                        sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.PREVIEW_TRANSACTION, Selector.FIRST));
+                    String containerWorldName = WorldUtils.getWorldName(container.worldId);
+                    World containerWorld = Bukkit.getServer().getWorld(containerWorldName);
+                    if (containerWorld == null) {
+                        sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.WORLD_NOT_FOUND, containerWorldName));
                         return null;
                     }
-                    else {
-                        String containerWorldName = WorldUtils.getWorldName(container.worldId);
-                        World containerWorld = Bukkit.getServer().getWorld(containerWorldName);
-                        if (containerWorld == null) {
-                            sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.WORLD_NOT_FOUND, containerWorldName));
-                            return null;
-                        }
-                        argAction.add(LookupActions.INSPECT_CONTAINER);
-                        argRadius = null;
-                        argWid = 0;
-                        lo = container.location();
-                        if (lo == null) {
-                            lo = new Location(containerWorld, container.x, container.y, container.z);
-                        }
-                        else {
-                            lo.setWorld(containerWorld);
-                        }
-                        resolvedContainerEntityId = LookupCommand.resolveContainerEntityId(player.getName());
+                    argAction.add(LookupActions.INSPECT_CONTAINER);
+                    argRadius = null;
+                    argWid = 0;
+                    lo = container.location();
+                    if (lo == null) {
+                        lo = new Location(containerWorld, container.x, container.y, container.z);
                     }
+                    else {
+                        lo.setWorld(containerWorld);
+                    }
+                    resolvedContainerEntityId = LookupCommand.resolveContainerEntityId(player.getName());
                 }
                 else {
                     sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_CONTAINER));
@@ -407,57 +440,47 @@ public class RollbackRestoreCommand {
 
         long unixtimestamp = (System.currentTimeMillis() / 1000L);
         long timeStart = unixtimestamp - startTime;
-        long timeEnd = endTime > 0 ? (unixtimestamp - endTime) : (preview == 1 ? unixtimestamp : 0);
-        if (forceStart > 0) {
+        long timeEnd = endTime > 0 ? (unixtimestamp - endTime) : (ui || preview == 1 ? unixtimestamp : 0);
+        if (forceStart > 0 || forceEnd > 0 || (savedEntry != null && savedEntry.target() != null)) {
             timeStart = forceStart;
             timeEnd = forceEnd;
         }
 
-        return new PreparedRollback(
-                args,
-                savedRollback,
-                finalAction,
-                argNoisy,
-                ts,
-                argUuids,
-                rollbackusers,
-                argBlocks,
-                argExclude,
-                argExcludeUsers,
-                lo,
-                argWid,
-                argRadius,
-                argAction,
-                argEntityActionFilter,
-                preview,
-                resolvedContainerEntityId,
-                timeStart,
-                timeEnd);
+        StandardLookupRequest.Filters filters = new StandardLookupRequest.Filters(rollbackusers, argBlocks, argExclude, argExcludeUsers,
+                argAction, argEntityActionFilter, List.of());
+        RollbackTarget target = new RollbackTarget(lo, argWid, argRadius, timeStart, timeEnd, filters, resolvedContainerEntityId);
+        if (savedEntry != null && savedEntry.target() != null && preview != 2 && !savedEntry.target().matches(target)) {
+            sink.accept(Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.ROLLBACK_ABORTED));
+            return null;
+        }
+        return new PreparedRollback(args, savedRollback, finalAction, argNoisy, ts, preview, target,
+                SavedOrigin.capture(player, ConfigHandler.savedRollbackStore().generation()));
     }
 
-    private static void executePreparedRollback(CommandSender player, Command command, PreparedRollback prepared, UiFlag capturedFlag) {
+    public static void executePreparedRollback(CommandSender player, Command command, PreparedRollback prepared, UiFlag capturedFlag) {
         try {
             final CommandSender player2 = player;
             final int finalAction = prepared.finalAction;
             final int noisy = prepared.noisy;
             final String rtime = prepared.timeString;
-            final List<String> uuidList = prepared.uuids;
-            final List<String> rollbackusers2 = prepared.rollbackUsers;
-            final List<Object> blist = prepared.restrictBlocks;
-            final Map<Object, Boolean> elist = prepared.excludeBlocks;
-            final List<String> euserlist = prepared.excludeUsers;
-            final Location locationFinal = prepared.location;
-            final int finalArgWid = prepared.worldId;
-            final Integer[] radius = prepared.radius;
-            final List<Integer> finalArgAction = prepared.actionList;
-            final EntityActionFilter finalEntityActionFilter = prepared.entityActionFilter;
-            final String[] finalArgs = prepared.args;
+            RollbackTarget target = prepared.target;
+            final List<String> uuidList = new ArrayList<>();
+            final List<String> rollbackusers2 = new ArrayList<>(target.filters.users);
+            final List<Object> blist = new ArrayList<>(target.filters.includedBlocks);
+            final Map<Object, Boolean> elist = new java.util.LinkedHashMap<>(target.filters.excludedBlocks);
+            final List<String> euserlist = new ArrayList<>(target.filters.excludedUsers);
+            final Location locationFinal = target.scope.location();
+            final int finalArgWid = target.scope.explicitWorldId;
+            final Integer[] radius = target.scope.radius();
+            final List<Integer> finalArgAction = new ArrayList<>(target.filters.actions);
+            final EntityActionFilter finalEntityActionFilter = target.filters.entityActions;
+            final String[] finalArgs = prepared.args.clone();
             final int finalPreview = prepared.preview;
-            final Integer finalContainerEntityId = prepared.containerEntityId;
-            final long finalTimeStart = prepared.timeStart;
-            final long finalTimeEnd = prepared.timeEnd;
+            final Integer finalContainerEntityId = target.containerEntityId;
+            final long finalTimeStart = target.scope.startTime;
+            final long finalTimeEnd = target.scope.endTime;
             final List<Object> savedRollback = prepared.savedRollback;
-            final SavedOrigin operationOrigin = SavedOrigin.capture(player, ConfigHandler.savedRollbackStore().generation());
+            final SavedOrigin operationOrigin = prepared.origin;
             final Util.SenderConnection senderConnection = Util.captureSenderConnection(player2);
 
             net.coreprotect.consumer.Consumer.OperationStartResult startResult = net.coreprotect.consumer.Consumer.claimRollback(player.getName(), finalPreview == 0);
@@ -482,10 +505,12 @@ public class RollbackRestoreCommand {
                 }
             };
 
+            long requestSeq = UiDeliveryMode.resolve(player, capturedFlag, false) == UiDeliveryMode.DIALOG
+                    ? UiTokenStore.nextRequestSeq((Player) player) : 0;
             class BasicThread2 implements Runnable {
                 @Override
                 public void run() {
-                    try (UiContext.Scope ignored = UiContext.push(capturedFlag)) {
+                    try (UiContext.Scope ignored = UiContext.push(capturedFlag, requestSeq)) {
                         LookupThrottle.Claim claim = LookupThrottle.acquire(player, 100);
                         if (claim == null) {
                             releaseRollback.run();
@@ -600,7 +625,7 @@ public class RollbackRestoreCommand {
                                     }
 
                                     RollbackRowSnapshot.Builder snapshotBuilder = finalPreview == 0 ? RollbackRowSnapshot.builder() : null;
-                                    Runnable releaseBeforeCompletion = () -> {
+                                    Supplier<SavedRollbackEntry> releaseBeforeCompletion = () -> {
                                         try {
                                             if (finalPreview < 2) {
                                                 List<Object> list = new ArrayList<>();
@@ -609,9 +634,10 @@ public class RollbackRestoreCommand {
                                                 list.add(finalArgs);
                                                 list.add(locationFinal);
                                                 RollbackRowSnapshot capturedSnapshot = snapshotBuilder != null ? snapshotBuilder.build() : null;
-                                                SavedRollbackEntry entry = new SavedRollbackEntry(list, operationOrigin, finalPreview == 1, capturedSnapshot, finalContainerEntityId);
-                                                ConfigHandler.savedRollbackStore().rememberIfCurrent(player2, entry, ConfigHandler.lastRollback);
+                                                SavedRollbackEntry entry = new SavedRollbackEntry(list, operationOrigin, finalPreview == 1, capturedSnapshot, finalContainerEntityId, target);
+                                                return ConfigHandler.savedRollbackStore().rememberIfCurrent(player2, entry, ConfigHandler.lastRollback) ? entry : null;
                                             }
+                                            return null;
                                         }
                                         finally {
                                             releaseRollback.run();
@@ -627,12 +653,7 @@ public class RollbackRestoreCommand {
                                         }
                                     }
                                     else {
-                                        if (replaySnapshot != null || snapshotBuilder != null) {
-                                            Rollback.performRollbackRestore(statement, player2, uuidList, rollbackusers2, rtime, blist, elist, euserlist, finalArgAction, finalEntityActionFilter, location, radius, finalTimeStart, finalTimeEnd, restrictWorld, false, verbose, action, finalPreview, admission, replaySnapshot, snapshotBuilder, releaseBeforeCompletion);
-                                        }
-                                        else {
-                                            Rollback.performRollbackRestore(statement, player2, uuidList, rollbackusers2, rtime, blist, elist, euserlist, finalArgAction, finalEntityActionFilter, location, radius, finalTimeStart, finalTimeEnd, restrictWorld, false, verbose, action, finalPreview, admission, null, null, releaseBeforeCompletion);
-                                        }
+                                        Rollback.performRollbackRestore(statement, player2, uuidList, rollbackusers2, rtime, blist, elist, euserlist, finalArgAction, finalEntityActionFilter, location, radius, finalTimeStart, finalTimeEnd, restrictWorld, false, verbose, action, finalPreview, admission, replaySnapshot, snapshotBuilder, releaseBeforeCompletion, finalContainerEntityId);
                                     }
                                 }
                                 else {
@@ -671,8 +692,13 @@ public class RollbackRestoreCommand {
         if (sender instanceof Player && UiDeliveryMode.resolve(sender, capturedFlag, false) == UiDeliveryMode.DIALOG) {
             Player player = (Player) sender;
             String label = resolveLabel(command, player);
+            long requestSeq = UiContext.requestSeq();
             Scheduler.executeEntityTask(CoreProtect.getInstance(), player, () -> {
                 if (!senderConnection.isConnected() || !CoreProtectRuntime.active().isReadyForCommand()) {
+                    return;
+                }
+                if (requestSeq > 0 && !UiTokenStore.isLatestRequest(player, requestSeq)) {
+                    Chat.sendMessage(player, fullMessage);
                     return;
                 }
                 try (UiContext.Scope ignored = UiContext.push(capturedFlag)) {
@@ -727,44 +753,38 @@ public class RollbackRestoreCommand {
         private final int finalAction;
         private final int noisy;
         private final String timeString;
-        private final List<String> uuids;
-        private final List<String> rollbackUsers;
-        private final List<Object> restrictBlocks;
-        private final Map<Object, Boolean> excludeBlocks;
-        private final List<String> excludeUsers;
-        private final Location location;
-        private final int worldId;
-        private final Integer[] radius;
-        private final List<Integer> actionList;
-        private final EntityActionFilter entityActionFilter;
         private final int preview;
-        private final Integer containerEntityId;
-        private final long timeStart;
-        private final long timeEnd;
+        private final RollbackTarget target;
+        private final SavedOrigin origin;
 
         private PreparedRollback(String[] args, List<Object> savedRollback, int finalAction, int noisy, String timeString,
-                List<String> uuids, List<String> rollbackUsers, List<Object> restrictBlocks, Map<Object, Boolean> excludeBlocks,
-                List<String> excludeUsers, Location location, int worldId, Integer[] radius, List<Integer> actionList,
-                EntityActionFilter entityActionFilter, int preview, Integer containerEntityId, long timeStart, long timeEnd) {
-            this.args = args;
+                int preview, RollbackTarget target, SavedOrigin origin) {
+            this.args = args.clone();
             this.savedRollback = savedRollback;
             this.finalAction = finalAction;
             this.noisy = noisy;
             this.timeString = timeString;
-            this.uuids = uuids;
-            this.rollbackUsers = rollbackUsers;
-            this.restrictBlocks = restrictBlocks;
-            this.excludeBlocks = excludeBlocks;
-            this.excludeUsers = excludeUsers;
-            this.location = location;
-            this.worldId = worldId;
-            this.radius = radius;
-            this.actionList = actionList;
-            this.entityActionFilter = entityActionFilter;
             this.preview = preview;
-            this.containerEntityId = containerEntityId;
-            this.timeStart = timeStart;
-            this.timeEnd = timeEnd;
+            this.target = target;
+            this.origin = origin;
+        }
+
+        public RollbackTarget target() {
+            return target;
+        }
+
+        public boolean revalidate(Player player, Consumer<String> errors) {
+            boolean permission = player.hasPermission(finalAction == 1 ? "coreprotect.restore" : "coreprotect.rollback");
+            PreparedRollback current = prepare(player, permission, args, null, target.scope.startTime, target.scope.endTime,
+                    null, null, target.scope, true, errors);
+            if (current == null) {
+                return false;
+            }
+            if (!origin.isCurrent(player, ConfigHandler.savedRollbackStore()) || !target.matches(current.target)) {
+                errors.accept(Phrase.build(Phrase.UI_NOTE_SCOPE_CHANGED));
+                return false;
+            }
+            return true;
         }
     }
 

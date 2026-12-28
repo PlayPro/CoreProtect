@@ -80,7 +80,7 @@ public final class TeleportUi {
 
         String compactCoords = coordTokens != null ? String.join(",", coordTokens) : safeCoords;
         screen.addButton(UiButton.of(
-                LookupBuilderUi.formatFilterButtonLabel(Phrase.build(Phrase.UI_FILTER_COORDINATES), compactCoords),
+                LookupBuilderUi.formatCoordinatesButtonLabel(compactCoords),
                 LookupBuilderUi.filterTooltip(Phrase.build(Phrase.UI_FILTER_COORDINATES), safeCoords, "-"),
                 UiAction.callback((p, r) -> openCoordinatesEditor(p, safeLabel, safeWorld, safeCoords, null))));
 
@@ -126,7 +126,7 @@ public final class TeleportUi {
         })));
 
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static boolean openWorldPicker(Player player, String label, String worldName, String coords, int page, String errorMessage) {
@@ -181,7 +181,7 @@ public final class TeleportUi {
 
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_BACK), null, UiButton.DEFAULT_EXIT_WIDTH, UiAction.callback((p, r) ->
                 open(p, label, worldName, coords, null))));
-        return PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static boolean openCoordinatesEditor(Player player, String label, String worldName, String coords, String errorMessage) {
@@ -238,7 +238,7 @@ public final class TeleportUi {
 
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_BACK), null, UiButton.DEFAULT_EXIT_WIDTH, UiAction.callback((p, r) ->
                 open(p, label, worldName, safeCoords, null))));
-        return PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static boolean openPlayerPicker(Player player, String label, String worldName, String coords, String query, int page, String errorMessage) {
@@ -299,7 +299,7 @@ public final class TeleportUi {
 
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_BACK), null, UiButton.DEFAULT_EXIT_WIDTH, UiAction.callback((p, r) ->
                 open(p, label, worldName, coords, null))));
-        return PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static void teleportToCoordinates(Player player, String label, String worldName, String rawCoords, boolean returnToCoordsOnError) {

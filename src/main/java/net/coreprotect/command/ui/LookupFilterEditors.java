@@ -30,7 +30,6 @@ import net.coreprotect.config.Config;
 import net.coreprotect.language.Phrase;
 import net.coreprotect.language.Selector;
 import net.coreprotect.model.action.LookupActions;
-import net.coreprotect.paper.PaperAdapter;
 import net.coreprotect.utility.Color;
 
 final class LookupFilterEditors {
@@ -122,14 +121,15 @@ final class LookupFilterEditors {
         UiScreen.Builder screen = UiScreen.builder(Phrase.build(Phrase.UI_FIELD_USERS))
                 .columns(3);
         appendErrorLines(screen, errorMessage);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + currentDisplay));
-        screen.addInput(UiInput.text(KEY_USERS, Phrase.build(Phrase.UI_FIELD_USERS), initUsers, 220, 256));
+        screen.addBody(LookupBuilderUi.currentValue(currentDisplay));
+        screen.addInput(UiInput.text(KEY_USERS, Phrase.build(Phrase.UI_FIELD_PLAYERS_OR_CAUSES) + " (Alice, #tnt)", initUsers, 260, 256));
 
-        screen.addButton(UiButton.of(Color.GREEN + Phrase.build(Phrase.UI_ACTION_APPLY), UiAction.callback((p, r) -> {
-            String raw = r.getText(KEY_USERS, initUsers);
+        Consumer<String> apply = raw -> {
             String normalized = LookupBuilderUi.normalizeUsers(raw);
-            host.reopenHub(p, draft.toBuilder().users(normalized).build());
-        })));
+            host.reopenHub(player, draft.toBuilder().users(normalized).build());
+        };
+        screen.addButton(UiButton.of(Color.GREEN + Phrase.build(Phrase.UI_ACTION_APPLY), UiAction.callback((p, r) ->
+                apply.accept(r.getText(KEY_USERS, initUsers)))));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLEAR), UiAction.callback((p, r) ->
                 host.reopenHub(p, draft.toBuilder().users("").build()))));
@@ -146,17 +146,17 @@ final class LookupFilterEditors {
         }
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_ONLINE_PLAYERS) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeUsers(r.getText(KEY_USERS, initUsers));
-            openOnlinePlayerPicker(p, live, 0,
-                    updated -> openUsersEditor(p, host, draft, updated, null),
-                    () -> openUsersEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_USERS, initUsers);
+            String live = LookupBuilderUi.normalizeUsers(input);
+            openOnlinePlayerPicker(p, live, 0, apply,
+                    () -> openUsersEditor(p, host, draft, input, null));
         })));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_COMMON_CAUSES) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeUsers(r.getText(KEY_USERS, initUsers));
-            openTokenPicker(p, Phrase.build(Phrase.UI_ACTION_COMMON_CAUSES), COMMON_CAUSES, live, 0,
-                    updated -> openUsersEditor(p, host, draft, updated, null),
-                    () -> openUsersEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_USERS, initUsers);
+            String live = LookupBuilderUi.normalizeUsers(input);
+            openTokenPicker(p, Phrase.build(Phrase.UI_ACTION_COMMON_CAUSES), COMMON_CAUSES, live, 0, apply,
+                    () -> openUsersEditor(p, host, draft, input, null));
         })));
 
         boolean canContainerHistory = host.mode() != Mode.LOOKUP
@@ -180,7 +180,7 @@ final class LookupFilterEditors {
         UiScreen.Builder screen = UiScreen.builder(Phrase.build(Phrase.UI_FIELD_TIME))
                 .columns(3);
         appendErrorLines(screen, errorMessage);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + currentDisplay));
+        screen.addBody(LookupBuilderUi.currentValue(currentDisplay));
         screen.addBody(Color.GREY + Phrase.build(Phrase.UI_NOTE_TIME_FORMAT));
         screen.addInput(UiInput.text(KEY_SINCE, Phrase.build(Phrase.UI_FIELD_TIME_SINCE), initSince, 180, 64));
         screen.addInput(UiInput.text(KEY_UNTIL, Phrase.build(Phrase.UI_FIELD_TIME_UNTIL), initUntil, 180, 64));
@@ -237,7 +237,7 @@ final class LookupFilterEditors {
         UiScreen.Builder screen = UiScreen.builder(Phrase.build(Phrase.UI_FIELD_RADIUS))
                 .columns(3);
         appendErrorLines(screen, errorMessage);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + currentDisplay));
+        screen.addBody(LookupBuilderUi.currentValue(currentDisplay));
         if (defaultRadius > 0) {
             screen.addBody(Color.GREY + Phrase.build(Phrase.UI_NOTE_DEFAULT_RADIUS, Integer.toString(defaultRadius)));
         }
@@ -269,7 +269,7 @@ final class LookupFilterEditors {
                 return;
             }
             if ("#worldedit".equals(lower) || "#we".equals(lower)) {
-                host.reopenHub(p, draft.toBuilder().radius("#worldedit").build());
+                host.reopenHub(p, draft.toBuilder().radius("#worldedit").area(null).build());
                 return;
             }
             if (radiusSpec.startsWith("#")) {
@@ -323,7 +323,7 @@ final class LookupFilterEditors {
                     ? Color.DARK_AQUA + "#worldedit"
                     : "#worldedit";
             screen.addButton(UiButton.of(weLabel, UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().radius("#worldedit").build()))));
+                    host.reopenHub(p, draft.toBuilder().radius("#worldedit").area(null).build()))));
         }
         else {
             int quickPreset = (maxRadius > 0 && maxRadius < 25) ? maxRadius : 25;
@@ -366,7 +366,7 @@ final class LookupFilterEditors {
                 .columns(3);
         appendErrorLines(screen, errorMessage);
         if (!existingWorld.isEmpty()) {
-            screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + "#" + existingWorld));
+            screen.addBody(LookupBuilderUi.currentValue("#" + existingWorld));
         }
         if (totalPages > 1) {
             screen.addBody(LookupResultUi.buildPaginationLine(safePage + 1, totalPages, (p, targetPage) ->
@@ -411,7 +411,7 @@ final class LookupFilterEditors {
         UiScreen.Builder screen = UiScreen.builder(Phrase.build(Phrase.UI_FIELD_COORDINATES))
                 .columns(3);
         appendErrorLines(screen, errorMessage);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + currentDisplay));
+        screen.addBody(LookupBuilderUi.currentValue(currentDisplay));
         screen.addBody(Color.GREY + Phrase.build(Phrase.UI_NOTE_COORDS_FORMAT));
         screen.addInput(UiInput.text(KEY_COORDINATES, Phrase.build(Phrase.UI_FIELD_COORDINATES), initCoords, 200, 64));
 
@@ -455,32 +455,16 @@ final class LookupFilterEditors {
 
         UiScreen.Builder screen = UiScreen.builder(Phrase.build(Phrase.UI_FIELD_ACTION))
                 .columns(3);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + currentDisplay));
+        screen.addBody(LookupBuilderUi.currentValue(currentDisplay));
 
         if (host.mode() != Mode.LOOKUP) {
-            String allLabel = currentAction.isEmpty() ? Color.DARK_AQUA + Phrase.build(Phrase.UI_MODE_ALL) : Phrase.build(Phrase.UI_MODE_ALL);
-            screen.addButton(UiButton.of(allLabel, UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().action("").build()))));
-
-            boolean blockActive = matchesAny(currentAction, "block", "+block", "-block");
-            screen.addButton(UiButton.of((blockActive ? Color.DARK_AQUA : "") + "block…", "block, +block, -block", UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, "block", List.of("block", "+block", "-block"), null))));
-
-            boolean containerActive = matchesAny(currentAction, "container", "+container", "-container");
-            screen.addButton(UiButton.of((containerActive ? Color.DARK_AQUA : "") + "container…", "container, +container, -container", UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, "container", List.of("container", "+container", "-container"), null))));
-
-            boolean inventoryActive = matchesAny(currentAction, "inventory", "+inventory", "-inventory");
-            String invNote = draft.users().isEmpty() ? Phrase.build(Phrase.MISSING_ACTION_USER) : null;
-            screen.addButton(UiButton.of((inventoryActive ? Color.DARK_AQUA : "") + "inventory…", "inventory, +inventory, -inventory", UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, "inventory", List.of("inventory", "+inventory", "-inventory"), invNote))));
-
-            for (String single : new String[] { "kill", "spawn", "sign" }) {
-                String singleLabel = single.equalsIgnoreCase(currentAction) ? Color.DARK_AQUA + single : single;
-                screen.addButton(UiButton.of(singleLabel, "a:" + single, UiAction.callback((p, r) ->
-                        host.reopenHub(p, draft.toBuilder().action(single).build()))));
+            addActionRow(screen, host, draft, "block", Phrase.UI_TOOLTIP_BLOCK);
+            addActionRow(screen, host, draft, "container", Phrase.UI_TOOLTIP_CONTAINER);
+            addActionRow(screen, host, draft, "inventory", Phrase.UI_TOOLTIP_INVENTORY);
+            for (String token : List.of("kill", "spawn", "sign")) {
+                addActionButton(screen, host, draft, token, "a:" + token);
             }
-
+            addActionButton(screen, host, draft, "", null);
             screen.exitButton(backToHubButton(host, draft));
             return showScreen(player, screen.build());
         }
@@ -498,73 +482,47 @@ final class LookupFilterEditors {
         boolean canUsername = player.hasPermission("coreprotect.lookup.username");
         boolean canSign = player.hasPermission("coreprotect.lookup.sign");
 
-        if (canBlock || draft.nearMode()) {
-            String allLabel = currentAction.isEmpty() ? Color.DARK_AQUA + Phrase.build(Phrase.UI_MODE_ALL) : Phrase.build(Phrase.UI_MODE_ALL);
-            screen.addButton(UiButton.of(allLabel, UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().action("").build()))));
-        }
-
         if (canBlock) {
-            boolean active = matchesAny(currentAction, "block", "+block", "-block");
-            screen.addButton(UiButton.of((active ? Color.DARK_AQUA : "") + "block…", "block, +block, -block", UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, "block", List.of("block", "+block", "-block"), null))));
+            addActionRow(screen, host, draft, "block", Phrase.UI_TOOLTIP_BLOCK);
         }
-
         if (canContainer) {
-            boolean active = matchesAny(currentAction, "container", "+container", "-container");
-            screen.addButton(UiButton.of((active ? Color.DARK_AQUA : "") + "container…", "container, +container, -container", UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, "container", List.of("container", "+container", "-container"), null))));
+            addActionRow(screen, host, draft, "container", Phrase.UI_TOOLTIP_CONTAINER);
         }
-
         if (canInventory) {
-            boolean active = matchesAny(currentAction, "inventory", "+inventory", "-inventory");
-            String note = draft.users().isEmpty() ? Phrase.build(Phrase.MISSING_ACTION_USER) : null;
-            screen.addButton(UiButton.of((active ? Color.DARK_AQUA : "") + "inventory…", "inventory, +inventory, -inventory", UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, "inventory", List.of("inventory", "+inventory", "-inventory"), note))));
+            addActionRow(screen, host, draft, "inventory", Phrase.UI_TOOLTIP_INVENTORY);
         }
-
         if (canItem) {
-            boolean active = matchesAny(currentAction, "item", "+item", "-item");
-            screen.addButton(UiButton.of((active ? Color.DARK_AQUA : "") + "item…", "item, +item, -item", UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, "item", List.of("item", "+item", "-item"), null))));
+            addActionRow(screen, host, draft, "item", Phrase.UI_TOOLTIP_ITEM);
         }
-
+        if (canBlock || draft.nearMode()) {
+            addActionButton(screen, host, draft, "", null);
+        }
         if (canClick) {
-            String clickLabel = "click".equalsIgnoreCase(currentAction) ? Color.DARK_AQUA + "click" : "click";
-            screen.addButton(UiButton.of(clickLabel, "a:click", UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().action("click").build()))));
+            addActionButton(screen, host, draft, "click", "a:click");
         }
 
         if (canKill && canSpawn) {
             boolean active = matchesAny(currentAction, "kill", "spawn", "kill,spawn");
             screen.addButton(UiButton.of((active ? Color.DARK_AQUA : "") + "kill / spawn…", "kill, spawn, kill,spawn", UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, "kill / spawn", List.of("kill", "spawn", "kill,spawn"), null))));
+                    openSimpleActionSubEditor(p, host, draft, "kill / spawn", List.of("kill", "spawn", "kill,spawn")))));
         }
         else if (canKill) {
-            String killLabel = "kill".equalsIgnoreCase(currentAction) ? Color.DARK_AQUA + "kill" : "kill";
-            screen.addButton(UiButton.of(killLabel, "a:kill", UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().action("kill").build()))));
+            addActionButton(screen, host, draft, "kill", "a:kill");
         }
         else if (canSpawn) {
-            String spawnLabel = "spawn".equalsIgnoreCase(currentAction) ? Color.DARK_AQUA + "spawn" : "spawn";
-            screen.addButton(UiButton.of(spawnLabel, "a:spawn", UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().action("spawn").build()))));
+            addActionButton(screen, host, draft, "spawn", "a:spawn");
         }
 
         if (canChat && canCommand) {
             boolean active = matchesAny(currentAction, "chat", "command", "chat,command");
             screen.addButton(UiButton.of((active ? Color.DARK_AQUA : "") + "chat / cmd…", "chat, command, chat,command", UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, "chat / command", List.of("chat", "command", "chat,command"), null))));
+                    openSimpleActionSubEditor(p, host, draft, "chat / command", List.of("chat", "command", "chat,command")))));
         }
         else if (canChat) {
-            String chatLabel = "chat".equalsIgnoreCase(currentAction) ? Color.DARK_AQUA + "chat" : "chat";
-            screen.addButton(UiButton.of(chatLabel, "a:chat", UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().action("chat").build()))));
+            addActionButton(screen, host, draft, "chat", "a:chat");
         }
         else if (canCommand) {
-            String cmdLabel = "command".equalsIgnoreCase(currentAction) ? Color.DARK_AQUA + "command" : "command";
-            screen.addButton(UiButton.of(cmdLabel, "a:command", UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().action("command").build()))));
+            addActionButton(screen, host, draft, "command", "a:command");
         }
 
         List<String> otherActions = new ArrayList<>();
@@ -581,9 +539,7 @@ final class LookupFilterEditors {
         }
         if (otherActions.size() == 1) {
             String single = otherActions.get(0);
-            String singleLabel = single.equalsIgnoreCase(currentAction) ? Color.DARK_AQUA + single : single;
-            screen.addButton(UiButton.of(singleLabel, "a:" + single, UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().action(single).build()))));
+            addActionButton(screen, host, draft, single, "a:" + single);
         }
         else if (otherActions.size() > 1) {
             boolean active = false;
@@ -595,7 +551,7 @@ final class LookupFilterEditors {
             }
             String otherTitle = Phrase.build(Phrase.UI_ACTION_OTHER);
             screen.addButton(UiButton.of((active ? Color.DARK_AQUA : "") + otherTitle + "…", String.join(", ", otherActions), UiAction.callback((p, r) ->
-                    openSimpleActionSubEditor(p, host, draft, otherTitle, otherActions, null))));
+                    openSimpleActionSubEditor(p, host, draft, otherTitle, otherActions))));
         }
 
         if (canBlock) {
@@ -626,9 +582,25 @@ final class LookupFilterEditors {
         return showScreen(player, screen.build());
     }
 
+    private static void addActionRow(UiScreen.Builder screen, Host host, UiFilterDraft draft, String family, Phrase tooltip) {
+        String note = "inventory".equals(family) && draft.users().isEmpty() ? "\n" + Phrase.build(Phrase.MISSING_ACTION_USER) : "";
+        addActionButton(screen, host, draft, family, Phrase.build(tooltip, Selector.FIRST) + note);
+        addActionButton(screen, host, draft, "+" + family, Phrase.build(tooltip, Selector.SECOND) + note);
+        addActionButton(screen, host, draft, "-" + family, Phrase.build(tooltip, Selector.THIRD) + note);
+    }
+
+    private static void addActionButton(UiScreen.Builder screen, Host host, UiFilterDraft draft, String token, String tooltip) {
+        String label = token.isEmpty() ? Phrase.build(Phrase.UI_MODE_ALL) : token;
+        if (token.equalsIgnoreCase(draft.action().trim())) {
+            label = Color.DARK_AQUA + label + " ✓";
+        }
+        screen.addButton(UiButton.of(label, tooltip, UiAction.callback((p, r) ->
+                host.reopenHub(p, draft.toBuilder().action(token).build()))));
+    }
+
     private static boolean openWorldFamilyCombiner(Player player, Host host, UiFilterDraft draft, List<String> allowedTokens, String currentCsv) {
         UiForm.Builder form = UiForm.builder(Phrase.build(Phrase.UI_FIELD_ACTION) + " - " + Phrase.build(Phrase.UI_ACTION_MULTI_ACTION));
-        form.addIntro(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + (currentCsv.isEmpty() ? Phrase.build(Phrase.UI_MODE_ALL) : currentCsv)));
+        form.addIntro(LookupBuilderUi.currentValue(currentCsv.isEmpty() ? Phrase.build(Phrase.UI_MODE_ALL) : currentCsv));
         for (String token : allowedTokens) {
             form.addInput(UiInput.bool(actionInputKey(token), token, containsCsvToken(currentCsv, token)));
         }
@@ -655,7 +627,7 @@ final class LookupFilterEditors {
             }
             host.reopenHub(p, draft.toBuilder().action(String.join(",", chosen)).build());
         });
-        return PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.showUiForm(player, form.build());
+        return UiNavigation.show(player, form.build());
     }
 
     private static String actionInputKey(String token) {
@@ -668,18 +640,13 @@ final class LookupFilterEditors {
         return token;
     }
 
-    private static boolean openSimpleActionSubEditor(Player player, Host host, UiFilterDraft draft, String subtitle, List<String> actions, String note) {
+    private static boolean openSimpleActionSubEditor(Player player, Host host, UiFilterDraft draft, String subtitle, List<String> actions) {
         String current = draft.action().trim();
         UiScreen.Builder screen = UiScreen.builder(Phrase.build(Phrase.UI_FIELD_ACTION) + " - " + subtitle)
                 .columns(3);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + (current.isEmpty() ? Phrase.build(Phrase.UI_MODE_ALL) : current)));
-        if (note != null && !note.isEmpty()) {
-            screen.addBody(Color.GREY + note);
-        }
+        screen.addBody(LookupBuilderUi.currentValue(current.isEmpty() ? Phrase.build(Phrase.UI_MODE_ALL) : current));
         for (String opt : actions) {
-            String btnLabel = opt.equalsIgnoreCase(current) ? Color.DARK_AQUA + opt : opt;
-            screen.addButton(UiButton.of(btnLabel, "a:" + opt, UiAction.callback((p, r) ->
-                    host.reopenHub(p, draft.toBuilder().action(opt).build()))));
+            addActionButton(screen, host, draft, opt, "a:" + opt);
         }
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_BACK), null, UiButton.DEFAULT_EXIT_WIDTH, UiAction.callback((p, r) ->
                 openActionEditor(p, host, draft))));
@@ -693,25 +660,27 @@ final class LookupFilterEditors {
         UiScreen.Builder screen = UiScreen.builder(Phrase.build(Phrase.UI_FIELD_INCLUDE))
                 .columns(3);
         appendErrorLines(screen, errorMessage);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + currentDisplay));
+        screen.addBody(LookupBuilderUi.currentValue(currentDisplay));
         screen.addInput(UiInput.text(KEY_INCLUDE, Phrase.build(Phrase.UI_FIELD_INCLUDE), initInclude, 220, 256));
 
-        screen.addButton(UiButton.of(Color.GREEN + Phrase.build(Phrase.UI_ACTION_APPLY), UiAction.callback((p, r) -> {
-            String normalized = LookupBuilderUi.normalizeInclude(r.getText(KEY_INCLUDE, initInclude));
+        Consumer<String> apply = raw -> {
+            String normalized = LookupBuilderUi.normalizeInclude(raw);
             if (normalized.isEmpty()) {
-                host.reopenHub(p, draft.toBuilder().include("").build());
+                host.reopenHub(player, draft.toBuilder().include("").build());
                 return;
             }
             List<Integer> actionList = parseActionList(draft.action(), host.mode() == Mode.LOOKUP);
             List<String> errors = new ArrayList<>();
-            List<Object> parsed = MaterialParser.parseRestricted(p, new String[] { "lookup", "i:" + normalized }, actionList, errors::add);
+            List<Object> parsed = MaterialParser.parseRestricted(player, new String[] { "lookup", "i:" + normalized }, actionList, errors::add);
             if (parsed == null) {
                 String err = errors.isEmpty() ? Phrase.build(Phrase.INVALID_INCLUDE, normalized) : String.join("\n", errors);
-                openIncludeEditor(p, host, draft, normalized, err);
+                openIncludeEditor(player, host, draft, normalized, err);
                 return;
             }
-            host.reopenHub(p, draft.toBuilder().include(normalized).build());
-        })));
+            host.reopenHub(player, draft.toBuilder().include(normalized).build());
+        };
+        screen.addButton(UiButton.of(Color.GREEN + Phrase.build(Phrase.UI_ACTION_APPLY), UiAction.callback((p, r) ->
+                apply.accept(r.getText(KEY_INCLUDE, initInclude)))));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLEAR), UiAction.callback((p, r) ->
                 host.reopenHub(p, draft.toBuilder().include("").build()))));
@@ -726,24 +695,24 @@ final class LookupFilterEditors {
         }
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_MATERIALS) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeInclude(r.getText(KEY_INCLUDE, initInclude));
-            openSearchableTokenPicker(p, Phrase.build(Phrase.UI_ACTION_MATERIALS), availableMaterials(), "", live, 0,
-                    updated -> openIncludeEditor(p, host, draft, updated, null),
-                    () -> openIncludeEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_INCLUDE, initInclude);
+            String live = LookupBuilderUi.normalizeInclude(input);
+            openSearchableTokenPicker(p, Phrase.build(Phrase.UI_ACTION_MATERIALS), availableMaterials(), "", live, 0, apply,
+                    () -> openIncludeEditor(p, host, draft, input, null));
         })));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_ENTITIES) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeInclude(r.getText(KEY_INCLUDE, initInclude));
-            openSearchableTokenPicker(p, Phrase.build(Phrase.UI_ACTION_ENTITIES), availableEntities(), "", live, 0,
-                    updated -> openIncludeEditor(p, host, draft, updated, null),
-                    () -> openIncludeEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_INCLUDE, initInclude);
+            String live = LookupBuilderUi.normalizeInclude(input);
+            openSearchableTokenPicker(p, Phrase.build(Phrase.UI_ACTION_ENTITIES), availableEntities(), "", live, 0, apply,
+                    () -> openIncludeEditor(p, host, draft, input, null));
         })));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_BLOCK_TAGS) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeInclude(r.getText(KEY_INCLUDE, initInclude));
-            openTokenPicker(p, Phrase.build(Phrase.UI_ACTION_BLOCK_TAGS), availableBlockTags(), live, 0,
-                    updated -> openIncludeEditor(p, host, draft, updated, null),
-                    () -> openIncludeEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_INCLUDE, initInclude);
+            String live = LookupBuilderUi.normalizeInclude(input);
+            openTokenPicker(p, Phrase.build(Phrase.UI_ACTION_BLOCK_TAGS), availableBlockTags(), live, 0, apply,
+                    () -> openIncludeEditor(p, host, draft, input, null));
         })));
 
         screen.exitButton(backToHubButton(host, draft));
@@ -757,25 +726,27 @@ final class LookupFilterEditors {
         UiScreen.Builder screen = UiScreen.builder(Phrase.build(Phrase.UI_FIELD_EXCLUDE))
                 .columns(3);
         appendErrorLines(screen, errorMessage);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + currentDisplay));
+        screen.addBody(LookupBuilderUi.currentValue(currentDisplay));
         screen.addInput(UiInput.text(KEY_EXCLUDE, Phrase.build(Phrase.UI_FIELD_EXCLUDE), initExclude, 220, 256));
 
-        screen.addButton(UiButton.of(Color.GREEN + Phrase.build(Phrase.UI_ACTION_APPLY), UiAction.callback((p, r) -> {
-            String normalized = LookupBuilderUi.normalizeExclude(r.getText(KEY_EXCLUDE, initExclude));
+        Consumer<String> apply = raw -> {
+            String normalized = LookupBuilderUi.normalizeExclude(raw);
             if (normalized.isEmpty()) {
-                host.reopenHub(p, draft.toBuilder().exclude("").build());
+                host.reopenHub(player, draft.toBuilder().exclude("").build());
                 return;
             }
             List<Integer> actionList = parseActionList(draft.action(), host.mode() == Mode.LOOKUP);
             List<String> errors = new ArrayList<>();
-            Map<Object, Boolean> parsed = MaterialParser.parseExcluded(p, new String[] { "lookup", "e:" + normalized }, actionList, errors::add);
+            Map<Object, Boolean> parsed = MaterialParser.parseExcluded(player, new String[] { "lookup", "e:" + normalized }, actionList, errors::add);
             if (parsed == null) {
                 String err = errors.isEmpty() ? Phrase.build(Phrase.INVALID_INCLUDE, normalized) : String.join("\n", errors);
-                openExcludeEditor(p, host, draft, normalized, err);
+                openExcludeEditor(player, host, draft, normalized, err);
                 return;
             }
-            host.reopenHub(p, draft.toBuilder().exclude(normalized).build());
-        })));
+            host.reopenHub(player, draft.toBuilder().exclude(normalized).build());
+        };
+        screen.addButton(UiButton.of(Color.GREEN + Phrase.build(Phrase.UI_ACTION_APPLY), UiAction.callback((p, r) ->
+                apply.accept(r.getText(KEY_EXCLUDE, initExclude)))));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLEAR), UiAction.callback((p, r) ->
                 host.reopenHub(p, draft.toBuilder().exclude("").build()))));
@@ -790,38 +761,38 @@ final class LookupFilterEditors {
         }
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_MATERIALS) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeExclude(r.getText(KEY_EXCLUDE, initExclude));
-            openSearchableTokenPicker(p, Phrase.build(Phrase.UI_ACTION_MATERIALS), availableMaterials(), "", live, 0,
-                    updated -> openExcludeEditor(p, host, draft, updated, null),
-                    () -> openExcludeEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_EXCLUDE, initExclude);
+            String live = LookupBuilderUi.normalizeExclude(input);
+            openSearchableTokenPicker(p, Phrase.build(Phrase.UI_ACTION_MATERIALS), availableMaterials(), "", live, 0, apply,
+                    () -> openExcludeEditor(p, host, draft, input, null));
         })));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_ENTITIES) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeExclude(r.getText(KEY_EXCLUDE, initExclude));
-            openSearchableTokenPicker(p, Phrase.build(Phrase.UI_ACTION_ENTITIES), availableEntities(), "", live, 0,
-                    updated -> openExcludeEditor(p, host, draft, updated, null),
-                    () -> openExcludeEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_EXCLUDE, initExclude);
+            String live = LookupBuilderUi.normalizeExclude(input);
+            openSearchableTokenPicker(p, Phrase.build(Phrase.UI_ACTION_ENTITIES), availableEntities(), "", live, 0, apply,
+                    () -> openExcludeEditor(p, host, draft, input, null));
         })));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_BLOCK_TAGS) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeExclude(r.getText(KEY_EXCLUDE, initExclude));
-            openTokenPicker(p, Phrase.build(Phrase.UI_ACTION_BLOCK_TAGS), availableBlockTags(), live, 0,
-                    updated -> openExcludeEditor(p, host, draft, updated, null),
-                    () -> openExcludeEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_EXCLUDE, initExclude);
+            String live = LookupBuilderUi.normalizeExclude(input);
+            openTokenPicker(p, Phrase.build(Phrase.UI_ACTION_BLOCK_TAGS), availableBlockTags(), live, 0, apply,
+                    () -> openExcludeEditor(p, host, draft, input, null));
         })));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_ONLINE_PLAYERS) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeExclude(r.getText(KEY_EXCLUDE, initExclude));
-            openOnlinePlayerPicker(p, live, 0,
-                    updated -> openExcludeEditor(p, host, draft, updated, null),
-                    () -> openExcludeEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_EXCLUDE, initExclude);
+            String live = LookupBuilderUi.normalizeExclude(input);
+            openOnlinePlayerPicker(p, live, 0, apply,
+                    () -> openExcludeEditor(p, host, draft, input, null));
         })));
 
         screen.addButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_COMMON_CAUSES) + "…", UiAction.callback((p, r) -> {
-            String live = LookupBuilderUi.normalizeExclude(r.getText(KEY_EXCLUDE, initExclude));
-            openTokenPicker(p, Phrase.build(Phrase.UI_ACTION_COMMON_CAUSES), COMMON_CAUSES, live, 0,
-                    updated -> openExcludeEditor(p, host, draft, updated, null),
-                    () -> openExcludeEditor(p, host, draft, live, null));
+            String input = r.getText(KEY_EXCLUDE, initExclude);
+            String live = LookupBuilderUi.normalizeExclude(input);
+            openTokenPicker(p, Phrase.build(Phrase.UI_ACTION_COMMON_CAUSES), COMMON_CAUSES, live, 0, apply,
+                    () -> openExcludeEditor(p, host, draft, input, null));
         })));
 
         screen.exitButton(backToHubButton(host, draft));
@@ -848,7 +819,7 @@ final class LookupFilterEditors {
         UiScreen.Builder screen = UiScreen.builder(Phrase.build(Phrase.UI_FIELD_FILTER))
                 .columns(quickActions.isEmpty() ? 2 : 3);
         appendErrorLines(screen, errorMessage);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + currentDisplay));
+        screen.addBody(LookupBuilderUi.currentValue(currentDisplay));
         screen.addBody(Color.GREY + Phrase.build(Phrase.UI_NOTE_FILTER_ACTIONS, Integer.toString(MessageFilterParser.MINIMUM_FILTER_CODE_POINTS)));
         screen.addInput(UiInput.text(KEY_FILTER, Phrase.build(Phrase.UI_FIELD_FILTER), initFilter, 220, 256));
 
@@ -958,7 +929,7 @@ final class LookupFilterEditors {
                 })
                 .build();
 
-        return PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.showUiForm(player, form);
+        return UiNavigation.show(player, form);
     }
 
     private static boolean openOnlinePlayerPicker(Player player, String currentCsv, int page, Consumer<String> onDone, Runnable onCancel) {
@@ -988,7 +959,7 @@ final class LookupFilterEditors {
 
         UiScreen.Builder screen = UiScreen.builder(title)
                 .columns(3);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + (currentCsv.isEmpty() ? "-" : currentCsv)));
+        screen.addBody(LookupBuilderUi.currentValue(currentCsv.isEmpty() ? "-" : currentCsv));
         if (totalPages > 1) {
             screen.addBody(LookupResultUi.buildPaginationLine(safePage + 1, totalPages, (p, targetPage) ->
                     openTokenPicker(p, title, tokens, currentCsv, targetPage - 1, onDone, onCancel)));
@@ -997,8 +968,8 @@ final class LookupFilterEditors {
         for (int i = start; i < end; i++) {
             String token = tokens.get(i);
             boolean active = containsCsvToken(currentCsv, token);
-            String display = truncateButton(token, 15);
-            String btnLabel = active ? Color.DARK_AQUA + display : display;
+            String display = truncateButton(token, active ? 13 : 15);
+            String btnLabel = active ? Color.DARK_AQUA + display + " ✓" : display;
             String tooltip = display.equals(token) ? null : token;
             screen.addButton(UiButton.of(btnLabel, tooltip, UiAction.callback((p, r) -> {
                 String updated = toggleCsvToken(currentCsv, token);
@@ -1032,7 +1003,7 @@ final class LookupFilterEditors {
 
         UiScreen.Builder screen = UiScreen.builder(title)
                 .columns(3);
-        screen.addBody(Color.DARK_AQUA + Phrase.build(Phrase.UI_LABEL_CURRENT, Color.WHITE + (currentCsv.isEmpty() ? "-" : currentCsv)));
+        screen.addBody(LookupBuilderUi.currentValue(currentCsv.isEmpty() ? "-" : currentCsv));
         if (matches.isEmpty()) {
             screen.addBody(Color.GREY + Phrase.build(Phrase.NO_RESULTS));
         }
@@ -1057,8 +1028,8 @@ final class LookupFilterEditors {
         for (int i = start; i < end; i++) {
             String token = matches.get(i);
             boolean active = containsCsvToken(currentCsv, token);
-            String display = truncateButton(token, 15);
-            String btnLabel = active ? Color.DARK_AQUA + display : display;
+            String display = truncateButton(token, active ? 13 : 15);
+            String btnLabel = active ? Color.DARK_AQUA + display + " ✓" : display;
             String tooltip = display.equals(token) ? null : token;
             screen.addButton(UiButton.of(btnLabel, tooltip, UiAction.callback((p, r) -> {
                 String updated = toggleCsvToken(currentCsv, token);
@@ -1312,10 +1283,13 @@ final class LookupFilterEditors {
     }
 
     static String truncateButton(String text, int maxLen) {
-        if (text == null || text.length() <= maxLen) {
-            return text == null ? "" : text;
+        if (text == null || maxLen < 1) {
+            return "";
         }
-        return text.substring(0, maxLen - 1) + "…";
+        if (text.length() <= maxLen || text.codePointCount(0, text.length()) <= maxLen) {
+            return text;
+        }
+        return text.substring(0, text.offsetByCodePoints(0, maxLen - 1)) + "…";
     }
 
     private static void appendErrorLines(UiScreen.Builder screen, String errorMessage) {
@@ -1336,6 +1310,6 @@ final class LookupFilterEditors {
     }
 
     private static boolean showScreen(Player player, UiScreen screen) {
-        return PaperAdapter.ADAPTER != null && PaperAdapter.ADAPTER.showUiScreen(player, screen);
+        return UiNavigation.show(player, screen);
     }
 }

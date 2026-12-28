@@ -56,6 +56,7 @@ public class ReloadCommand {
             UiFlag capturedFlag = UiContext.current();
             boolean deliverUiCompletion = player instanceof Player && UiDeliveryMode.resolve(player, capturedFlag, false) == UiDeliveryMode.DIALOG;
             Util.SenderConnection senderConnection = deliverUiCompletion ? Util.captureSenderConnection((Player) player) : null;
+            long requestSeq = deliverUiCompletion ? UiTokenStore.nextRequestSeq((Player) player) : 0;
             try {
                 new Thread(() -> {
                     try (UiContext.Scope ignored = UiContext.push(capturedFlag)) {
@@ -65,7 +66,7 @@ public class ReloadCommand {
                             if (plugin != null && plugin.isEnabled()) {
                                 Player targetPlayer = (Player) player;
                                 Scheduler.executeEntityTask(plugin, targetPlayer, () -> {
-                                    if (!senderConnection.isConnected()) {
+                                    if (!senderConnection.isConnected() || !UiTokenStore.isLatestRequest(targetPlayer, requestSeq)) {
                                         return;
                                     }
                                     try (UiContext.Scope uiScope = UiContext.push(capturedFlag)) {
@@ -151,7 +152,7 @@ public class ReloadCommand {
         })));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CANCEL), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static boolean showReloadComplete(Player player, String label, boolean reloaded) {
@@ -177,7 +178,7 @@ public class ReloadCommand {
                     }
                 })));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static boolean checkReloadGuards(CommandSender player) {

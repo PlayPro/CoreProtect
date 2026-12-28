@@ -46,7 +46,7 @@ public final class StandardLookupRequest {
 
     public StandardLookupRequest forSession(int resolvedWorldId) {
         Scope resolvedScope = new Scope(scope.location, scope.x, scope.y, scope.z, scope.worldId, resolvedWorldId, null,
-                scope.startTime, scope.endTime, scope.radius);
+                scope.startTime, scope.endTime, scope.radius, scope.capturedAt);
         LookupOutputMode savedMode = outputMode == LookupOutputMode.COUNT ? LookupOutputMode.DETAIL : outputMode;
         return new StandardLookupRequest(filters, resolvedScope, page, pageSize, savedMode, rollbackState, origin, requiresLookupPermission);
     }
@@ -89,9 +89,15 @@ public final class StandardLookupRequest {
         public final String pendingWorldName;
         public final long startTime;
         public final long endTime;
+        public final long capturedAt;
         private final Integer[] radius;
         public Scope(Location location, int x, int y, int z, int worldId, int explicitWorldId, String pendingWorldName,
                 long startTime, long endTime, Integer[] radius) {
+            this(location, x, y, z, worldId, explicitWorldId, pendingWorldName, startTime, endTime, radius, System.currentTimeMillis() / 1000L);
+        }
+
+        public Scope(Location location, int x, int y, int z, int worldId, int explicitWorldId, String pendingWorldName,
+                long startTime, long endTime, Integer[] radius, long capturedAt) {
             this.location = location == null ? null : location.clone();
             this.x = x;
             this.y = y;
@@ -101,6 +107,7 @@ public final class StandardLookupRequest {
             this.pendingWorldName = pendingWorldName;
             this.startTime = startTime;
             this.endTime = endTime;
+            this.capturedAt = capturedAt;
             this.radius = radius == null ? null : radius.clone();
         }
 

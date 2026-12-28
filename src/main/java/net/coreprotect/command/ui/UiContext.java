@@ -5,31 +5,44 @@ import java.util.Deque;
 
 public final class UiContext {
 
-    private static final ThreadLocal<Deque<UiFlag>> STACK = ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<Deque<Scope>> STACK = ThreadLocal.withInitial(ArrayDeque::new);
 
     private UiContext() {
     }
 
     public static UiFlag current() {
-        Deque<UiFlag> deque = STACK.get();
-        UiFlag top = deque.peek();
-        return top != null ? top : UiFlag.DEFAULT;
+        Deque<Scope> deque = STACK.get();
+        Scope top = deque.peek();
+        return top != null ? top.flag : UiFlag.DEFAULT;
+    }
+
+    public static long requestSeq() {
+        Scope top = STACK.get().peek();
+        return top != null ? top.requestSeq : 0;
     }
 
     public static Scope push(UiFlag flag) {
-        UiFlag resolved = flag == null ? UiFlag.DEFAULT : flag;
-        Deque<UiFlag> deque = STACK.get();
-        deque.push(resolved);
-        return new Scope(deque);
+        return push(flag, requestSeq());
+    }
+
+    public static Scope push(UiFlag flag, long requestSeq) {
+        Deque<Scope> deque = STACK.get();
+        Scope scope = new Scope(deque, flag == null ? UiFlag.DEFAULT : flag, requestSeq);
+        deque.push(scope);
+        return scope;
     }
 
     public static final class Scope implements AutoCloseable {
 
-        private final Deque<UiFlag> deque;
+        private final Deque<Scope> deque;
+        private final UiFlag flag;
+        private final long requestSeq;
         private boolean closed;
 
-        private Scope(Deque<UiFlag> deque) {
+        private Scope(Deque<Scope> deque, UiFlag flag, long requestSeq) {
             this.deque = deque;
+            this.flag = flag;
+            this.requestSeq = requestSeq;
         }
 
         @Override

@@ -8,17 +8,27 @@ public final class SavedRollbackEntry {
     private final boolean preview;
     private final RollbackRowSnapshot snapshot;
     private final Integer containerEntityId;
+    private final RollbackTarget target;
 
     public SavedRollbackEntry(List<Object> compatList, SavedOrigin origin, boolean preview, RollbackRowSnapshot snapshot) {
         this(compatList, origin, preview, snapshot, null);
     }
 
     public SavedRollbackEntry(List<Object> compatList, SavedOrigin origin, boolean preview, RollbackRowSnapshot snapshot, Integer containerEntityId) {
+        this(compatList, origin, preview, snapshot, containerEntityId, null);
+    }
+
+    public SavedRollbackEntry(List<Object> compatList, SavedOrigin origin, boolean preview, RollbackRowSnapshot snapshot, Integer containerEntityId, RollbackTarget target) {
         this.compatList = compatList;
         this.origin = origin;
         this.preview = preview;
         this.snapshot = snapshot;
         this.containerEntityId = containerEntityId;
+        this.target = target;
+    }
+
+    public RollbackTarget target() {
+        return target;
     }
 
     public List<Object> compatList() {

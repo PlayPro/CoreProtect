@@ -18,7 +18,8 @@ public final class UiTokenStore {
     private static final int MAX_TOKENS = 4096;
 
     private static final ConcurrentHashMap<String, TokenEntry> TOKENS = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<UUID, AtomicLong> LATEST_REQUEST_SEQ = new ConcurrentHashMap<>();
+    private static final AtomicLong REQUEST_SEQUENCE = new AtomicLong();
+    private static final ConcurrentHashMap<UUID, Long> LATEST_REQUEST_SEQ = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, UUID> NAME_TO_UUID = new ConcurrentHashMap<>();
 
     private UiTokenStore() {
@@ -101,24 +102,21 @@ public final class UiTokenStore {
         if (name != null && !name.isEmpty()) {
             NAME_TO_UUID.put(name.toLowerCase(Locale.ROOT), uuid);
         }
-        AtomicLong counter = LATEST_REQUEST_SEQ.computeIfAbsent(uuid, ignored -> new AtomicLong(0L));
-        return counter.incrementAndGet();
+        return LATEST_REQUEST_SEQ.compute(uuid, (key, previous) -> REQUEST_SEQUENCE.incrementAndGet());
     }
 
     public static long currentRequestSeq(Player player) {
         if (player == null || player.getUniqueId() == null) {
             return 0L;
         }
-        AtomicLong counter = LATEST_REQUEST_SEQ.get(player.getUniqueId());
-        return counter == null ? 0L : counter.get();
+        return LATEST_REQUEST_SEQ.getOrDefault(player.getUniqueId(), 0L);
     }
 
     public static boolean isLatestRequest(Player player, long requestSeq) {
         if (player == null || player.getUniqueId() == null || requestSeq <= 0L) {
             return false;
         }
-        AtomicLong counter = LATEST_REQUEST_SEQ.get(player.getUniqueId());
-        return counter != null && counter.get() == requestSeq;
+        return currentRequestSeq(player) == requestSeq;
     }
 
     public static void clearPlayer(Player player) {

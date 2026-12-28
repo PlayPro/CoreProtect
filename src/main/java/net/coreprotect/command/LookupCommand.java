@@ -144,6 +144,10 @@ public class LookupCommand {
     }
 
     public static StandardLookupRequest prepareStandardLookup(CommandSender player, String label, boolean permission, String[] args, Consumer<String> errorSink) {
+        return prepareStandardLookup(player, label, permission, args, errorSink, null);
+    }
+
+    public static StandardLookupRequest prepareStandardLookup(CommandSender player, String label, boolean permission, String[] args, Consumer<String> errorSink, UiFilterDraft draft) {
         String safeLabel = resolveLabel(label, null);
         if (player == null) {
             return null;
@@ -189,9 +193,14 @@ public class LookupCommand {
                 }
             }
         }
-        Location lo = LocationParser.parseLocation(player, args, argWid);
+        StandardLookupRequest.Scope area = draft == null ? null : draft.area();
+        Location lo = area == null ? LocationParser.parseLocation(player, args, argWid) : area.location();
         List<String> argUsers = CommandParser.parseUsers(args);
-        Integer[] argRadius = CommandParser.parseRadius(args, player, lo);
+        Integer[] argRadius = area == null ? CommandParser.parseRadius(args, player, lo) : area.radius();
+        if (area != null && (area.explicitWorldId != argWid || (argRadius != null && (lo == null || lo.getWorld() == null)))) {
+            emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.INVALID_WORLD));
+            return null;
+        }
         ActionParser.ParseResult actionResult = CommandParser.parseActions(args, true);
         String incompatibleAction = actionResult.getIncompatibleAction();
         if (incompatibleAction != null) {
@@ -294,6 +303,10 @@ public class LookupCommand {
         boolean nearCommand = args[0].equalsIgnoreCase("near");
         if (nearCommand && !player.hasPermission("coreprotect.lookup.near")) {
             emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_PERMISSION));
+            return null;
+        }
+        if (!matchesInspection(player, draft, argUsers)) {
+            emitError(player, errorSink, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.UI_NOTE_SCOPE_CHANGED));
             return null;
         }
         boolean hasContainer = argUsers.contains("#container");
@@ -468,8 +481,12 @@ public class LookupCommand {
             long now = System.currentTimeMillis() / 1000L;
             long timeStart = startTime > 0 ? now - startTime : 0;
             long timeEnd = endTime > 0 ? now - endTime : 0;
+            if (draft != null && (draft.startTime() > 0 || draft.endTime() > 0)) {
+                timeStart = draft.startTime();
+                timeEnd = draft.endTime();
+            }
             StandardLookupRequest.Filters filters = new StandardLookupRequest.Filters(rollbackusers, argBlocks, argExclude, argExcludeUsers, argAction, argEntityActionFilter, argFilters, implicitNearBlocks);
-            StandardLookupRequest.Scope scope = new StandardLookupRequest.Scope(lo, x, y, z, wid, argWid, pendingWorldName, timeStart, timeEnd, argRadius);
+            StandardLookupRequest.Scope scope = new StandardLookupRequest.Scope(lo, x, y, z, wid, argWid, pendingWorldName, timeStart, timeEnd, argRadius, now);
             StandardLookupRequest.Origin origin = nearCommand ? StandardLookupRequest.Origin.NEAR
                     : permission ? StandardLookupRequest.Origin.LOOKUP : StandardLookupRequest.Origin.INSPECT;
             boolean requiresLookupPermission = origin == StandardLookupRequest.Origin.LOOKUP || customNearScope;
@@ -1261,6 +1278,19 @@ public class LookupCommand {
         boolean lookupHasContainer = lookupSession != null && lookupSession.targetsContainer();
         boolean inspectHasContainer = inspectSession != null && inspectSession.type() == 1;
         return lookupHasContainer || inspectHasContainer;
+    }
+
+    static boolean matchesInspection(CommandSender player, UiFilterDraft draft, List<String> users) {
+        if (draft == null || draft.inspection() == null || !users.contains("#container")) {
+            return true;
+        }
+        String name = player.getName();
+        InspectSessionStore.InspectSession expected = draft.inspection();
+        StandardLookupRequest.Scope container = containerScope(name);
+        return container != null && container.worldId == expected.worldId()
+                && container.x == expected.x() && container.y == expected.y() && container.z == expected.z()
+                && Objects.equals(expected.entitySpawnRowId(), resolveContainerEntityId(name))
+                && expected == ConfigHandler.resolveInspectSession(name);
     }
 
     static StandardLookupRequest.Scope containerScope(String name) {

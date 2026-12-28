@@ -22,6 +22,7 @@ import net.coreprotect.command.ui.UiTokenStore;
 import net.coreprotect.config.Config;
 import net.coreprotect.config.ConfigHandler;
 import net.coreprotect.consumer.Consumer;
+import net.coreprotect.consumer.QueueMetrics;
 import net.coreprotect.database.DatabaseType;
 import net.coreprotect.database.DuckDBRecovery;
 import net.coreprotect.language.Phrase;
@@ -197,19 +198,14 @@ public class StatusCommand {
                 worldEditLine = Color.DARK_AQUA + Phrase.build(Phrase.STATUS_INTEGRATION, Color.WHITE, "WorldEdit", Selector.SECOND);
             }
 
-            String consumerLine = null;
+            List<String> consumerLines = new ArrayList<>(3);
             try {
-                if (!Consumer.isRunning()) {
-                    consumerLine = Color.DARK_AQUA + Phrase.build(Phrase.STATUS_CONSUMER, Color.WHITE, Phrase.build(Phrase.STATUS_NOT_RUNNING), Selector.SECOND);
-                }
-                else {
-                    long consumerCount = Consumer.getPendingCount();
-                    if (consumerCount >= 1 && includesSenderCommand) {
-                        consumerCount--;
-                    }
-
-                    consumerLine = Color.DARK_AQUA + Phrase.build(Phrase.STATUS_CONSUMER, Color.WHITE, String.format("%,d", consumerCount), (consumerCount == 1 ? Selector.FIRST : Selector.SECOND));
-                }
+                QueueMetrics.Snapshot queue = Consumer.queueStatus(includesSenderCommand);
+                long count = queue.total();
+                consumerLines.add(Color.DARK_AQUA + Phrase.build(Phrase.STATUS_CONSUMER, Color.WHITE,
+                        String.format("%,d", count), count == 1 ? Selector.FIRST : Selector.SECOND));
+                consumerLines.add(Color.GREY + queue.counts());
+                consumerLines.add(Color.GREY + queue.timing());
             }
             catch (Exception e) {
                 ErrorReporter.report(e);
@@ -272,7 +268,7 @@ public class StatusCommand {
                 if (worldEditLine != null) {
                     body.add(toStatusRow(worldEditLine));
                 }
-                if (consumerLine != null) {
+                for (String consumerLine : consumerLines) {
                     body.add(toStatusRow(consumerLine));
                 }
                 body.add(toStatusRow(autoPurgeLine));
@@ -284,7 +280,6 @@ public class StatusCommand {
 
                 final String finalDatabaseLine = databaseLine;
                 final String finalWorldEditLine = worldEditLine;
-                final String finalConsumerLine = consumerLine;
                 final String finalSystemLine = systemLine;
                 dispatchStatusDialog(
                         targetPlayer,
@@ -293,11 +288,11 @@ public class StatusCommand {
                         safeLabel,
                         capturedFlag,
                         requestSeq,
-                        () -> emitChatStatus(player, headerLine, versionLine, licenseLine, finalDatabaseLine, finalWorldEditLine, finalConsumerLine, autoPurgeLine, finalSystemLine));
+                        () -> emitChatStatus(player, headerLine, versionLine, licenseLine, finalDatabaseLine, finalWorldEditLine, consumerLines, autoPurgeLine, finalSystemLine));
                 return;
             }
 
-            emitChatStatus(player, headerLine, versionLine, licenseLine, databaseLine, worldEditLine, consumerLine, autoPurgeLine, systemLine);
+            emitChatStatus(player, headerLine, versionLine, licenseLine, databaseLine, worldEditLine, consumerLines, autoPurgeLine, systemLine);
         }
         catch (Exception e) {
             ErrorReporter.report(e);
@@ -359,7 +354,7 @@ public class StatusCommand {
         })));
         screen.exitButton(UiButton.of(Phrase.build(Phrase.UI_ACTION_CLOSE), null, UiButton.DEFAULT_EXIT_WIDTH, null));
 
-        return PaperAdapter.ADAPTER.showUiScreen(player, screen.build());
+        return UiNavigation.show(player, screen.build());
     }
 
     private static UiBodyLine toStatusRow(String line) {
@@ -396,7 +391,7 @@ public class StatusCommand {
             String licenseLine,
             String databaseLine,
             String worldEditLine,
-            String consumerLine,
+            List<String> consumerLines,
             String autoPurgeLine,
             String systemLine) {
         Chat.sendMessage(player, headerLine);
@@ -406,7 +401,7 @@ public class StatusCommand {
         if (worldEditLine != null) {
             Chat.sendMessage(player, worldEditLine);
         }
-        if (consumerLine != null) {
+        for (String consumerLine : consumerLines) {
             Chat.sendMessage(player, consumerLine);
         }
         Chat.sendMessage(player, autoPurgeLine);

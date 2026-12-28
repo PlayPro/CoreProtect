@@ -104,6 +104,7 @@ public class StandardLookupThread implements Runnable {
     private final String commandLabel;
     private final UiFilterDraft sourceDraft;
     private final boolean dialogMode;
+    private final boolean needsOldestTime;
     private final long requestSeq;
 
     public StandardLookupThread(CommandSender player, Command command, StandardLookupRequest request, LookupSession previousSession) {
@@ -124,6 +125,8 @@ public class StandardLookupThread implements Runnable {
         this.sourceDraft = sourceDraft;
         this.dialogMode = player instanceof Player && UiDeliveryMode.resolve(player, this.uiFlag, false) == UiDeliveryMode.DIALOG;
         this.requestSeq = this.dialogMode ? UiTokenStore.nextRequestSeq((Player) player) : 0L;
+        this.needsOldestTime = dialogMode && LookupResultUi.isRollbackEligible(request) && request.scope.startTime == 0
+                && (player.hasPermission("coreprotect.rollback") || player.hasPermission("coreprotect.restore"));
         String identity = ConfigHandler.sessionIdentity(player);
         synchronized (ConfigHandler.lookupThrottle) {
             this.sessionGeneration = ConfigHandler.lookupSessionStore().generation();
@@ -361,13 +364,21 @@ public class StandardLookupThread implements Runnable {
                     }
 
                     if (checkRows) {
-                        if (outputMode == LookupOutputMode.SUMMARY) {
-                            rows = 0L;
-                            long[] oldestTimeOut = new long[1];
-                            try (LookupRaw.CountTimeCapture ignored = LookupRaw.captureCountOldestTime(oldestTimeOut)) {
-                                recordRows = Lookup.countLookupRows(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
+                        long[] oldestTimeOut = needsOldestTime ? new long[1] : null;
+                        try (LookupRaw.CountTimeCapture ignored = LookupRaw.captureCountOldestTime(oldestTimeOut)) {
+                            if (pageStart == 0 && outputMode == LookupOutputMode.DETAIL && ConfigHandler.databaseType.isDuckDB()) {
+                                lookupPage = Lookup.performDuckDBLookupPage(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, displayResults, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
+                                rows = lookupPage.getTotalRows();
+                                oldestResultTime = lookupPage.getOldestRowTime();
                             }
-                            oldestResultTime = oldestTimeOut[0];
+                            else {
+                                rows = Lookup.countLookupRows(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
+                                oldestResultTime = oldestTimeOut != null ? oldestTimeOut[0] : 0;
+                            }
+                        }
+                        if (outputMode == LookupOutputMode.SUMMARY) {
+                            recordRows = rows;
+                            rows = 0L;
                             if (recordRows > 0 && pageStart == 0 && Lookup.supportsSummaryWindowFunctions(statement)) {
                                 LookupSummaryPage summaryPage = Lookup.performSummaryLookupPage(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, entityContext, finalLocation, radius, timeStart, timeEnd, (int) pageStart, displayResults, restrict_world, entityContainerId, rollbackState, scopedWorldId, true);
                                 rows = summaryPage.getTotalRows();
@@ -380,20 +391,6 @@ public class StandardLookupThread implements Runnable {
                             rowData[1] = 0L;
                             rowData[2] = 0L;
                             rowData[3] = 0L;
-                        }
-                        else {
-                            if (pageStart == 0 && outputMode == LookupOutputMode.DETAIL && ConfigHandler.databaseType.isDuckDB()) {
-                                lookupPage = Lookup.performDuckDBLookupPage(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, displayResults, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
-                                rows = lookupPage.getTotalRows();
-                                oldestResultTime = lookupPage.getOldestRowTime();
-                            }
-                            else {
-                                long[] oldestTimeOut = new long[1];
-                                try (LookupRaw.CountTimeCapture ignored = LookupRaw.captureCountOldestTime(oldestTimeOut)) {
-                                    rows = Lookup.countLookupRows(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true);
-                                }
-                                oldestResultTime = oldestTimeOut[0];
-                            }
                         }
                         rowData[4] = rows;
                     }
@@ -427,7 +424,7 @@ public class StandardLookupThread implements Runnable {
                         List<String[]> lookupList = lookupPage == null
                                 ? Lookup.performPartialLookup(statement, player, uuidList, userList, blockList, excludedBlocks, excludedUsers, actions, entityActionFilter, messageFilters, entityContext, finalLocation, radius, rowData, timeStart, timeEnd, (int) pageStart, displayResults, restrict_world, true, entityContainerId, rollbackState, scopedWorldId, true)
                                 : lookupPage.getRows();
-                        if (oldestResultTime <= 0L && lookupList != null) {
+                        if (needsOldestTime && oldestResultTime <= 0L && lookupList != null) {
                             for (String[] data : lookupList) {
                                 if (data != null && data.length > 0 && data[0] != null) {
                                     try {
@@ -874,24 +871,7 @@ public class StandardLookupThread implements Runnable {
                             StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
                             LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
                                     LookupResultUi.showStandardResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, requestSeq, null, page, displayResults, Math.max(1, total_pages), rowSpecs, chatLines, sourceDraft),
-                                    null);
-                        }
-                    }
-                    else if (rows > 0 || (outputMode == LookupOutputMode.SUMMARY && recordRows > 0)) {
-                        if (!senderConnection.isConnected()) {
-                            return;
-                        }
-                        LookupSessionStore.Session savedEntry = saveSession(scopedWorldId, rowData, cursor, entityContainerId, oldestResultTime);
-                        claim.close();
-                        if (dialogMode) {
-                            Player targetPlayer = (Player) player;
-                            StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
-                            LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
-                                    LookupResultUi.showNoResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, true, sourceDraft),
-                                    null);
-                        }
-                        else {
-                            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS_PAGE, Selector.FIRST));
+                                    null, () -> notifyLookupReady(targetPlayer, savedEntry));
                         }
                     }
                     else {
@@ -900,16 +880,7 @@ public class StandardLookupThread implements Runnable {
                         }
                         LookupSessionStore.Session savedEntry = saveSession(scopedWorldId, rowData, cursor, entityContainerId, oldestResultTime);
                         claim.close();
-                        if (dialogMode) {
-                            Player targetPlayer = (Player) player;
-                            StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
-                            LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
-                                    LookupResultUi.showNoResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, false, sourceDraft),
-                                    null);
-                        }
-                        else {
-                            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS));
-                        }
+                        outputEmptyPage(savedEntry, rows > 0 || (outputMode == LookupOutputMode.SUMMARY && recordRows > 0));
                     }
                 }
                 else {
@@ -939,6 +910,14 @@ public class StandardLookupThread implements Runnable {
             if (summaryLookup) {
                 SUMMARY_LOOKUP_ACTIVE.set(false);
             }
+        }
+    }
+
+    private void notifyLookupReady(Player player, LookupSessionStore.Session entry) {
+        if (entry != null && ConfigHandler.lookupSessionStore().generation() == sessionGeneration
+                && ConfigHandler.resolveLookupSession(ConfigHandler.sessionIdentity(player)) == entry
+                && LookupCommand.canResumeStandardLookup(player, entry.request())) {
+            Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.UI_NOTE_LOOKUP_READY));
         }
     }
 
@@ -1037,7 +1016,21 @@ public class StandardLookupThread implements Runnable {
                 }
             }
         });
-        return ConfigHandler.lookupSessionStore().get(name);
+        LookupSessionStore.Session saved = ConfigHandler.lookupSessionStore().get(name);
+        return saved != null && saved.session() == session ? saved : null;
+    }
+
+    private void outputEmptyPage(LookupSessionStore.Session savedEntry, boolean pageOverflow) {
+        if (dialogMode) {
+            Player targetPlayer = (Player) player;
+            StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
+            LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
+                    LookupResultUi.showNoResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, pageOverflow, sourceDraft),
+                    null, () -> notifyLookupReady(targetPlayer, savedEntry));
+            return;
+        }
+        String message = pageOverflow ? Phrase.build(Phrase.NO_RESULTS_PAGE, Selector.FIRST) : Phrase.build(Phrase.NO_RESULTS);
+        Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + message);
     }
 
     private void outputRowCount(long rows, LookupSessionStore.Session savedEntry) {
@@ -1046,7 +1039,7 @@ public class StandardLookupThread implements Runnable {
             StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
             LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
                     LookupResultUi.showCount(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, requestSeq, rows, sourceDraft),
-                    null);
+                    null, () -> notifyLookupReady(targetPlayer, savedEntry));
             return;
         }
         String formattedRows = NumberFormat.getInstance().format(rows);
@@ -1058,15 +1051,8 @@ public class StandardLookupThread implements Runnable {
             if (request.page == 1 && recordRows > 0) {
                 outputRowCount(recordRows, savedEntry);
             }
-            else if (dialogMode) {
-                Player targetPlayer = (Player) player;
-                StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
-                LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
-                        LookupResultUi.showNoResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, true, sourceDraft),
-                        null);
-            }
             else {
-                Chat.sendMessage(player, Color.DARK_AQUA + "CoreProtect " + Color.WHITE + "- " + Phrase.build(Phrase.NO_RESULTS_PAGE, Selector.FIRST));
+                outputEmptyPage(savedEntry, true);
             }
             return;
         }
@@ -1134,7 +1120,7 @@ public class StandardLookupThread implements Runnable {
             StandardLookupRequest sessionReq = savedEntry != null ? savedEntry.request() : request;
             LookupResultUi.deliverToEntityThread(targetPlayer, requestSeq, uiFlag, () ->
                     LookupResultUi.showStandardResults(targetPlayer, commandLabel, sessionReq, savedEntry, sessionGeneration, requestSeq, null, request.page, request.pageSize, Math.max(1, totalPages), rowSpecs, chatLines, sourceDraft),
-                    null);
+                    null, () -> notifyLookupReady(targetPlayer, savedEntry));
         }
     }
 

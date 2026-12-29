@@ -885,7 +885,7 @@ public class Database extends Queue {
 
     public static boolean isRelationalLockLost() {
         RelationalDatabaseLock lock = activeRelationalLock;
-        return Config.getGlobal().DATABASE_LOCK && lock != null && !lock.isOwned();
+        return Config.getGlobal().DATABASE_LOCK && lock != null && !lock.ensureCurrent();
     }
 
     public static void revalidateRelationalDatabaseLock() {

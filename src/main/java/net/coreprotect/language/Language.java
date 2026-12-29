@@ -77,6 +77,7 @@ public class Language {
         defaults.put(Phrase.DATABASE_LOCKED_2, "Database is already in use. Please try again.");
         defaults.put(Phrase.DATABASE_LOCKED_3, "To disable database locking, set \"database-lock: false\".");
         defaults.put(Phrase.DATABASE_LOCKED_4, "Disabling database locking can result in data corruption.");
+        defaults.put(Phrase.DATABASE_LOCK_LOST, "Could not verify ownership of the database lock.");
         defaults.put(Phrase.DATABASE_PERSISTENCE_HALTED, "Database writes halted. Please restart the server.");
         defaults.put(Phrase.DATABASE_QUEUE_LOSS, "Queued data will be lost when the server stops.");
         defaults.put(Phrase.DATABASE_RECOVERY_FAILED, "Database recovery failed after {0} attempts.");

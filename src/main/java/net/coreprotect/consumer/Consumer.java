@@ -22,6 +22,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
+import java.util.logging.Logger;
 
 import org.bukkit.Bukkit;
 
@@ -819,8 +820,18 @@ public class Consumer extends Process implements Runnable, Thread.UncaughtExcept
         failPendingPublications(new RollbackUpdateQueue.PersistencePendingException(
                 new IllegalStateException("Database persistence halted before confirming rollback persistence")));
         ConfigHandler.databaseReachable = false;
-        Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + Phrase.build(Phrase.DATABASE_PERSISTENCE_HALTED));
-        Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + Phrase.build(Phrase.DATABASE_QUEUE_LOSS));
+        warnPersistenceHalted(Phrase.DATABASE_PERSISTENCE_HALTED);
+        warnPersistenceHalted(Phrase.DATABASE_QUEUE_LOSS);
+    }
+
+    private static void warnPersistenceHalted(Phrase phrase) {
+        String message = Phrase.build(phrase);
+        try {
+            Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + message);
+        }
+        catch (RuntimeException unavailable) {
+            Logger.getLogger("CoreProtect").severe(message);
+        }
     }
 
     public static OperationStartResult claimPurge() {

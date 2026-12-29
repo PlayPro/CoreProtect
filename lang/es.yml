@@ -25,6 +25,7 @@ DATABASE_LOCKED_1: "Base de datos bloqueada. Espere en los siguientes 15 segundo
 DATABASE_LOCKED_2: "Base de datos ya en uso. Intente nuevamente."
 DATABASE_LOCKED_3: "Para desactivar el bloqueo de la base de datos, coloque \"database-lock: false\"."
 DATABASE_LOCKED_4: "Desactivando el bloqueo en la base de datos resultaría en una posible corrupción de datos."
+DATABASE_LOCK_LOST: "No se pudo verificar quién tiene el bloqueo de la base de datos."
 DATABASE_PERSISTENCE_HALTED: "Escrituras de base de datos detenidas. Por favor reinicia el servidor."
 DATABASE_QUEUE_LOSS: "Los datos en cola se perderán cuando el servidor se detenga."
 DATABASE_RECOVERY_FAILED: "La recuperación de la base de datos falló tras {0} intentos."

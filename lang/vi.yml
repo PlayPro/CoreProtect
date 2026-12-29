@@ -25,6 +25,7 @@ DATABASE_LOCKED_1: "Cơ sở dữ liệu bị khóa. Chờ tối đa 15 giây...
 DATABASE_LOCKED_2: "Cơ sở dữ liệu đã được sử dụng. Vui lòng thử lại."
 DATABASE_LOCKED_3: "Để tắt khóa cơ sở dữ liệu, hãy đặt \"database-lock: false\"."
 DATABASE_LOCKED_4: "Vô hiệu hóa khóa cơ sở dữ liệu có thể dẫn đến hỏng dữ liệu."
+DATABASE_LOCK_LOST: "Không thể xác minh quyền sở hữu khóa cơ sở dữ liệu."
 DATABASE_PERSISTENCE_HALTED: "Đã dừng ghi cơ sở dữ liệu. Vui lòng khởi động lại máy chủ."
 DATABASE_QUEUE_LOSS: "Dữ liệu trong hàng đợi sẽ bị mất khi máy chủ dừng."
 DATABASE_RECOVERY_FAILED: "Khôi phục cơ sở dữ liệu thất bại sau {0} lần thử."

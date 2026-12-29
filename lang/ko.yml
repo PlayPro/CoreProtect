@@ -25,6 +25,7 @@ DATABASE_LOCKED_1: "데이터베이스가 잠겼습니다. 최대 15초 대기 �
 DATABASE_LOCKED_2: "데이터베이스가 이미 사용 중입니다. 다시 시도하세요."
 DATABASE_LOCKED_3: "데이터베이스 잠금을 해제하려면 \"database-lock: false\"로 설정하세요."
 DATABASE_LOCKED_4: "데이터베이스 잠금을 비활성화하면 데이터가 손상될 수도 있습니다."
+DATABASE_LOCK_LOST: "데이터베이스 잠금 소유권을 확인할 수 없습니다."
 DATABASE_PERSISTENCE_HALTED: "데이터베이스 쓰기가 중지되었습니다. 서버를 재시작해 주세요."
 DATABASE_QUEUE_LOSS: "서버가 중지되면 대기 중인 데이터가 손실됩니다."
 DATABASE_RECOVERY_FAILED: "{0}회 시도 후 데이터베이스 복구에 실패했습니다."

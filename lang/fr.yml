@@ -25,6 +25,7 @@ DATABASE_LOCKED_1: "Base de données verrouillée. Attendre jusqu'à 15 secondes
 DATABASE_LOCKED_2: "La base de données est déjà utilisée. Veuillez réessayer."
 DATABASE_LOCKED_3: "Pour désactiver le verrouillage de la base de données, définissez \"database-lock: false\"."
 DATABASE_LOCKED_4: "La désactivation du verrouillage de la base de données peut entraîner une corruption des données."
+DATABASE_LOCK_LOST: "Impossible de vérifier qui détient le verrou de la base de données."
 DATABASE_PERSISTENCE_HALTED: "Écritures en base de données interrompues. Veuillez redémarrer le serveur."
 DATABASE_QUEUE_LOSS: "Les données en file d'attente seront perdues à l'arrêt du serveur."
 DATABASE_RECOVERY_FAILED: "La récupération de la base de données a échoué après {0} tentatives."

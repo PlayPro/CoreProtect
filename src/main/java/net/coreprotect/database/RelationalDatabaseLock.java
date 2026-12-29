@@ -11,6 +11,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import net.coreprotect.consumer.process.Process;
 import net.coreprotect.language.Phrase;
@@ -26,6 +28,7 @@ public final class RelationalDatabaseLock implements AutoCloseable {
     public static final long EXPIRY_SECONDS = 15L;
     public static final long REFRESH_SECONDS = 4L;
 
+    private static final int MAX_RENEWAL_ATTEMPTS = 2;
     private static final long STARTUP_WAIT_NANOS = TimeUnit.SECONDS.toNanos(EXPIRY_SECONDS + 1L);
     private static final long STARTUP_RETRY_NANOS = TimeUnit.SECONDS.toNanos(1L);
 
@@ -289,36 +292,52 @@ public final class RelationalDatabaseLock implements AutoCloseable {
         return ownedTime;
     }
 
+    boolean ensureCurrent() {
+        for (int attempt = 0; attempt < MAX_RENEWAL_ATTEMPTS; attempt++) {
+            if (isOwned()) {
+                return true;
+            }
+            if (closed || !owned) {
+                return false;
+            }
+            heartbeat();
+        }
+
+        boolean notifyLost;
+        synchronized (this) {
+            if (isOwned()) {
+                return true;
+            }
+            notifyLost = markLostLocked();
+        }
+        notifyLockLost(notifyLost);
+        return false;
+    }
+
     public void requireCurrent() {
-        if (!isOwned()) {
-            throw new DatabaseLockOwnershipException(refreshFailure);
+        if (!ensureCurrent()) {
+            throw ownershipLostException(refreshFailure);
         }
     }
 
     public LeaseScope beginInProcessWork() {
         LeaseScope scope = tryBeginInProcessWork();
-        if (scope != null) {
-            return scope;
+        if (scope == null) {
+            throw ownershipLostException(refreshFailure);
         }
-        boolean notifyLost;
-        SQLException failureCause;
-        synchronized (this) {
-            notifyLost = markLostLocked();
-            failureCause = refreshFailure;
-        }
-        notifyLockLost(notifyLost);
-        throw ownershipLostException(failureCause);
+        return scope;
     }
 
     LeaseScope tryBeginInProcessWork() {
-        synchronized (this) {
-            long now = epochSeconds.getAsLong();
-            if (closed || !owned || (activeInProcessWork == 0 && !busyDeferred && !isConnectionBusyLocked() && isExpired(now))) {
-                return null;
+        do {
+            synchronized (this) {
+                if (isOwned()) {
+                    activeInProcessWork++;
+                    return new LeaseScope();
+                }
             }
-            activeInProcessWork++;
-            return new LeaseScope();
-        }
+        } while (ensureCurrent());
+        return null;
     }
 
     public long prepareCommitRenewal(Connection target) throws SQLException {
@@ -329,7 +348,7 @@ public final class RelationalDatabaseLock implements AutoCloseable {
         SQLException failureCause = null;
         synchronized (this) {
             long now = epochSeconds.getAsLong();
-            if (closed || !owned || (activeInProcessWork == 0 && !busyDeferred && !isConnectionBusyLocked() && isExpired(now))) {
+            if (closed || !owned) {
                 notifyLost = markLostLocked();
                 failureCause = refreshFailure;
             }
@@ -348,10 +367,7 @@ public final class RelationalDatabaseLock implements AutoCloseable {
     public void completeCommitRenewal(long renewedTime) {
         synchronized (this) {
             if (!closed && owned && renewedTime >= ownedTime) {
-                ownedTime = renewedTime;
-                refreshFailure = null;
-                busyDeferred = false;
-                Process.lastLockUpdate = (int) renewedTime;
+                recordRenewalLocked(renewedTime);
             }
         }
     }
@@ -374,14 +390,7 @@ public final class RelationalDatabaseLock implements AutoCloseable {
             }
             else {
                 try {
-                    int updated = executeOwnedUpdate(target, ownedStatus, now, ownedStatus, ownedTime);
-                    if (updated == 1) {
-                        ownedTime = now;
-                        refreshFailure = null;
-                        busyDeferred = false;
-                        Process.lastLockUpdate = (int) now;
-                    }
-                    else {
+                    if (!renewLeaseLocked(target, now)) {
                         notifyLost = markLostLocked();
                         failed = true;
                         failureCause = refreshFailure;
@@ -429,19 +438,7 @@ public final class RelationalDatabaseLock implements AutoCloseable {
             }
             else {
                 try {
-                    int updated = executeRevalidateUpdateWithRetry(now);
-                    if (updated == 1) {
-                        long renewedTime = epochSeconds.getAsLong();
-                        ownedTime = now;
-                        refreshFailure = null;
-                        busyDeferred = false;
-                        Process.lastLockUpdate = (int) now;
-                        if (isExpired(renewedTime)) {
-                            notifyLost = markLostLocked();
-                            failed = true;
-                        }
-                    }
-                    else {
+                    if (!renewPrivateLeaseLocked(now, false) || isExpired(epochSeconds.getAsLong())) {
                         notifyLost = markLostLocked();
                         failed = true;
                         failureCause = refreshFailure;
@@ -570,12 +567,45 @@ public final class RelationalDatabaseLock implements AutoCloseable {
         }
     }
 
-    private int executeRevalidateUpdateWithRetry(long now) throws SQLException {
+    private void recordRenewalLocked(long renewedTime) {
+        ownedTime = renewedTime;
+        refreshFailure = null;
+        busyDeferred = false;
+        Process.lastLockUpdate = (int) renewedTime;
+    }
+
+    private boolean renewLeaseLocked(Connection target, long now) throws SQLException {
+        if (executeOwnedUpdate(target, ownedStatus, now, ownedStatus, ownedTime) != 1) {
+            return false;
+        }
+        recordRenewalLocked(now);
+        return true;
+    }
+
+    private boolean retainPrivateLeaseLocked(long now, boolean deferReconnectWhileCurrent) {
+        try {
+            return renewPrivateLeaseLocked(now, deferReconnectWhileCurrent);
+        }
+        catch (SQLException exception) {
+            refreshFailure = exception;
+            if (Process.isSqliteBusy(exception) && sqliteBusyDeferral != null && sqliteBusyDeferral.getAsBoolean()) {
+                busyDeferred = true;
+                return true;
+            }
+            if (isExpired(epochSeconds.getAsLong())) {
+                busyDeferred = false;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    private boolean renewPrivateLeaseLocked(long now, boolean deferReconnectWhileCurrent) throws SQLException {
         if (connection == null) {
             openLeaseConnection();
         }
         try {
-            return executeOwnedUpdate(connection, ownedStatus, now, ownedStatus, ownedTime);
+            return renewLeaseLocked(connection, now);
         }
         catch (SQLException exception) {
             if (!isConnectionError(exception)) {
@@ -584,15 +614,17 @@ public final class RelationalDatabaseLock implements AutoCloseable {
             Connection broken = connection;
             connection = null;
             closeQuietly(broken, exception);
-            if (factory == null) {
+            if (factory == null || (deferReconnectWhileCurrent && !isExpired(epochSeconds.getAsLong()))) {
                 throw exception;
             }
             try {
                 openLeaseConnection();
-                return executeOwnedUpdate(connection, ownedStatus, now, ownedStatus, ownedTime);
+                return renewLeaseLocked(connection, epochSeconds.getAsLong());
             }
             catch (SQLException retryException) {
-                retryException.addSuppressed(exception);
+                if (retryException != exception) {
+                    retryException.addSuppressed(exception);
+                }
                 if (isConnectionError(retryException)) {
                     Connection retryBroken = connection;
                     connection = null;
@@ -631,14 +663,7 @@ public final class RelationalDatabaseLock implements AutoCloseable {
             }
             if (isUsableIdleConnection(idleConnection)) {
                 try {
-                    int updated = executeOwnedUpdate(idleConnection, ownedStatus, now, ownedStatus, ownedTime);
-                    if (updated == 1) {
-                        ownedTime = now;
-                        refreshFailure = null;
-                        busyDeferred = false;
-                        Process.lastLockUpdate = (int) now;
-                    }
-                    else {
+                    if (!renewLeaseLocked(idleConnection, now)) {
                         notifyLost = markLostLocked();
                     }
                 }
@@ -657,27 +682,8 @@ public final class RelationalDatabaseLock implements AutoCloseable {
                 }
             }
             else if (!pooledConnection) {
-                try {
-                    int updated = executeRevalidateUpdateWithRetry(now);
-                    if (updated == 1) {
-                        ownedTime = now;
-                        refreshFailure = null;
-                        busyDeferred = false;
-                        Process.lastLockUpdate = (int) now;
-                    }
-                    else {
-                        notifyLost = markLostLocked();
-                    }
-                }
-                catch (SQLException exception) {
-                    refreshFailure = exception;
-                    if (Process.isSqliteBusy(exception) && sqliteBusyDeferral != null && sqliteBusyDeferral.getAsBoolean()) {
-                        busyDeferred = true;
-                    }
-                    else if (isExpired(epochSeconds.getAsLong())) {
-                        busyDeferred = false;
-                        notifyLost = markLostLocked();
-                    }
+                if (!retainPrivateLeaseLocked(now, false)) {
+                    notifyLost = markLostLocked();
                 }
             }
             else if (!isConnectionBusyLocked()) {
@@ -771,10 +777,7 @@ public final class RelationalDatabaseLock implements AutoCloseable {
                         return new PooledUpdateOutcome(false, false, null);
                     }
                     if (updated == 1) {
-                        ownedTime = now;
-                        refreshFailure = null;
-                        busyDeferred = false;
-                        Process.lastLockUpdate = (int) now;
+                        recordRenewalLocked(now);
                         if (closed || activeInProcessWork > 0) {
                             return new PooledUpdateOutcome(false, false, null);
                         }
@@ -859,6 +862,7 @@ public final class RelationalDatabaseLock implements AutoCloseable {
     private void notifyLockLost(boolean notifyLost) {
         if (notifyLost && onLockLost != null) {
             onLockLost.run();
+            Logger.getLogger("CoreProtect").log(Level.SEVERE, Phrase.build(Phrase.DATABASE_LOCK_LOST), refreshFailure);
         }
     }
 
@@ -869,87 +873,31 @@ public final class RelationalDatabaseLock implements AutoCloseable {
     }
 
     void heartbeat() {
-        if (pooledConnection) {
-            long now;
-            int expectedStatus;
-            long expectedTime;
-            boolean notifyLost = false;
-            synchronized (this) {
-                if (closed || !owned || activeInProcessWork > 0) {
-                    return;
-                }
-                if (isConnectionBusyLocked()) {
-                    busyDeferred = true;
-                    return;
-                }
-                now = epochSeconds.getAsLong();
-                if (!busyDeferred && isExpired(now)) {
-                    notifyLost = markLostLocked();
-                    expectedStatus = 0;
-                    expectedTime = 0;
-                }
-                else {
-                    expectedStatus = ownedStatus;
-                    expectedTime = ownedTime;
-                }
-            }
-            if (notifyLost) {
-                notifyLockLost(true);
-                return;
-            }
-            PooledUpdateOutcome outcome = executePooledUpdateOutsideMonitor(now, expectedStatus, expectedTime, false);
-            notifyLockLost(outcome.notifyLost);
-            return;
-        }
-
+        long now;
+        int expectedStatus;
+        long expectedTime;
         boolean notifyLost = false;
         synchronized (this) {
             if (closed || !owned || activeInProcessWork > 0) {
                 return;
             }
-            boolean sqliteBusyActive = sqliteBusyDeferral != null && sqliteBusyDeferral.getAsBoolean();
-            if (busyDeferred && sqliteBusyActive) {
+            if (isConnectionBusyLocked()) {
+                busyDeferred = true;
                 return;
             }
-            long now = epochSeconds.getAsLong();
-            if (!busyDeferred && !sqliteBusyActive && isExpired(now)) {
+            if (busyDeferred && sqliteBusyDeferral != null && sqliteBusyDeferral.getAsBoolean()) {
+                return;
+            }
+
+            now = epochSeconds.getAsLong();
+            expectedStatus = ownedStatus;
+            expectedTime = ownedTime;
+            if (!pooledConnection && !retainPrivateLeaseLocked(now, true)) {
                 notifyLost = markLostLocked();
             }
-            else {
-                try {
-                    if (connection == null) {
-                        connection = factory.open();
-                        if (connection == null) {
-                            throw new SQLException("Unable to reopen the CoreProtect database lock connection");
-                        }
-                    }
-                    int updated = executeOwnedUpdate(connection, ownedStatus, now, ownedStatus, ownedTime);
-                    if (updated == 1) {
-                        ownedTime = now;
-                        refreshFailure = null;
-                        busyDeferred = false;
-                        Process.lastLockUpdate = (int) now;
-                    }
-                    else {
-                        notifyLost = markLostLocked();
-                    }
-                }
-                catch (SQLException exception) {
-                    refreshFailure = exception;
-                    if (isConnectionError(exception)) {
-                        Connection broken = connection;
-                        connection = null;
-                        closeQuietly(broken, exception);
-                    }
-                    if (Process.isSqliteBusy(exception) && sqliteBusyDeferral != null && sqliteBusyDeferral.getAsBoolean()) {
-                        busyDeferred = true;
-                    }
-                    else if ((epochSeconds.getAsLong() - ownedTime) > EXPIRY_SECONDS) {
-                        busyDeferred = false;
-                        notifyLost = markLostLocked();
-                    }
-                }
-            }
+        }
+        if (pooledConnection) {
+            notifyLost = executePooledUpdateOutsideMonitor(now, expectedStatus, expectedTime, false).notifyLost;
         }
         notifyLockLost(notifyLost);
     }

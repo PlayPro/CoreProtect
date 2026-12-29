@@ -25,6 +25,7 @@ DATABASE_LOCKED_1: "データベースがロックされています。最大15�
 DATABASE_LOCKED_2: "そのデータベースは既に使用されています。もう一度やり直してください"
 DATABASE_LOCKED_3: "データベースロックを無効にするには、\"database-lock: false\"を設定してください"
 DATABASE_LOCKED_4: "データベースロックを無効にすると、データが破損する可能性があります"
+DATABASE_LOCK_LOST: "データベースのロックを保持しているか確認できませんでした"
 DATABASE_PERSISTENCE_HALTED: "データベースへの書き込みが停止しました。サーバーを再起動してください"
 DATABASE_QUEUE_LOSS: "サーバー停止時にキュー内のデータは失われます"
 DATABASE_RECOVERY_FAILED: "{0}回の試行後もデータベースの復旧に失敗しました"

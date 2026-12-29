@@ -50,6 +50,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     private static final int BLOCK_DATA_BATCH = 14;
     private static final int ENTITY_KILL_LINK_BATCH = 15;
     private static final int BATCH_SIZE = 1000;
+    private static final int MAXIMUM_BATCH_COLUMNS = 20;
     private static final int INITIAL_DUCKDB_BLOCK_ID_RESERVATION = 256;
     private static final int MAXIMUM_DUCKDB_BLOCK_ID_RESERVATION = 65536;
     private static final long[] EMPTY_ROW_IDS = new long[0];
@@ -65,6 +66,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     private final Statement transactionStatement;
     private final PreparedStatement[] batchStatements = new PreparedStatement[16];
     private final int[] pendingBatchCounts = new int[batchStatements.length];
+    private final long[] pendingBatchSizes = new long[batchStatements.length];
     private final Map<UUID, Integer> duckDBKillLinks;
     private Set<Long> rollbackRows;
     private int rollbackTarget;
@@ -95,6 +97,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     private RelationalDatabaseLock.LeaseScope leaseScope;
     private SQLException batchFailure;
     private Throwable deferredFlushFailure;
+    private long maximumBatchSize;
     private boolean commitAttempted;
     private boolean commitDefinitelyRejected;
     private Throwable commitFailure;
@@ -592,7 +595,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         PreparedStatement statement = batchStatement(type, index);
         statement.setInt(1, id);
         statement.setString(2, value);
-        addBatch(index);
+        addBatch(index, value);
     }
 
     @Override
@@ -603,7 +606,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         }
         PreparedStatement statement = batchStatement(Database.BLOCK, BLOCK_BATCH);
         setBlock(statement, time, userId, worldId, x, y, z, type, data, meta, blockData, action, rolledBack);
-        addBatch(BLOCK_BATCH);
+        addBatch(BLOCK_BATCH, meta, blockData);
     }
 
     @Override
@@ -647,7 +650,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         statement.setObject(10, metadata);
         statement.setInt(11, action);
         statement.setInt(12, rolledBack);
-        addBatch(CONTAINER_BATCH);
+        addBatch(CONTAINER_BATCH, metadata);
         trackDuckDBGenerated("container", worldId, x, z);
     }
 
@@ -667,7 +670,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         statement.setObject(11, metadata);
         statement.setInt(12, action);
         statement.setInt(13, rolledBack);
-        addBatch(ENTITY_CONTAINER_BATCH);
+        addBatch(ENTITY_CONTAINER_BATCH, metadata);
         trackDuckDBGenerated("entity_container", worldId, x, z, entitySpawnRowId);
     }
 
@@ -685,7 +688,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         statement.setInt(9, amount);
         statement.setInt(10, action);
         statement.setInt(11, rolledBack);
-        addBatch(ITEM_BATCH);
+        addBatch(ITEM_BATCH, data);
         trackDuckDBGenerated("item", worldId, x, z);
     }
 
@@ -693,7 +696,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     public void addChat(int batchCount, long time, int userId, int worldId, int x, int y, int z, String message) throws Exception {
         PreparedStatement statement = batchStatement(Database.CHAT, CHAT_BATCH);
         setMessage(statement, time, userId, worldId, x, y, z, message);
-        addBatch(CHAT_BATCH);
+        addBatch(CHAT_BATCH, message);
         trackDuckDBGenerated("chat", worldId, x, z);
     }
 
@@ -701,7 +704,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
     public void addCommand(int batchCount, long time, int userId, int worldId, int x, int y, int z, String message) throws Exception {
         PreparedStatement statement = batchStatement(Database.COMMAND, COMMAND_BATCH);
         setMessage(statement, time, userId, worldId, x, y, z, message);
-        addBatch(COMMAND_BATCH);
+        addBatch(COMMAND_BATCH, message);
         trackDuckDBGenerated("command", worldId, x, z);
     }
 
@@ -740,7 +743,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         for (int index = 0; index < lines.length; index++) {
             statement.setString(13 + index, lines[index]);
         }
-        addBatch(SIGN_BATCH);
+        addBatch(SIGN_BATCH, (Object[]) lines);
         trackDuckDBGenerated("sign", worldId, x, z);
     }
 
@@ -1267,11 +1270,14 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         return statement;
     }
 
-    private void addBatch(int index) throws SQLException {
+    private void addBatch(int index, Object... values) throws SQLException {
         if (batchFailure != null) {
             throw batchFailure;
         }
         try {
+            if (databaseType.isMySQL()) {
+                reserveBatch(index, MySQLPacketLimit.rowSize(MAXIMUM_BATCH_COLUMNS, values));
+            }
             batchStatements[index].addBatch();
             if (++pendingBatchCounts[index] == BATCH_SIZE) {
                 flushPendingBatch(index);
@@ -1281,6 +1287,16 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
             batchFailure = exception;
             throw exception;
         }
+    }
+
+    private void reserveBatch(int index, long rowSize) throws SQLException {
+        if (maximumBatchSize == 0) {
+            maximumBatchSize = MySQLPacketLimit.maximumBatchSize(connection);
+        }
+        if (pendingBatchSizes[index] + rowSize > maximumBatchSize) {
+            flushPendingBatch(index);
+        }
+        pendingBatchSizes[index] += rowSize;
     }
 
     private void flushPendingBatch(int index) throws SQLException {
@@ -1293,6 +1309,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
                     batchStatements[index].executeBatch();
                 }
                 pendingBatchCounts[index] = 0;
+                pendingBatchSizes[index] = 0;
             }
             catch (SQLException exception) {
                 batchFailure = exception;
@@ -1309,6 +1326,7 @@ public final class RelationalConsumerWriteBatch implements ConsumerWriteBatch {
         }
         for (int index = 0; index < batchStatements.length; index++) {
             pendingBatchCounts[index] = 0;
+            pendingBatchSizes[index] = 0;
             PreparedStatement statement = batchStatements[index];
             if (statement == null) {
                 continue;

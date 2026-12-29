@@ -1,7 +1,9 @@
 package net.coreprotect.listener.block;
 
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -12,11 +14,14 @@ import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.Lightable;
 import org.bukkit.block.data.Waterlogged;
 import org.bukkit.block.data.type.Dispenser;
+import org.bukkit.entity.Boat;
+import org.bukkit.entity.Vehicle;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockDispenseArmorEvent;
 import org.bukkit.event.block.BlockDispenseEvent;
+import org.bukkit.event.vehicle.VehicleCreateEvent;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 
@@ -24,6 +29,7 @@ import net.coreprotect.CoreProtect;
 import net.coreprotect.bukkit.BukkitAdapter;
 import net.coreprotect.config.Config;
 import net.coreprotect.consumer.Queue;
+import net.coreprotect.listener.entity.EntityPlaceListener;
 import net.coreprotect.listener.player.InventoryChangeListener;
 import net.coreprotect.model.BlockGroup;
 import net.coreprotect.paper.PaperAdapter;
@@ -38,8 +44,13 @@ public final class BlockDispenseListener extends Queue implements Listener {
     private static final int DISPENSER_LIQUID_DUPLICATE_THRESHOLD = 256;
     private static final int DISPENSER_LIQUID_DUPLICATE_WINDOW_SECONDS = 1200;
 
+    private final Map<Thread, VehicleDispense> pendingVehicles = new ConcurrentHashMap<>();
+
     @EventHandler(priority = EventPriority.MONITOR)
     protected void onBlockDispense(BlockDispenseEvent event) {
+        if (!pendingVehicles.isEmpty()) {
+            pendingVehicles.remove(Thread.currentThread());
+        }
         Block block = event.getBlock();
         World world = block.getWorld();
         Config config = Config.getConfig(world);
@@ -56,7 +67,8 @@ public final class BlockDispenseListener extends Queue implements Listener {
                 Block newBlock = block.getRelative(dispenser.getFacing());
                 BlockData newBlockData = newBlock.getBlockData();
                 Location velocityLocation = event.getVelocity().toLocation(world);
-                boolean dispenseRelative = newBlock.getLocation().equals(velocityLocation); // true if velocity location matches relative location
+                Location targetLocation = newBlock.getLocation();
+                boolean dispenseRelative = targetLocation.equals(velocityLocation);
 
                 if (config.CONTAINER_TRANSACTIONS && (!BlockPreDispenseListener.useBlockPreDispenseEvent
                         || (!BlockPreDispenseListener.useForDroppers && block.getType() == Material.DROPPER))) {
@@ -75,6 +87,13 @@ public final class BlockDispenseListener extends Queue implements Listener {
                         inventory[inventory.length - 1] = item;
                     }
                     InventoryChangeListener.inventoryTransaction(user, dispenserState, inventory);
+                }
+
+                if (isVehicleItem(material)) {
+                    if (config.ENTITY_SPAWNS && block.getType() == Material.DISPENSER && isVehiclePosition(targetLocation, velocityLocation)) {
+                        pendingVehicles.put(Thread.currentThread(), new VehicleDispense(material, velocityLocation, world.getGameTime()));
+                    }
+                    return;
                 }
 
                 if (material.equals(Material.WATER_BUCKET)) {
@@ -154,6 +173,63 @@ public final class BlockDispenseListener extends Queue implements Listener {
                     queueBlockPlacementValidate(user, config, newBlock, previousState, previousDataString);
                 }
             }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    protected void onVehicleCreate(VehicleCreateEvent event) {
+        Thread thread = Thread.currentThread();
+        VehicleDispense dispense = pendingVehicles.get(thread);
+        if (dispense == null) {
+            return;
+        }
+        Vehicle vehicle = event.getVehicle();
+        World world = vehicle.getWorld();
+        if (world != dispense.position.getWorld()) {
+            return;
+        }
+        if (world.getGameTime() != dispense.tick) {
+            pendingVehicles.remove(thread);
+            return;
+        }
+        if (dispense.position.distanceSquared(vehicle.getLocation()) <= 1.0E-8 && dispense.matchesItem(vehicle)) {
+            pendingVehicles.remove(thread);
+            if (!event.isCancelled()) {
+                EntityPlaceListener.logPlacement(vehicle, null);
+            }
+        }
+    }
+
+    private static boolean isVehicleItem(Material item) {
+        String name = item.name();
+        return name.endsWith("MINECART") || name.endsWith("_BOAT") || name.endsWith("_RAFT");
+    }
+
+    private static boolean isVehiclePosition(Location target, Location position) {
+        return position.getBlockX() == target.getBlockX() && position.getBlockZ() == target.getBlockZ()
+                && Math.abs(position.getBlockY() - target.getBlockY()) <= 1;
+    }
+
+    private static final class VehicleDispense {
+        private final Material item;
+        private final Location position;
+        private final long tick;
+
+        private VehicleDispense(Material item, Location position, long tick) {
+            this.item = item;
+            this.position = position;
+            this.tick = tick;
+        }
+
+        private boolean matchesItem(Vehicle vehicle) {
+            if (item.getKey().equals(vehicle.getType().getKey())) {
+                return true;
+            }
+            if (vehicle instanceof Boat) {
+                String variant = BukkitAdapter.ADAPTER.getBoatVariant((Boat) vehicle);
+                return item.name().equals(BukkitAdapter.boatTypeName("CHEST_BOAT".equals(vehicle.getType().name()), variant));
+            }
+            return false;
         }
     }
 

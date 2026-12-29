@@ -173,11 +173,10 @@ public class BukkitAdapter implements BukkitInterface {
             return EntityType.valueOf(chest ? "CHEST_BOAT" : "BOAT");
         }
         catch (IllegalArgumentException ignored) {
-            String wood = normalizeBoatVariant(variant);
-            if (wood != null) {
-                String suffix = "BAMBOO".equals(wood) ? "RAFT" : "BOAT";
+            String name = boatTypeName(chest, variant);
+            if (name != null) {
                 try {
-                    return EntityType.valueOf(wood + (chest ? "_CHEST_" : "_") + suffix);
+                    return EntityType.valueOf(name);
                 }
                 catch (IllegalArgumentException unsupportedVariant) {
                 }
@@ -189,6 +188,14 @@ public class BukkitAdapter implements BukkitInterface {
                 return EntityType.UNKNOWN;
             }
         }
+    }
+
+    public static String boatTypeName(boolean chest, String variant) {
+        String wood = normalizeBoatVariant(variant);
+        if (wood == null) {
+            return null;
+        }
+        return wood + (chest ? "_CHEST_" : "_") + ("BAMBOO".equals(wood) ? "RAFT" : "BOAT");
     }
 
     protected static String normalizeBoatVariant(String variant) {

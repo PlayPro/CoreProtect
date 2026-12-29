@@ -5,7 +5,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 
-import net.coreprotect.bukkit.BukkitAdapter;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -53,11 +52,7 @@ public final class BlockGroup {
 
     public static void initialize() {
         if (SIGNS.isEmpty()) {
-            for (Material material : Material.values()) {
-                if (BukkitAdapter.ADAPTER.isSign(material)) {
-                    SIGNS.add(material);
-                }
-            }
+            SIGNS.addAll(Tag.SIGNS.getValues());
         }
 
         Material shortGrass = Material.getMaterial("SHORT_GRASS");

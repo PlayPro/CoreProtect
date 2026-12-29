@@ -128,6 +128,8 @@ public class Bukkit_v1_20 extends Bukkit_v1_19 {
             }
         }
 
+        BlockGroup.SIGNS.addAll(Tag.ALL_SIGNS.getValues());
+
         // Add signs (except wall signs) to top-tracked blocks
         for (Material value : Tag.SIGNS.getValues()) {
             if (!Tag.WALL_SIGNS.isTagged(value)) {

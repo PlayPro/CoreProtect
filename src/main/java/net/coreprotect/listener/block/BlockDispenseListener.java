@@ -164,6 +164,10 @@ public final class BlockDispenseListener extends Queue implements Listener {
                     }
                     queueBucketRemovalValidate(user, newBlock, blockState);
                 }
+                else if (dispenseRelative && config.BLOCK_PLACE && material == Material.POTION) {
+                    // A dispensed water bottle turns dirt into mud
+                    queueBlockPlacementValidate(user, config, newBlock, newBlock.getState(), newBlockData.getAsString());
+                }
                 else if (dispenseRelative && config.BLOCK_PLACE && !(event instanceof BlockDispenseArmorEvent)
                         && material != Material.TNT
                         && (BlockUtils.isAir(previousType) || newBlock.isLiquid() || BlockUtils.passableBlock(newBlock))

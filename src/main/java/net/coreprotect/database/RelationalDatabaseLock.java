@@ -431,7 +431,7 @@ public final class RelationalDatabaseLock implements AutoCloseable {
 
         synchronized (this) {
             long now = epochSeconds.getAsLong();
-            if (closed || !owned || (!busyDeferred && isExpired(now))) {
+            if (closed || !owned) {
                 notifyLost = markLostLocked();
                 failed = true;
                 failureCause = refreshFailure;

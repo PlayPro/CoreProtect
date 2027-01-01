@@ -550,7 +550,8 @@ public final class PlayerInteractListener implements Listener {
                         Material handType = containsItem(hand) ? hand.getType() : null;
                         Config config = Config.getConfig(world);
                         if (handType != null && config.SIGN_TEXT
-                                && (SIGN_DYES.contains(handType) || handType.name().endsWith("INK_SAC") || handType == Material.HONEYCOMB)) {
+                                && (SIGN_DYES.contains(handType) || handType.name().endsWith("INK_SAC") || handType == Material.HONEYCOMB)
+                                && block.getState() instanceof Sign) {
                             BlockState blockState = block.getState();
                             Sign sign = (Sign) blockState;
                             SignState oldSign = SignState.capture(sign);

@@ -11,6 +11,7 @@ import net.coreprotect.services.CoreProtectRuntime;
 import net.coreprotect.services.PluginInitializationService;
 import net.coreprotect.services.ShutdownService;
 import net.coreprotect.utility.Chat;
+import net.coreprotect.utility.Color;
 import net.coreprotect.utility.ErrorReporter;
 
 /**
@@ -63,7 +64,7 @@ public final class CoreProtect extends JavaPlugin {
 
         // Disable plugin if initialization failed
         if (!initialized) {
-            Chat.console(Phrase.build(Phrase.ENABLE_FAILED, ConfigHandler.EDITION_NAME));
+            Chat.sendConsoleMessage(Color.RED + "[CoreProtect] " + Phrase.build(Phrase.ENABLE_FAILED, ConfigHandler.EDITION_NAME));
             getServer().getPluginManager().disablePlugin(this);
         }
     }

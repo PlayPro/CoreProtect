@@ -526,13 +526,12 @@ public class RollbackUtil extends Lookup {
                         }
                         itemstack.setItemMeta(meta);
                     }
-                    else if (rowType.name().endsWith("_BANNER")) {
+                    else if (itemMeta instanceof BannerMeta) {
+                        BannerMeta meta = (BannerMeta) itemMeta;
                         for (Map<String, Object> patternData : map) {
-                            BannerMeta meta = (BannerMeta) itemstack.getItemMeta();
-                            Pattern pattern = new Pattern(patternData);
-                            meta.addPattern(pattern);
-                            itemstack.setItemMeta(meta);
+                            meta.addPattern(new Pattern(patternData));
                         }
+                        itemstack.setItemMeta(meta);
                     }
                     else if ((rowType == Material.CROSSBOW)) {
                         CrossbowMeta meta = (CrossbowMeta) itemstack.getItemMeta();

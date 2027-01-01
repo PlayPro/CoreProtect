@@ -418,7 +418,7 @@ public class RollbackUtil extends Lookup {
             Material rowType = itemstack.getType();
             List<Object> metaList = (List<Object>) list;
             if (metaList.size() > 0 && !(metaList.get(0) instanceof List<?>)) {
-                if (rowType.name().endsWith("_BANNER")) {
+                if (rowType.name().endsWith("_BANNER") || rowType == Material.SHIELD) {
                     BannerMeta meta = (BannerMeta) itemstack.getItemMeta();
                     for (Object value : metaList) {
                         if (value instanceof Map) {
@@ -526,7 +526,7 @@ public class RollbackUtil extends Lookup {
                         }
                         itemstack.setItemMeta(meta);
                     }
-                    else if (rowType.name().endsWith("_BANNER")) {
+                    else if (rowType.name().endsWith("_BANNER") || rowType == Material.SHIELD) {
                         for (Map<String, Object> patternData : map) {
                             BannerMeta meta = (BannerMeta) itemstack.getItemMeta();
                             Pattern pattern = new Pattern(patternData);

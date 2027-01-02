@@ -552,44 +552,46 @@ public final class PlayerInteractListener implements Listener {
                         if (handType != null && config.SIGN_TEXT
                                 && (SIGN_DYES.contains(handType) || handType.name().endsWith("INK_SAC") || handType == Material.HONEYCOMB)) {
                             BlockState blockState = block.getState();
-                            Sign sign = (Sign) blockState;
-                            SignState oldSign = SignState.capture(sign);
-                            boolean changingColor = SIGN_DYES.contains(handType);
-                            boolean changingGlow = handType.name().endsWith("INK_SAC");
-                            Boolean interactionFront = PaperAdapter.ADAPTER.getSignInteractionSide(sign, player);
+                            if (blockState instanceof Sign) {
+                                Sign sign = (Sign) blockState;
+                                SignState oldSign = SignState.capture(sign);
+                                boolean changingColor = SIGN_DYES.contains(handType);
+                                boolean changingGlow = handType.name().endsWith("INK_SAC");
+                                Boolean interactionFront = PaperAdapter.ADAPTER.getSignInteractionSide(sign, player);
 
-                            if (!oldSign.isWaxed()) {
-                                Scheduler.runTask(CoreProtect.getInstance(), () -> {
-                                    BlockState newState = block.getState();
-                                    if (!(newState instanceof Sign)) {
-                                        return;
-                                    }
-
-                                    Sign newSign = (Sign) newState;
-                                    SignState after = oldSign.withDecoration(BukkitAdapter.ADAPTER.getColor(newSign, true), BukkitAdapter.ADAPTER.getColor(newSign, false),
-                                            BukkitAdapter.ADAPTER.isGlowing(newSign, true), BukkitAdapter.ADAPTER.isGlowing(newSign, false), BukkitAdapter.ADAPTER.isWaxed(newSign));
-                                    boolean frontChanged = changingColor ? oldSign.getColor(true) != after.getColor(true) : changingGlow && oldSign.isGlowing(true) != after.isGlowing(true);
-                                    boolean backChanged = changingColor ? oldSign.getColor(false) != after.getColor(false) : changingGlow && oldSign.isGlowing(false) != after.isGlowing(false);
-                                    if (interactionFront == null && (changingColor || changingGlow) && frontChanged == backChanged) {
-                                        return;
-                                    }
-                                    boolean modifyingFront = interactionFront != null ? interactionFront : !backChanged;
-                                    boolean propertyChanged = changingColor || changingGlow ? (modifyingFront ? frontChanged : backChanged) : oldSign.isWaxed() != after.isWaxed();
-                                    if (propertyChanged) {
-                                        SignState before = oldSign.withDecoration(
-                                                changingColor && modifyingFront ? oldSign.getColor(true) : after.getColor(true),
-                                                changingColor && !modifyingFront ? oldSign.getColor(false) : after.getColor(false),
-                                                changingGlow && modifyingFront ? oldSign.isGlowing(true) : after.isGlowing(true),
-                                                changingGlow && !modifyingFront ? oldSign.isGlowing(false) : after.isGlowing(false),
-                                                changingColor || changingGlow ? after.isWaxed() : oldSign.isWaxed());
-                                        Location location = blockState.getLocation();
-                                        Queue.queueSignText(player.getName(), location, SignActions.BEFORE, before, modifyingFront, 1);
-                                        if (config.BLOCK_PLACE) {
-                                            Queue.queueBlockPlace(player.getName(), blockState, blockState.getType(), blockState, blockState.getType(), -1, 0, blockState.getBlockData().getAsString());
+                                if (!oldSign.isWaxed()) {
+                                    Scheduler.runTask(CoreProtect.getInstance(), () -> {
+                                        BlockState newState = block.getState();
+                                        if (!(newState instanceof Sign)) {
+                                            return;
                                         }
-                                        Queue.queueSignText(player.getName(), location, SignActions.EDIT, after, modifyingFront, 0);
-                                    }
-                                }, block.getLocation());
+
+                                        Sign newSign = (Sign) newState;
+                                        SignState after = oldSign.withDecoration(BukkitAdapter.ADAPTER.getColor(newSign, true), BukkitAdapter.ADAPTER.getColor(newSign, false),
+                                                BukkitAdapter.ADAPTER.isGlowing(newSign, true), BukkitAdapter.ADAPTER.isGlowing(newSign, false), BukkitAdapter.ADAPTER.isWaxed(newSign));
+                                        boolean frontChanged = changingColor ? oldSign.getColor(true) != after.getColor(true) : changingGlow && oldSign.isGlowing(true) != after.isGlowing(true);
+                                        boolean backChanged = changingColor ? oldSign.getColor(false) != after.getColor(false) : changingGlow && oldSign.isGlowing(false) != after.isGlowing(false);
+                                        if (interactionFront == null && (changingColor || changingGlow) && frontChanged == backChanged) {
+                                            return;
+                                        }
+                                        boolean modifyingFront = interactionFront != null ? interactionFront : !backChanged;
+                                        boolean propertyChanged = changingColor || changingGlow ? (modifyingFront ? frontChanged : backChanged) : oldSign.isWaxed() != after.isWaxed();
+                                        if (propertyChanged) {
+                                            SignState before = oldSign.withDecoration(
+                                                    changingColor && modifyingFront ? oldSign.getColor(true) : after.getColor(true),
+                                                    changingColor && !modifyingFront ? oldSign.getColor(false) : after.getColor(false),
+                                                    changingGlow && modifyingFront ? oldSign.isGlowing(true) : after.isGlowing(true),
+                                                    changingGlow && !modifyingFront ? oldSign.isGlowing(false) : after.isGlowing(false),
+                                                    changingColor || changingGlow ? after.isWaxed() : oldSign.isWaxed());
+                                            Location location = blockState.getLocation();
+                                            Queue.queueSignText(player.getName(), location, SignActions.BEFORE, before, modifyingFront, 1);
+                                            if (config.BLOCK_PLACE) {
+                                                Queue.queueBlockPlace(player.getName(), blockState, blockState.getType(), blockState, blockState.getType(), -1, 0, blockState.getBlockData().getAsString());
+                                            }
+                                            Queue.queueSignText(player.getName(), location, SignActions.EDIT, after, modifyingFront, 0);
+                                        }
+                                    }, block.getLocation());
+                                }
                             }
                         }
                     }
